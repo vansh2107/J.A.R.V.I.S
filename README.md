@@ -1,277 +1,374 @@
 # J.A.R.V.I.S. Hybrid AI Engine
 
-## 🌟 Introduction
-
-J.A.R.V.I.S. (Just A Rather Versatile Interface System) is a high-performance, hybrid AI assistant for Windows.
-
-It combines:
-
-* ⚡ **Instant command execution (no AI delay)**
-* 🧠 **Cloud intelligence (Grok/Groq)**
-* 🛡️ **Local fallback (Ollama TinyLlama)**
-
-The result:
-
-> A fast, reliable assistant that works **online, offline, and under rate limits**.
+> Just A Rather Versatile Interface System — a fast, reliable Windows assistant that combines instant command execution with cloud and local AI.
 
 ---
 
-## ⚡ Quick Demo
+## What It Is
 
-```
-play faded on brave
-→ Plays instantly (no clicks)
+JARVIS is a terminal-based personal assistant for Windows. It handles system commands instantly without touching AI, and only calls the AI brain for natural language queries or unknown intents.
 
-go to vscode
-→ Switches window instantly
+**Three-layer execution model:**
 
-pause
-→ Pauses playback
-
-what’s the weather in Ahmedabad
-→ Returns live weather
-```
+1. **Instant manual rules** — play, open, close, media controls, routines, scheduling → zero latency, zero API cost
+2. **Cloud AI** — Grok (xAI) or Groq (Llama-3.3-70B) for intent routing and chat
+3. **Local AI fallback** — Ollama TinyLlama when rate limits hit or internet is unavailable
 
 ---
 
-## 🧠 Core Architecture (Hybrid AI)
-
-JARVIS uses a **dual-brain system**:
-
-* **Primary (Cloud AI)**
-  Grok / Groq (Llama-3.3-70B) for fast, high-quality responses
-
-* **Fallback (Local AI)**
-  TinyLlama via Ollama when:
-
-  * Rate limits hit
-  * No internet
-  * API fails
-
-👉 Ensures **zero downtime**
-
----
-
-## ⚡ Instant Command Engine (Key Feature)
-
-Most actions DO NOT use AI.
-
-Commands like:
-
-* `play`
-* `open`
-* `go to`
-* `pause`, `resume`, `next`
-
-→ execute **instantly**
-
-Benefits:
-
-* No latency
-* No API usage
-* Works offline
-* Fully deterministic
-
----
-
-## ⚡ Smart Tab Management (No Browser Clutter)
-
-* Reuses existing YouTube / Spotify sessions
-* Uses **address bar overwrite (Ctrl + L)** instead of opening new tabs
-* Detects Spotify desktop app and uses native `spotify:` protocol
-
-👉 Result:
-
-> Clean, controlled media experience without tab spam
-
----
-
-## 📊 Rate-Limit Safe System
-
-Designed for free-tier APIs:
-
-* Tracks:
-
-  * Requests per minute/day
-  * Token usage
-* Stores usage in `memory.json`
-* Switches to local AI BEFORE hitting limits
-
-👉 No sudden failures
-
----
-
-## 🧠 Memory + Learning
-
-* Remembers:
-
-  * Last app
-  * Last song
-  * Preferred browser/platform
-* Learns from usage patterns:
-
-  * Auto-adjusts preferences
-* Persistent across sessions
-
----
-
-## 🎤 Voice Input (Controlled)
-
-* Press `Ctrl + L` or type `voice`
-* Converts speech → text
-* **User confirms before execution**
-
-👉 Prevents misfires
-
----
-
-## 🌤️ System Intelligence
-
-* ⏱️ Time & Date (IST aware)
-* 🌦️ Weather via `wttr.in`
-* 🎵 Real playback state detection (no desync)
-
----
-
-## 🎨 Terminal UI
-
-* Live syntax highlighting:
-
-  * Blue → Commands
-  * Magenta → Chat
-  * Orange → Exit
-* Thinking animation
-* Clean, human-like responses
-
----
-
-## 🏗️ Architecture Overview
-
-```mermaid
-flowchart TD
-    A[User Input] --> B{Command?}
-    B -- Yes --> C[Instant Execution]
-    B -- No --> D[AI Router]
-    D --> E[Cloud AI]
-    E -->|Fail| F[Local AI]
-    C --> G[System Actions]
-    F --> G
-```
-
----
-
-## 📦 Installation
+## Quick Start
 
 ### 1. Install dependencies
 
 ```bash
-pip install pywin32 psutil pyautogui requests SpeechRecognition PyAudio youtube-search-python python-dotenv
+pip install pywin32 psutil pyautogui requests SpeechRecognition PyAudio youtube-search-python python-dotenv pyttsx3
 ```
 
-### 2. Setup API key
-
-Create `.env` file:
+### 2. Create `.env`
 
 ```env
-XAI_API_KEY=your_api_key_here
+XAI_API_KEY=your_key_here
 ```
 
-Supports:
+Supports both Groq keys (`gsk_...`) and Grok/xAI keys (`xai-...`) — auto-detected.
 
-* Groq (`gsk_`)
-* Grok (`xai-`)
-
----
-
-### 3. Optional (Local fallback)
-
-Install Ollama:
-https://ollama.com
-
-Run:
+### 3. Optional: local AI fallback
 
 ```bash
+# Install Ollama from https://ollama.com, then:
 ollama run tinyllama
 ```
-
----
 
 ### 4. Run
 
 ```bash
+# Interactive mode (with voice)
 python jarvis.py
+
+# Interactive mode (silent — no voice output)
+python jarvis.py --no-voice
+
+# Headless / scripted mode (single command, then exit — always silent)
+python jarvis.py --run "play lofi hip hop"
+python jarvis.py --run "activate work mode"
 ```
 
 ---
 
-## ▶️ Usage
+## Command Reference
 
-### Commands
+### Media
 
-| Command                 | Action          |
-| ----------------------- | --------------- |
-| `play <song>`           | Plays media     |
-| `open <app>`            | Opens app       |
-| `go to <app>`           | Switches window |
-| `pause / resume / next` | Media control   |
-| `voice`                 | Voice input     |
-| `exit`                  | Quit            |
+| Command | Action |
+|---|---|
+| `play <song>` | Search and play on YouTube (default) |
+| `play <song> on spotify` | Play on Spotify |
+| `play <song> on brave` | Open in Brave browser |
+| `pause` | Pause playback (OS media key) |
+| `resume` | Resume playback |
+| `next` / `skip` | Next track |
+| `previous` / `prev` | Previous track |
+
+Media controls use **OS-level SMTC keys** — they work in the background without focusing any window. If the system key has no detected effect, JARVIS automatically falls back to focusing the existing media window and sending the correct shortcut (`k`/`l`/`j` for YouTube, media keys for Spotify).
+
+### Apps
+
+| Command | Action |
+|---|---|
+| `open <app>` | Launch application or website |
+| `launch <app>` | Same as open |
+| `go to <app>` | Focus existing window (no relaunch) |
+| `close <app>` | Terminate app by process name |
+| `close this app` | Terminate currently focused window |
+| `open it again` | Reopen last used app (from memory) |
+
+`open_app` resolves targets in this order:
+
+1. **Local install** — checks PATH and common install dirs for a matching `.exe`
+2. **Direct URL** — if target looks like a URL (`github.com/user`, `https://...`, `www....`), opens it immediately
+3. **Known web app map** — 55+ pre-mapped URLs (Claude, Instagram, Gmail, GitHub, Netflix, etc.)
+4. **Domain guess** — tries `https://<target>.com` with a fast HEAD request (2s timeout)
+5. **Google search** — last resort only, prints a warning when used
+
+Direct URL examples:
+```
+open https://github.com/user/repo   → opens immediately
+open www.instagram.com              → opens immediately
+open youtube.com                    → opens immediately
+open github.com/user                → opens immediately
+```
+
+### Routines
+
+| Command | Action |
+|---|---|
+| `set routine <name>` | Create a new multi-step routine |
+| `activate <name>` | Execute a saved routine |
+| `list routines` | Show all saved routines |
+| `delete routine <name>` | Delete a routine |
+| `remove routine <name>` | Same as delete routine |
+
+**Creating a routine:**
+```
+INPUT > set routine work mode
+  Step 1 > open brave
+  Step 2 > play lofi hip hop
+  Step 3 > what's the weather in ahmedabad
+  Step 4 > open vscode
+  Step 5 > done
+JARVIS: Routine 'Work Mode' saved with 4 step(s), Sir.
+```
+
+**Running a routine:**
+```
+INPUT > activate work mode
+JARVIS: Starting routine: Work Mode, Sir.
+  Step 1: Open brave
+  Step 2: Play lofi hip hop
+  Step 3: What's the weather in ahmedabad
+  Step 4: Open vscode
+JARVIS: Routine completed, Sir.
+```
+
+Steps can be any valid JARVIS input — manual commands, AI queries, or a mix of both. Each step runs through the full `JarvisEngine.handle_command()` pipeline. Failed steps are skipped without aborting the routine. Recursive `activate` calls inside a routine are blocked to prevent infinite loops. Routines are stored in `routines.json`.
+
+### Scheduling
+
+| Command | Action |
+|---|---|
+| `schedule <command> at <time>` | One-time scheduled task |
+| `schedule <command> everyday at <time>` | Runs every day |
+| `schedule <command> daily at <time>` | Same as everyday |
+| `schedule <command> weekdays at <time>` | Mon–Fri |
+| `schedule <command> weekends at <time>` | Sat–Sun |
+| `schedule <command> monday at <time>` | Specific day(s) |
+| `delete scheduled <name>` | Delete a scheduled task |
+| `list scheduled` | Show all JARVIS scheduled tasks |
+
+Scheduling delegates to **Windows Task Scheduler** (`schtasks`) — JARVIS does not need to stay running. At the specified time, Windows launches `python jarvis.py --run "<command>"`, executes the command, and exits.
+
+```
+INPUT > schedule play lofi everyday at 21:00
+JARVIS: Scheduled daily at 21:00, Sir.
+
+INPUT > schedule open vscode weekdays at 9:00
+JARVIS: Scheduled for weekdays at 09:00, Sir.
+
+INPUT > schedule open brave weekends at 10:00
+JARVIS: Scheduled for weekends at 10:00, Sir.
+
+INPUT > schedule activate work mode monday at 8:30
+JARVIS: Scheduled for MON at 08:30, Sir.
+
+INPUT > schedule play lofi at 21:00
+JARVIS: Task scheduled — 'play lofi' will run at 21:00, Sir.
+
+INPUT > list scheduled
+JARVIS: Scheduled JARVIS tasks:
+  • JARVIS_play_lofi
+  • JARVIS_open_vscode
+  • JARVIS_open_brave
+
+INPUT > delete scheduled play lofi
+JARVIS: Scheduled task 'play lofi' deleted, Sir.
+```
+
+Accepted time formats: `21:00`, `9:00 PM`, `9 PM`, `9:30pm`, `9:30PM`.
+
+Day keywords: `everyday`, `every day`, `daily` → `/sc daily` | `weekdays`, `weekends`, `monday`…`sunday` → `/sc weekly /d`
+
+### System Info
+
+| Command | Action |
+|---|---|
+| `what time is it` | Current time (IST) |
+| `what's the date` | Current date |
+| `weather in <city>` | Live weather via wttr.in |
+
+## Voice I/O
+
+**Input (speech → text):**
+- Type `voice` or press `Ctrl+L` to activate the microphone
+- Captured text is shown before execution — no accidental misfires
+
+**Output (text → speech):**
+- Every JARVIS response is spoken aloud via `pyttsx3` after being printed
+- Speech runs on a background daemon thread — never blocks the main loop
+- Responses over 400 characters are truncated before speaking
+- ANSI colour codes are stripped before TTS so they aren't read aloud
+- Disable with `--no-voice` flag or at runtime via `VoiceOutput.disable()`
+- Headless/scheduled mode (`--run`) is always silent
+
+```
+INPUT > what time is it
+JARVIS: The current time is 09:30 AM IST.   ← printed
+                                             ← spoken simultaneously
+```
+
+
+
+### Other
+
+| Command | Action |
+|---|---|
+| `hi` / `hello` / `hey` | Greeting (instant, no AI) |
+| `exit` / `quit` | Shut down JARVIS |
 
 ---
 
-### AI Queries
+## Architecture
 
-* “What is a black hole?”
-* “Weather in Ahmedabad”
-* “What time is it?”
+```
+python jarvis.py              python jarvis.py --run "<cmd>"
+       │                                    │
+       │ (interactive)                      │ (headless / scheduled)
+       └──────────────┬─────────────────────┘
+                      │
+              JarvisEngine.handle_command()
+                      │
+    ┌─────────────────┼──────────────────────────────────┐
+    │                 │                                  │
+    ▼                 ▼                                  ▼
+Routine cmds    Scheduler cmds                   Manual keywords
+set/activate    schedule/delete                  play/open/close
+list/delete     list scheduled                   pause/next/...
+    │                 │                                  │
+RoutineEngine   SchedulerEngine                 ActionExecutor
+routines.json   → schtasks                      .execute_manual()
+each step →     at trigger time:                    │         │
+handle_command  jarvis.py --run             SystemActions  MediaSearcher
+(recursive)                                 open/close     YouTube/Spotify
+                                            media keys
+                                            WEB_APPS map
+                                                │
+                                    local → URL detect → map → domain guess → Google
+    │
+    └── Everything else → IntentRouter (AI)
+                              ├── Cloud: Grok / Groq
+                              └── Fallback: Ollama TinyLlama
+                                      └── ActionExecutor.execute()
+                                          or ChatManager
+```
+
+### Key Classes
+
+| Class | Responsibility |
+|---|---|
+| `JarvisEngine` | Main loop, command routing, all intercept blocks |
+| `RoutineEngine` | Create, persist, execute, delete named routines |
+| `SchedulerEngine` | Create/delete/list Windows scheduled tasks via `schtasks` |
+| `ActionExecutor` | Maps commands to system actions (manual + AI paths) |
+| `SystemActions` | OS-level ops: open, close, focus, media keys, weather, time |
+| `MediaSearcher` | YouTube search + smart tab reuse, Spotify URI support |
+| `IntentRouter` | AI intent parsing (Grok/Groq with Ollama fallback) |
+| `ChatManager` | Conversational responses, fast-path greetings |
+| `VoiceManager` | Speech-to-text via Google Speech Recognition |
+| `VoiceOutput` | Text-to-speech via pyttsx3 (non-blocking, daemon thread) |
+| `JarvisMemory` | Persistent state: last app, song, browser, platform, API usage |
+| `JarvisLearner` | Adapts defaults from usage patterns in logs |
+| `RateLimiter` | Tracks RPM/RPD/TPM/TPD against Groq free-tier limits |
+| `JarvisLogger` | Appends structured action logs to `logs.json` |
 
 ---
 
-## 🔒 Privacy & Reliability
+## How Media Controls Work
 
-* Commands processed locally
-* AI only used when required
-* HTTPS for cloud calls
-* Local fallback ensures uptime
+**Primary path — background, no UI interruption:**
+```
+pause    → pyautogui.press("playpause")
+next     → pyautogui.press("nexttrack")
+previous → pyautogui.press("prevtrack")
+```
+These are Windows SMTC keys routed by the OS to whichever app registered as the active media session (Chrome, Brave, Spotify, VLC, etc.).
 
----
-
-## 🚀 Extending JARVIS
-
-Add new features by:
-
-1. Extending `IntentRouter`
-2. Adding handler in `ActionExecutor`
-3. Creating function in `SystemActions`
+**Automatic fallback — if no window title change detected after 0.5s:**
+- Locates the existing media window via `find_media_window()`
+- Focuses it without opening anything new
+- Sends the correct shortcut: `k` / `l` / `j` for YouTube, media keys for Spotify
 
 ---
 
-## 🧠 What Makes This Different
+## How Close App Works
 
-Most assistants:
+```
+close chrome      → finds all chrome.exe processes → psutil.terminate()
+close this app    → gets foreground window PID     → psutil.terminate()
+```
 
-* Depend fully on AI
-* Break on rate limits
-* Have latency
+Protected processes that will never be closed:
+`explorer.exe`, `winlogon.exe`, `csrss.exe`, `lsass.exe`, `services.exe`, `smss.exe`, `wininit.exe`
 
-JARVIS:
-
-* Uses AI only when needed
-* Works offline
-* Executes instantly
+If `terminate()` doesn't exit within 3 seconds, escalates to `kill()`.
 
 ---
 
-## 📜 License
+## Persistent Files
 
-Open-source and free to use. Modify, extend, and build on top of it.
+| File | Contents | Committed? |
+|---|---|---|
+| `memory.json` | Last app, song, browser, platform, API usage counters | No |
+| `routines.json` | Named routines with steps and delays | No |
+| `logs.json` | Last 100 action logs with timestamps | No |
+| `.env` | `XAI_API_KEY` — never commit this | No |
+
+All four are in `.gitignore`.
 
 ---
 
-## ⚡ Final Note
+## Rate Limiting
 
-This is not just a chatbot.
+Tracks Groq free-tier limits automatically:
 
-> It’s a **hybrid command + AI execution system**
+| Limit | Value |
+|---|---|
+| Requests per minute | 30 |
+| Tokens per minute | 12,000 |
+| Requests per day | 1,000 |
+| Tokens per day | 100,000 |
 
-Designed for speed, reliability, and real-world usage.
+When any limit is approached, JARVIS switches to Ollama TinyLlama before hitting the cap — no sudden failures.
+
+---
+
+## Terminal UI
+
+- **Blue** — recognized command keywords
+- **Magenta** — chat / unknown input
+- **Orange** — exit / quit
+- Animated `Thinking...` spinner during AI calls
+- `ESC` — clear current input
+- `Ctrl + L` — activate voice input
+- `Ctrl + C` — graceful shutdown
+
+---
+
+## Extending JARVIS
+
+**Add a new manual command:**
+1. Add the trigger keyword to `ActionExecutor.MANUAL_KEYWORDS`
+2. Add a handler block in `ActionExecutor.execute_manual()`
+3. Add any OS-level logic as a `@staticmethod` in `SystemActions`
+
+**Add a new web app shortcut:**
+Add an entry to `SystemActions.WEB_APPS`:
+```python
+"notion": "https://www.notion.so",
+```
+
+**Add a new AI intent:**
+1. Add the intent name to the `IntentRouter.route()` prompt examples
+2. Handle it in `ActionExecutor.execute()` under Scenario A
+
+**Add a new scheduled task programmatically:**
+```python
+SchedulerEngine.schedule("my task", "22:00", "play jazz")
+```
+
+---
+
+## Privacy
+
+- All commands processed locally — no data sent anywhere for manual commands
+- AI is only called for non-command queries
+- Voice input requires explicit trigger and user confirmation before execution
+- API key stored locally in `.env`, never logged or transmitted beyond the AI endpoint

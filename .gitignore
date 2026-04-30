@@ -1,12 +1,10 @@
-# Byte-compiled / optimized / DLL files
+# ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
 *.so
 
-# Distribution / packaging
+# ── Distribution / packaging ──────────────────────────────────────────────────
 *.egg
 *.egg-info/
 dist/
@@ -14,47 +12,43 @@ build/
 *.manifest
 *.spec
 
-# Installer logs
+# ── Installer logs ────────────────────────────────────────────────────────────
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Unit test / coverage reports
+# ── Testing / coverage ────────────────────────────────────────────────────────
 htmlcov/
 .tox/
 .coverage
 .coverage.*
-,coverage.xml
+coverage.xml
 .nox/
 .cache
 nosetests.xml
 pytest_cache/
 
-# PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject version infos etc.
-*.manifest
-*.spec
-
-# Virtual environment
-.env
+# ── Virtual environments ──────────────────────────────────────────────────────
 .venv/
 venv/
 ENV/
 env/
 
-# Jupyter Notebook
+# ── Secrets — NEVER commit these ─────────────────────────────────────────────
+.env
+
+# ── JARVIS runtime data (user-specific, generated at runtime) ─────────────────
+memory.json
+logs.json
+routines.json
+
+# ── Jupyter ───────────────────────────────────────────────────────────────────
 .ipynb_checkpoints
 
-# VS Code settings
+# ── Editors / IDEs ────────────────────────────────────────────────────────────
 .vscode/
-
-# IDE directories
 .idea/
 
-# OS generated files
+# ── OS generated ──────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
-
-# Application specific data files
-logs.json
-memory.json
+desktop.ini
