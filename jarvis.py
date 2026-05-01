@@ -932,36 +932,6 @@ Instructions:
         except Exception as e:
             logging.error(f"Search AI generation failed: {e}")
             return "Couldn't process the information, Sir. Here's what I found:\n\n" + context
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                "temperature": 0.7
-            }
-            
-            response = requests.post(endpoint, headers=headers, json=payload, timeout=20)
-            
-            if response.status_code == 200:
-                res_json = response.json()
-                # Record usage
-                if global_limiter:
-                    usage = res_json.get("usage", {})
-                    global_limiter.record_usage(usage.get("total_tokens", 100))
-
-                full_res = res_json['choices'][0]['message']['content'].strip()
-                if full_res.startswith("JARVIS:"):
-                    full_res = full_res.replace("JARVIS:", "", 1).strip()
-                return full_res
-            elif response.status_code == 429:
-                return "Rate limit reached. Here's what I found:\n\n" + news_context
-            else:
-                logging.error(f"AI API Error ({response.status_code}): {response.text}")
-                return "Couldn't process the news, Sir. Here's what I found:\n\n" + news_context
-                
-        except Exception as e:
-            logging.error(f"News AI generation failed: {e}")
-            return "Couldn't process the news, Sir. Here's what I found:\n\n" + news_context
 
 class ChatManager:
     """# UPDATED: Handles conversational logic with AI Generation."""
