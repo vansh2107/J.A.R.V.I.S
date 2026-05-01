@@ -966,18 +966,7 @@ class ChatManager:
         fast_res = ChatManager.get_fast_response(text)
         if fast_res: return fast_res
         
-        # 2. Check if it's a search/news query
-        if SearchManager.is_search_query(text):
-            jarvis_say("Searching the web, Sir...", Colors.CYAN)
-            search_context = SearchManager.fetch_realtime_info(text)
-            
-            if search_context:
-                return SearchManager.generate_search_response(text, search_context)
-            else:
-                # No results found, fall back to regular AI
-                jarvis_say("Couldn't find recent information, Sir. Here's what I know...", Colors.YELLOW)
-        
-        # 3. AI Fallback
+        # 2. AI Fallback (search is now handled upstream in handle_command)
         return ChatManager.generate_ai_response(text)
 
     @staticmethod
@@ -2906,7 +2895,22 @@ class JarvisEngine:
                 JarvisLearner.update_preferences_from_logs(self.memory)
             return
 
-        # 2. THE AI BRAIN: For everything else
+        # 2. SEARCH INTERCEPT: Real-time web search BEFORE AI brain
+        if SearchManager.is_search_query(cmd_lower):
+            print("DEBUG: SEARCH TRIGGERED")
+            jarvis_say("Searching the web, Sir...", Colors.CYAN)
+            context = SearchManager.fetch_realtime_info(command)
+            if context:
+                response = SearchManager.generate_search_response(command, context)
+                jarvis_say(response, Colors.MAGENTA)
+            else:
+                jarvis_say("No recent data found, Sir. Here's what I know...", Colors.YELLOW)
+                response = ChatManager.generate_ai_response(command)
+                jarvis_say(response, Colors.MAGENTA)
+            JarvisLogger.log_action({"command": command, "intent": "web_search", "success": bool(context)})
+            return
+
+        # 3. THE AI BRAIN: For everything else
         response = None
         action_to_take = None
         
