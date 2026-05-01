@@ -35,6 +35,15 @@ env/
 
 # ── Secrets — NEVER commit these ─────────────────────────────────────────────
 .env
+.env.local
+.env.*.local
+*.key
+*_key.txt
+secrets.json
+
+# API Keys (extra safety)
+*API_KEY*
+*api_key*
 
 # ── JARVIS runtime data (user-specific, generated at runtime) ─────────────────
 memory.json

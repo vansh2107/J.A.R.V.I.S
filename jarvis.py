@@ -41,113 +41,61 @@ logging.basicConfig(
 )
 
 # Silence noisy third-party loggers that pollute the terminal
-for _noisy_logger in ("comtypes", "comtypes.client", "comtypes.server",
-                      "pyttsx3", "pyttsx3.drivers", "pyttsx3.drivers.sapi5"):
+for _noisy_logger in ("comtypes", "comtypes.client", "comtypes.server"):
     logging.getLogger(_noisy_logger).setLevel(logging.CRITICAL)
 
 # # NEW: Voice Output System
-class VoiceOutput:
-    """# NEW: Non-blocking TTS using pyttsx3. Speaks on a daemon thread so it
-    never stalls the main loop. Degrades gracefully if pyttsx3 is missing."""
+# # NEW: Voice output via Windows SAPI (PowerShell) — Sequential speech queue
+#         to ensure one output completes before the next begins.
+_tts_state = {"enabled": True}   # mutable so speak() sees changes without global
+_speech_lock = threading.Lock()  # NEW: Lock to ensure sequential speech
 
-    _engine = None          # shared engine instance
-    _lock   = threading.Lock()
-    _enabled = True         # can be toggled at runtime or via --no-voice flag
 
-    @classmethod
-    def _init_engine(cls):
-        """Lazy-init: only import and start pyttsx3 on first use.
-        Suppresses all comtypes/pyttsx3 noise from reaching the terminal.
-        """
-        if cls._engine is not None:
-            return True
-        try:
-            import io
+def speak(text: str):
+    """Speak text using Windows SAPI via PowerShell. Sequential with pause between outputs."""
+    if not _tts_state["enabled"]:
+        return
 
-            # Silence comtypes and pyttsx3 loggers — they spam the terminal
-            # with module-generation messages on first run
-            for noisy in ("comtypes", "comtypes.client", "pyttsx3",
-                          "pyttsx3.drivers", "pyttsx3.drivers.sapi5"):
-                logging.getLogger(noisy).setLevel(logging.CRITICAL)
+    import re as _re
+    clean = _re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
+    if not clean:
+        return
+    if len(clean) > 400:
+        clean = clean[:400] + "..."
 
-            # Redirect stdout/stderr during init so comtypes file-write
-            # messages ("Generating comtypes.gen.*") don't appear
-            _devnull = open(os.devnull, "w")
-            _old_stdout, _old_stderr = sys.stdout, sys.stderr
-            sys.stdout = sys.stderr = _devnull
+    # Escape double-quotes so PowerShell string is safe
+    safe = clean.replace('"', "'").replace('\n', ' ').replace('\r', '')
 
+    ps_cmd = (
+        'Add-Type -AssemblyName System.Speech; '
+        '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
+        '$s.Rate = 1; '
+        f'$s.Speak("{safe}");'
+    )
+
+    def _run():
+        # NEW: Acquire lock to ensure only one speech at a time
+        with _speech_lock:
             try:
-                import pyttsx3
-                engine = pyttsx3.init()
-            finally:
-                sys.stdout = _old_stdout
-                sys.stderr = _old_stderr
-                _devnull.close()
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                # NEW: Pause for 1 second after speech completes
+                time.sleep(1)
+            except Exception as e:
+                logging.debug(f"speak() error: {e}")
 
-            engine.setProperty("rate", 180)
-            engine.setProperty("volume", 1.0)
-
-            # Prefer a natural-sounding voice if available
-            voices = engine.getProperty("voices")
-            for v in voices:
-                if "zira" in v.name.lower() or "david" in v.name.lower():
-                    engine.setProperty("voice", v.id)
-                    break
-
-            cls._engine = engine
-            return True
-        except Exception as e:
-            logging.warning(f"VoiceOutput: pyttsx3 unavailable — {e}. Voice disabled.")
-            cls._enabled = False
-            return False
-
-    @classmethod
-    def speak(cls, text: str):
-        """# NEW: Speak text on a background daemon thread. Returns immediately."""
-        if not cls._enabled:
-            return
-        if not cls._init_engine():
-            return
-
-        # Strip ANSI escape codes so they aren't read aloud
-        import re as _re
-        clean = _re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
-        if not clean:
-            return
-
-        # Skip very long AI responses to avoid blocking the user for minutes
-        MAX_SPEAK_CHARS = 400
-        if len(clean) > MAX_SPEAK_CHARS:
-            clean = clean[:MAX_SPEAK_CHARS] + "..."
-
-        def _run():
-            with cls._lock:   # pyttsx3 is not thread-safe; serialise calls
-                try:
-                    cls._engine.say(clean)
-                    cls._engine.runAndWait()
-                except Exception as e:
-                    logging.debug(f"VoiceOutput: speak error — {e}")
-
-        t = threading.Thread(target=_run, daemon=True)
-        t.start()
-
-    @classmethod
-    def disable(cls):
-        """# NEW: Silence voice output (e.g. for --no-voice / headless mode)."""
-        cls._enabled = False
-
-    @classmethod
-    def enable(cls):
-        cls._enabled = True
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def jarvis_say(text: str, color: str = ""):
-    """# NEW: Single entry-point for all JARVIS user-facing responses.
+    """Single entry-point for all JARVIS user-facing responses.
     Prints the coloured line to the terminal AND speaks the plain text.
-    Use this instead of bare print() for any response the user should hear.
     """
     print(f"JARVIS: {color}{text}{Colors.END if color else ''}")
-    VoiceOutput.speak(text)
+    speak(text)
 
 
 # # NEW: Loading Animation System
@@ -198,6 +146,16 @@ class JarvisMemory:
         self.daily_requests = 0
         self.daily_tokens = 0
         self.last_reset_date = datetime.now().strftime("%Y-%m-%d")
+        # NEW: Behavior tracking
+        self.day_start_time = ""
+        self.day_end_time = ""
+        self.last_active_date = ""
+        self.base_start_time = "14:00"
+        self.base_sleep_time = "00:00"
+        self.music_preferences = {}
+        self.browser_usage = {}
+        self.app_usage = {}
+        self.command_frequency = {}
         self.load_memory()
 
     def load_memory(self):
@@ -215,6 +173,16 @@ class JarvisMemory:
                     self.daily_tokens = data.get("daily_tokens", 0)
                     self.last_reset_date = data.get("last_reset_date", datetime.now().strftime("%Y-%m-%d"))
                     self.is_playing = True # NEW: Track intended playback state
+                    # NEW: Behavior tracking
+                    self.day_start_time = data.get("day_start_time", "")
+                    self.day_end_time = data.get("day_end_time", "")
+                    self.last_active_date = data.get("last_active_date", "")
+                    self.base_start_time = data.get("base_start_time", "14:00")
+                    self.base_sleep_time = data.get("base_sleep_time", "00:00")
+                    self.music_preferences = data.get("music_preferences", {})
+                    self.browser_usage = data.get("browser_usage", {})
+                    self.app_usage = data.get("app_usage", {})
+                    self.command_frequency = data.get("command_frequency", {})
             else:
                 self.save_memory() 
         except Exception as e:
@@ -232,7 +200,17 @@ class JarvisMemory:
                 "last_browser": self.last_browser,
                 "daily_requests": self.daily_requests,
                 "daily_tokens": self.daily_tokens,
-                "last_reset_date": self.last_reset_date
+                "last_reset_date": self.last_reset_date,
+                # NEW: Behavior tracking
+                "day_start_time": self.day_start_time,
+                "day_end_time": self.day_end_time,
+                "last_active_date": self.last_active_date,
+                "base_start_time": self.base_start_time,
+                "base_sleep_time": self.base_sleep_time,
+                "music_preferences": self.music_preferences,
+                "browser_usage": self.browser_usage,
+                "app_usage": self.app_usage,
+                "command_frequency": self.command_frequency
             }
             with open(self.MEMORY_FILE, 'w') as f:
                 json.dump(data, f, indent=4)
@@ -287,7 +265,7 @@ class JarvisLearner:
             if len(last_browsers) == 5 and len(set(last_browsers)) == 1:
                 new_pref = last_browsers[0]
                 if memory.last_browser != new_pref:
-                    print(f"JARVIS: {Colors.YELLOW}Learning: Setting preferred browser to {new_pref.capitalize()}{Colors.END}")
+                    jarvis_say(f"Learning: Setting preferred browser to {new_pref.capitalize()}", Colors.YELLOW)
                     memory.last_browser = new_pref
                     memory.save_memory()
 
@@ -297,12 +275,226 @@ class JarvisLearner:
                 from collections import Counter
                 most_common = Counter(platforms).most_common(1)[0][0]
                 if memory.last_platform != most_common:
-                    print(f"JARVIS: {Colors.YELLOW}Learning: Adapting preferred platform to {most_common.capitalize()}{Colors.END}")
+                    jarvis_say(f"Learning: Adapting preferred platform to {most_common.capitalize()}", Colors.YELLOW)
                     memory.last_platform = most_common
                     memory.save_memory()
                     
         except Exception as e:
             logging.debug(f"Learning failed: {e}")
+
+
+# # NEW: Behavior & Habit Tracking Module
+class BehaviorTracker:
+    """# NEW: Tracks user behavior patterns and provides contextual responses."""
+    
+    # Logout phrases for end-of-day detection
+    LOGOUT_PHRASES = [
+        "logging out for the day",
+        "log out for the day",
+        "goodnight jarvis",
+        "good night jarvis",
+        "shutting down for the day",
+        "goodbye for the day",
+        "see you tomorrow"
+    ]
+    
+    @staticmethod
+    def get_today_date() -> str:
+        """Get current date in YYYY-MM-DD format."""
+        return datetime.now().strftime("%Y-%m-%d")
+    
+    @staticmethod
+    def format_time_now() -> str:
+        """Get current time in HH:MM format."""
+        return datetime.now().strftime("%H:%M")
+    
+    @staticmethod
+    def time_to_minutes(time_str: str) -> int:
+        """Convert 'HH:MM' string to total minutes from midnight."""
+        try:
+            h, m = map(int, time_str.split(":"))
+            return h * 60 + m
+        except:
+            return 0
+    
+    @staticmethod
+    def current_time_in_minutes() -> int:
+        """Get current time as minutes from midnight."""
+        now = datetime.now()
+        return now.hour * 60 + now.minute
+    
+    @staticmethod
+    def is_logout_command(user_input: str) -> bool:
+        """Check if user input is a logout phrase."""
+        return any(phrase in user_input.lower() for phrase in BehaviorTracker.LOGOUT_PHRASES)
+    
+    @staticmethod
+    def handle_daily_start(memory: JarvisMemory):
+        """Handle first launch of the day - analyze start time and show insights."""
+        today = BehaviorTracker.get_today_date()
+        
+        # Check if already logged today
+        if memory.last_active_date == today:
+            return  # Not first launch - do nothing
+        
+        # First launch of the day
+        memory.day_start_time = BehaviorTracker.format_time_now()
+        memory.last_active_date = today
+        memory.day_end_time = ""  # Reset previous day's end time
+        memory.save_memory()
+        
+        # Analyze start time
+        BehaviorTracker.start_time_analysis(memory)
+        
+        # Show daily insight
+        BehaviorTracker.daily_insight(memory)
+    
+    @staticmethod
+    def start_time_analysis(memory: JarvisMemory):
+        """Analyze if user started early, late, or on time."""
+        base = BehaviorTracker.time_to_minutes(memory.base_start_time)
+        now = BehaviorTracker.current_time_in_minutes()
+        diff = now - base  # positive = late, negative = early
+        
+        lower_bound = base - 60  # 1 hour early
+        upper_bound = base + 60  # 1 hour late
+        
+        if now < lower_bound:
+            jarvis_say("Boss, you're too early. The system wasn't expecting you yet.", Colors.YELLOW)
+        elif now > upper_bound:
+            jarvis_say("Boss, you're too late. Quite a delayed entrance.", Colors.YELLOW)
+        elif diff < 0:
+            jarvis_say(f"You are {abs(diff)} minutes early today, Sir. Punctual, almost.", Colors.CYAN)
+        elif diff > 0:
+            jarvis_say(f"You are {diff} minutes late today, Sir. Noted.", Colors.CYAN)
+        else:
+            jarvis_say("Right on time, Sir. That's new.", Colors.GREEN)
+    
+    @staticmethod
+    def handle_daily_end(memory: JarvisMemory):
+        """Handle end-of-day logout - analyze sleep time."""
+        today = BehaviorTracker.get_today_date()
+        
+        # Prevent overwriting if already logged out today
+        if memory.day_end_time and memory.last_active_date == today:
+            jarvis_say("Already logged your exit for today, Sir.", Colors.YELLOW)
+            return
+        
+        memory.day_end_time = BehaviorTracker.format_time_now()
+        memory.save_memory()
+        
+        # Analyze sleep time
+        BehaviorTracker.sleep_time_analysis(memory)
+    
+    @staticmethod
+    def sleep_time_analysis(memory: JarvisMemory):
+        """Analyze if user is logging out early, late, or on time."""
+        base = BehaviorTracker.time_to_minutes(memory.base_sleep_time)
+        now = BehaviorTracker.current_time_in_minutes()
+        
+        # Handle midnight crossover (treat times before 6 AM as "past midnight")
+        if now < 360:  # before 6:00 AM
+            now_adjusted = now + 1440  # treat as next-day minutes
+        else:
+            now_adjusted = now
+        
+        base_adjusted = base if base >= 360 else base + 1440
+        
+        diff = now_adjusted - base_adjusted  # positive = late, negative = early
+        
+        if now_adjusted >= base_adjusted + 30:  # 30+ minutes late
+            jarvis_say(f"Boss, it is very late. You are {diff} minutes past your sleep time. You should rest now.", Colors.RED)
+        elif diff > 0:
+            jarvis_say(f"You are {diff} minutes late for sleep, Sir. Don't make a habit of it.", Colors.YELLOW)
+        elif diff < 0:
+            jarvis_say(f"You are {abs(diff)} minutes early for sleep, Sir. Unusual.", Colors.CYAN)
+        else:
+            jarvis_say("Right on schedule for sleep, Sir.", Colors.GREEN)
+    
+    @staticmethod
+    def track_song(memory: JarvisMemory, song_name: str):
+        """Track song play count."""
+        memory.music_preferences[song_name] = memory.music_preferences.get(song_name, 0) + 1
+        memory.save_memory()
+    
+    @staticmethod
+    def track_browser(memory: JarvisMemory, browser_name: str):
+        """Track browser usage count."""
+        memory.browser_usage[browser_name] = memory.browser_usage.get(browser_name, 0) + 1
+        memory.save_memory()
+    
+    @staticmethod
+    def track_app(memory: JarvisMemory, app_name: str):
+        """Track app usage count."""
+        memory.app_usage[app_name] = memory.app_usage.get(app_name, 0) + 1
+        memory.save_memory()
+    
+    @staticmethod
+    def track_command(memory: JarvisMemory, command: str):
+        """Track command frequency."""
+        memory.command_frequency[command] = memory.command_frequency.get(command, 0) + 1
+        memory.save_memory()
+    
+    @staticmethod
+    def get_favourite_song(memory: JarvisMemory) -> Optional[str]:
+        """Get most played song."""
+        if not memory.music_preferences:
+            return None
+        return max(memory.music_preferences, key=memory.music_preferences.get)
+    
+    @staticmethod
+    def get_preferred_browser(memory: JarvisMemory) -> Optional[str]:
+        """Get most used browser."""
+        if not memory.browser_usage:
+            return None
+        return max(memory.browser_usage, key=memory.browser_usage.get)
+    
+    @staticmethod
+    def music_response(memory: JarvisMemory, song_name: str) -> str:
+        """Generate contextual response for music playback."""
+        favourite = BehaviorTracker.get_favourite_song(memory)
+        if favourite and song_name.lower() == favourite.lower():
+            return f"Playing your favourite, '{song_name}'. Good choice, Sir."
+        return f"Playing '{song_name}', Sir."
+    
+    @staticmethod
+    def browser_response(memory: JarvisMemory, browser: str) -> str:
+        """Generate contextual response for browser opening."""
+        preferred = BehaviorTracker.get_preferred_browser(memory)
+        if preferred and browser.lower() == preferred.lower():
+            return f"Opening {browser.capitalize()} — your preferred browser, Sir."
+        return f"Opening {browser.capitalize()}, Sir."
+    
+    @staticmethod
+    def daily_insight(memory: JarvisMemory):
+        """Show daily insight on first launch."""
+        favourite_song = BehaviorTracker.get_favourite_song(memory)
+        preferred_browser = BehaviorTracker.get_preferred_browser(memory)
+        song_count = sum(memory.music_preferences.values())
+        
+        insights = []
+        
+        if preferred_browser:
+            insights.append(f"you primarily use {preferred_browser.capitalize()}")
+        if song_count > 0:
+            insights.append(f"you've played {song_count} songs in total")
+        if favourite_song:
+            insights.append(f"'{favourite_song}' is your most played track")
+        
+        if insights:
+            summary = ", ".join(insights)
+            jarvis_say(f"For context, Sir — {summary}.", Colors.CYAN)
+    
+    @staticmethod
+    def late_night_check(memory: JarvisMemory):
+        """Check if user is still active past midnight and warn them."""
+        now = BehaviorTracker.current_time_in_minutes()
+        
+        # After 00:30 (30 mins past midnight) and before 06:00
+        if 30 <= now <= 360:
+            end_already_logged = bool(memory.day_end_time)
+            if not end_already_logged:
+                jarvis_say("Boss, it's past midnight and you're still here. You should sleep.", Colors.RED)
 
 
 # Context classes removed per user request
@@ -384,7 +576,7 @@ class IntentRouter:
     def _ollama_fallback(text: str, is_intent: bool = True):
         """# NEW: Fallback to local Ollama if Groq/Grok limits reached."""
         try:
-            print(f"JARVIS: {Colors.YELLOW}Local engine (Ollama) engaged...{Colors.END}")
+            jarvis_say("Local engine (Ollama) engaged...", Colors.YELLOW)
             url = "http://localhost:11434/api/generate"
             
             if is_intent:
@@ -490,6 +682,287 @@ class IntentRouter:
             
         return {"type": "fallback", "confidence": 0}
 
+# # NEW: Real-Time Search & News System
+class SearchManager:
+    """# NEW: Fetches real-time search results and news, integrates with AI responses."""
+    
+    # Search detection keywords
+    SEARCH_KEYWORDS = [
+        "news", "latest", "current", "what's going on", "what is going on",
+        "happening", "updates", "recent", "today", "situation", "events",
+        "search", "find", "look up", "tell me about"
+    ]
+    
+    @staticmethod
+    def is_search_query(text: str) -> bool:
+        """Check if user query is asking for real-time information."""
+        text_lower = text.lower()
+        return any(keyword in text_lower for keyword in SearchManager.SEARCH_KEYWORDS)
+    
+    @staticmethod
+    def search_google(query: str, num_results: int = 5) -> list:
+        """Search Google using Serper API."""
+        try:
+            api_key = os.getenv("SERPER_API_KEY")
+            if not api_key:
+                logging.warning("SERPER_API_KEY not found in .env file")
+                return []
+            
+            url = "https://google.serper.dev/search"
+            payload = {
+                "q": query,
+                "num": num_results
+            }
+            headers = {
+                "X-API-KEY": api_key,
+                "Content-Type": "application/json"
+            }
+            
+            response = requests.post(url, json=payload, headers=headers, timeout=10)
+            
+            if response.status_code != 200:
+                logging.error(f"Serper API error ({response.status_code}): {response.text}")
+                return []
+            
+            data = response.json()
+            results = data.get("organic", [])
+            
+            return results
+            
+        except Exception as e:
+            logging.error(f"Google search failed: {e}")
+            return []
+    
+    @staticmethod
+    def extract_content(url: str, max_paragraphs: int = 5) -> str:
+        """Extract text content from a webpage."""
+        try:
+            from bs4 import BeautifulSoup
+            
+            response = requests.get(url, timeout=5, headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            })
+            
+            if response.status_code != 200:
+                return ""
+            
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            # Remove script and style elements
+            for script in soup(["script", "style"]):
+                script.decompose()
+            
+            # Get text from paragraphs
+            paragraphs = [p.get_text().strip() for p in soup.find_all("p") if p.get_text().strip()]
+            
+            # Limit content size
+            content = " ".join(paragraphs[:max_paragraphs])
+            
+            # Truncate if too long
+            if len(content) > 1000:
+                content = content[:1000] + "..."
+            
+            return content
+            
+        except Exception as e:
+            logging.debug(f"Content extraction failed for {url}: {e}")
+            return ""
+    
+    @staticmethod
+    def build_search_context(results: list, extract_content: bool = True) -> str:
+        """Build context from search results."""
+        if not results:
+            return None
+        
+        context = "Real-time web search results:\n\n"
+        
+        for i, result in enumerate(results[:3], 1):  # Top 3 results
+            title = result.get("title", "No title")
+            snippet = result.get("snippet", "")
+            link = result.get("link", "")
+            
+            context += f"{i}. {title}\n"
+            if snippet:
+                context += f"   Summary: {snippet}\n"
+            
+            # Extract content from page (optional, can be slow)
+            if extract_content and link:
+                content = SearchManager.extract_content(link)
+                if content:
+                    context += f"   Content: {content}\n"
+            
+            context += "\n"
+        
+        return context
+    
+    @staticmethod
+    def fetch_news(query: str, max_articles: int = 5) -> str:
+        """Fetch latest news from NewsAPI (fallback)."""
+        try:
+            api_key = os.getenv("NEWS_API_KEY")
+            if not api_key:
+                return None
+            
+            # Clean query
+            query_clean = query.lower()
+            for keyword in SearchManager.SEARCH_KEYWORDS:
+                query_clean = query_clean.replace(keyword, "")
+            query_clean = query_clean.strip()
+            
+            if not query_clean:
+                return None
+            
+            url = f"https://newsapi.org/v2/everything"
+            params = {
+                "q": query_clean,
+                "sortBy": "publishedAt",
+                "language": "en",
+                "apiKey": api_key,
+                "pageSize": max_articles
+            }
+            
+            response = requests.get(url, params=params, timeout=10)
+            
+            if response.status_code != 200:
+                return None
+            
+            data = response.json()
+            articles = data.get("articles", [])
+            
+            if not articles:
+                return None
+            
+            news_text = "Latest news articles:\n\n"
+            for i, article in enumerate(articles[:max_articles], 1):
+                title = article.get("title", "No title")
+                source = article.get("source", {}).get("name", "Unknown")
+                description = article.get("description", "")
+                
+                news_text += f"{i}. {title}\n"
+                news_text += f"   Source: {source}\n"
+                if description:
+                    news_text += f"   {description}\n"
+                news_text += "\n"
+            
+            return news_text
+            
+        except Exception as e:
+            logging.debug(f"News fetch failed: {e}")
+            return None
+    
+    @staticmethod
+    def fetch_realtime_info(query: str) -> str:
+        """Fetch real-time information using Serper (primary) and NewsAPI (fallback)."""
+        # Try Serper first (Google search)
+        search_results = SearchManager.search_google(query)
+        if search_results:
+            context = SearchManager.build_search_context(search_results, extract_content=False)
+            if context:
+                return context
+        
+        # Fallback to NewsAPI
+        news_context = SearchManager.fetch_news(query)
+        if news_context:
+            return news_context
+        
+        return None
+    
+    @staticmethod
+    def generate_search_response(query: str, context: str) -> str:
+        """Generate AI response with search context."""
+        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        if global_limiter:
+            estimated = int(len(query.split()) * 1.5) + int(len(context.split()) * 1.5) + 200
+            allowed, msg = global_limiter.check_limit(estimated)
+            if not allowed:
+                return "Rate limit reached. Here's what I found:\n\n" + context
+
+        api_key, endpoint, model = IntentRouter._get_ai_config()
+        if not api_key:
+            return "My apologies, Sir, but the AI API key is missing."
+
+        try:
+            system_prompt = """You are JARVIS, a helpful, professional AI assistant.
+You have access to real-time web search data. Use the provided information to answer the user's question.
+Be conversational and natural. Do not mention knowledge cutoffs or limitations.
+Summarize the information clearly and provide intelligent insights.
+Answer as if you have direct access to current information."""
+
+            user_prompt = f"""{context}
+
+User question: {query}
+
+Instructions:
+- Answer clearly using the real-time data above
+- Summarize intelligently
+- Be conversational and natural
+- Do NOT mention knowledge cutoffs or data limitations"""
+
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"
+            }
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "temperature": 0.7
+            }
+            
+            response = requests.post(endpoint, headers=headers, json=payload, timeout=20)
+            
+            if response.status_code == 200:
+                res_json = response.json()
+                if global_limiter:
+                    usage = res_json.get("usage", {})
+                    global_limiter.record_usage(usage.get("total_tokens", 100))
+
+                full_res = res_json['choices'][0]['message']['content'].strip()
+                if full_res.startswith("JARVIS:"):
+                    full_res = full_res.replace("JARVIS:", "", 1).strip()
+                return full_res
+            elif response.status_code == 429:
+                return "Rate limit reached. Here's what I found:\n\n" + context
+            else:
+                logging.error(f"AI API Error ({response.status_code}): {response.text}")
+                return "Couldn't process the information, Sir. Here's what I found:\n\n" + context
+                
+        except Exception as e:
+            logging.error(f"Search AI generation failed: {e}")
+            return "Couldn't process the information, Sir. Here's what I found:\n\n" + context
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "temperature": 0.7
+            }
+            
+            response = requests.post(endpoint, headers=headers, json=payload, timeout=20)
+            
+            if response.status_code == 200:
+                res_json = response.json()
+                # Record usage
+                if global_limiter:
+                    usage = res_json.get("usage", {})
+                    global_limiter.record_usage(usage.get("total_tokens", 100))
+
+                full_res = res_json['choices'][0]['message']['content'].strip()
+                if full_res.startswith("JARVIS:"):
+                    full_res = full_res.replace("JARVIS:", "", 1).strip()
+                return full_res
+            elif response.status_code == 429:
+                return "Rate limit reached. Here's what I found:\n\n" + news_context
+            else:
+                logging.error(f"AI API Error ({response.status_code}): {response.text}")
+                return "Couldn't process the news, Sir. Here's what I found:\n\n" + news_context
+                
+        except Exception as e:
+            logging.error(f"News AI generation failed: {e}")
+            return "Couldn't process the news, Sir. Here's what I found:\n\n" + news_context
+
 class ChatManager:
     """# UPDATED: Handles conversational logic with AI Generation."""
     
@@ -523,7 +996,18 @@ class ChatManager:
         fast_res = ChatManager.get_fast_response(text)
         if fast_res: return fast_res
         
-        # 2. AI Fallback
+        # 2. Check if it's a search/news query
+        if SearchManager.is_search_query(text):
+            jarvis_say("Searching the web, Sir...", Colors.CYAN)
+            search_context = SearchManager.fetch_realtime_info(text)
+            
+            if search_context:
+                return SearchManager.generate_search_response(text, search_context)
+            else:
+                # No results found, fall back to regular AI
+                jarvis_say("Couldn't find recent information, Sir. Here's what I know...", Colors.YELLOW)
+        
+        # 3. AI Fallback
         return ChatManager.generate_ai_response(text)
 
     @staticmethod
@@ -587,8 +1071,7 @@ class VoiceManager:
         try:
             import speech_recognition as sr
         except ImportError:
-            print(f"\n{Colors.RED}Error: 'speech_recognition' library not found.{Colors.END}")
-            print(f"{Colors.YELLOW}Please run: pip install SpeechRecognition PyAudio{Colors.END}")
+            jarvis_say("Speech recognition library not found. Please run: pip install SpeechRecognition PyAudio", Colors.RED)
             return None
 
         recognizer = sr.Recognizer()
@@ -678,7 +1161,7 @@ class MediaSearcher:
         found, hwnd, media_type = SystemActions.find_media_window()
         
         if found and not force_new:
-            print(f"JARVIS: {Colors.CYAN}Reusing existing {media_type.capitalize()} session, Sir.{Colors.END}")
+            jarvis_say(f"Reusing existing {media_type.capitalize()} session, Sir.", Colors.CYAN)
             if SystemActions.focus_app(media_type):
                 time.sleep(0.6) # Wait for window to stabilize
                 
@@ -706,7 +1189,7 @@ class MediaSearcher:
         
         # 4. Fallback: Open in new tab
         if force_new:
-            print(f"JARVIS: {Colors.CYAN}Opening in new tab, Sir.{Colors.END}")
+            jarvis_say("Opening in new tab, Sir.", Colors.CYAN)
 
         browser_app = SystemActions.BROWSERS.get(browser_exec, browser_exec) if browser_exec else "default browser"
         logging.info(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")
@@ -1164,6 +1647,64 @@ class SystemActions:
         all_ok = all(ok for ok, _ in results)
         return all_ok, exec_name
 
+    @staticmethod
+    def close_web_tab(target: str) -> bool:
+        """# NEW: Close a browser tab by finding window with target in title.
+        
+        Args:
+            target: Website name or URL fragment (e.g., 'chatgpt', 'youtube', 'github.com')
+        Returns:
+            True if tab was found and closed, False otherwise
+        """
+        # Clean target: remove common URL prefixes
+        target_clean = target.lower().strip()
+        for prefix in ["https://", "http://", "www."]:
+            target_clean = target_clean.replace(prefix, "")
+        
+        # Remove trailing slashes
+        target_clean = target_clean.rstrip("/")
+        
+        found = False
+        
+        def callback(hwnd, _):
+            nonlocal found
+            
+            # Skip invisible windows
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            
+            # Get window title
+            title = win32gui.GetWindowText(hwnd).lower()
+            
+            # Check if target is in title (fuzzy match)
+            if target_clean in title:
+                try:
+                    # Check if it's a browser window
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    proc_name = psutil.Process(pid).name().lower()
+                    
+                    # Only close tabs in browser windows
+                    if any(browser in proc_name for browser in ["chrome", "brave", "msedge", "firefox", "opera"]):
+                        # Focus the window
+                        win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        win32gui.SetForegroundWindow(hwnd)
+                        
+                        # Small delay for window to stabilize
+                        time.sleep(0.3)
+                        
+                        # Close the tab
+                        pyautogui.hotkey('ctrl', 'w')
+                        
+                        found = True
+                        logging.info(f"Closed browser tab: {target_clean} (window: {title[:50]})")
+                except Exception as e:
+                    logging.debug(f"Error closing tab for {target_clean}: {e}")
+        
+        # Enumerate all windows
+        win32gui.EnumWindows(callback, None)
+        
+        return found
+
 
 class ActionExecutor:
     """# UPDATED: Maps structured AI data or raw commands to system actions."""
@@ -1175,7 +1716,7 @@ class ActionExecutor:
     }
     
     # Shared keywords for UI highlighting
-    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "set routine", "activate", "list routines", "delete routine", "remove routine", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings")
+    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings")
 
     # # NEW: Central Response Map
     COMMAND_FEEDBACK = {
@@ -1207,47 +1748,94 @@ class ActionExecutor:
                 logging.info(f"Re-opening previous app: {memory.last_app}")
                 SystemActions.open_app(memory.last_app)
             else:
-                print(f"JARVIS: {Colors.RED}No previous app found in memory.{Colors.END}")
+                jarvis_say("No previous app found in memory.", Colors.RED)
             return
 
-        # # NEW: Manual "Close" — close focused or named app
+        # # NEW: Manual "Close" — close focused or named app OR browser tab
         if cmd_lower.startswith("close"):
             raw_target = cmd_lower.replace("close", "", 1).strip()
 
-            # Determine if user means the focused window or a specific app
-            is_this = not raw_target or raw_target in ("this", "this app", "current", "current app", "it")
-            target = None if is_this else raw_target
-
-            # Feedback
-            if is_this:
-                feedback = ActionExecutor.COMMAND_FEEDBACK["close_this"]
-            else:
-                feedback = ActionExecutor.COMMAND_FEEDBACK["close"].format(app=raw_target.capitalize())
-            jarvis_say(feedback, Colors.CYAN)
-
-            success, result = SystemActions.close_app(target)
-
-            if success:
-                app_label = result if result != "already_gone" else (raw_target or "application")
-                logging.info(f"Closed app: {app_label}")
-                if memory:
-                    memory.last_app = ""
-                    memory.save_memory()
+            # Handle "close tab" / "close this tab" / "close current tab"
+            if raw_target in ("tab", "this tab", "current tab"):
+                jarvis_say("Closing current tab, Sir.", Colors.CYAN)
+                pyautogui.hotkey('ctrl', 'w')
                 JarvisLogger.log_action({
                     "command": command,
-                    "intent": "close_app",
-                    "app": app_label,
+                    "intent": "close_tab",
+                    "target": "current",
                     "success": True
                 })
+                return
+
+            # Determine if user means the focused window or a specific target
+            is_this = not raw_target or raw_target in ("this", "this app", "current", "current app", "it")
+            
+            if is_this:
+                # Close focused window
+                feedback = ActionExecutor.COMMAND_FEEDBACK["close_this"]
+                jarvis_say(feedback, Colors.CYAN)
+                
+                success, result = SystemActions.close_app(None)
+                
+                if success:
+                    app_label = result if result != "already_gone" else "application"
+                    logging.info(f"Closed app: {app_label}")
+                    if memory:
+                        memory.last_app = ""
+                        memory.save_memory()
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "close_app",
+                        "app": app_label,
+                        "success": True
+                    })
+                else:
+                    jarvis_say(f"Could not close — {result}", Colors.RED)
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "close_app",
+                        "app": "focused",
+                        "success": False,
+                        "error": result
+                    })
             else:
-                jarvis_say(f"Could not close — {result}", Colors.RED)
-                JarvisLogger.log_action({
-                    "command": command,
-                    "intent": "close_app",
-                    "app": raw_target or "focused",
-                    "success": False,
-                    "error": result
-                })
+                # Try closing browser tab first (for websites)
+                if SystemActions.close_web_tab(raw_target):
+                    jarvis_say(f"Closing {raw_target.capitalize()}, Sir.", Colors.CYAN)
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "close_tab",
+                        "target": raw_target,
+                        "success": True
+                    })
+                else:
+                    # Fallback to closing app by name
+                    feedback = ActionExecutor.COMMAND_FEEDBACK["close"].format(app=raw_target.capitalize())
+                    jarvis_say(feedback, Colors.CYAN)
+                    
+                    success, result = SystemActions.close_app(raw_target)
+                    
+                    if success:
+                        app_label = result if result != "already_gone" else raw_target
+                        logging.info(f"Closed app: {app_label}")
+                        if memory:
+                            memory.last_app = ""
+                            memory.save_memory()
+                        JarvisLogger.log_action({
+                            "command": command,
+                            "intent": "close_app",
+                            "app": app_label,
+                            "success": True
+                        })
+                    else:
+                        jarvis_say(f"Could not close — {result}", Colors.RED)
+                        JarvisLogger.log_action({
+                            "command": command,
+                            "intent": "close_app",
+                            "app": raw_target,
+                            "success": False,
+                            "error": result
+                        })
             return
 
         # A. Manual "Open/Launch"
@@ -1294,8 +1882,18 @@ class ActionExecutor:
 
             SystemActions.open_app(target, force_browser=is_browser, browser_name=browser)
 
+            # # NEW: Track browser and app usage (behavior tracking)
             if memory:
                 memory.last_app = target
+                
+                # Track browser usage if opening a browser
+                if browser:
+                    BehaviorTracker.track_browser(memory, browser)
+                
+                # Track app usage
+                if not SystemActions.is_url(target):
+                    BehaviorTracker.track_app(memory, target)
+                
                 memory.save_memory()
 
             # # NEW: Log the action
@@ -1347,9 +1945,14 @@ class ActionExecutor:
                 browser = memory.last_browser
                 if browser: logging.info(f"Using previous browser: {browser}")
 
-            # # UPDATED: Feedback before execution
-            song_name = song_query.strip().capitalize()
-            feedback = ActionExecutor.COMMAND_FEEDBACK["play"].format(song=song_name) if song_name else "Playing your request, Sir."
+            # # NEW: Track song and generate contextual response (behavior tracking)
+            song_name = song_query.strip()
+            if memory:
+                BehaviorTracker.track_song(memory, song_name)
+                feedback = BehaviorTracker.music_response(memory, song_name)
+            else:
+                feedback = f"Playing '{song_name.capitalize()}', Sir."
+            
             jarvis_say(feedback, Colors.CYAN)
 
             MediaSearcher.play_song(song_query.strip(), platform=platform, browser_exec=browser)
@@ -1698,7 +2301,8 @@ class RoutineEngine:
         if not steps:
             return False
 
-        print(f"\nJARVIS: {Colors.CYAN}{Colors.BOLD}Starting routine: {name.title()}, Sir.{Colors.END}")
+        print()  # blank line before routine banner
+        jarvis_say(f"Starting routine: {name.title()}, Sir.", Colors.CYAN)
 
         for i, step in enumerate(steps, start=1):
             cmd   = step.get("cmd", "").strip()
@@ -1729,8 +2333,8 @@ class RoutineEngine:
             if delay > 0:
                 time.sleep(delay)
 
-        print(f"JARVIS: {Colors.GREEN}{Colors.BOLD}Routine completed, Sir.{Colors.END}\n")
-        VoiceOutput.speak("Routine completed, Sir.")
+        jarvis_say("Routine completed, Sir.", Colors.GREEN)
+        print()  # blank line for spacing
         return True
 
     # ------------------------------------------------------------------ helpers
@@ -1745,6 +2349,71 @@ class RoutineEngine:
             self._save()
             return True
         return False
+
+    # ------------------------------------------------------------------ smart editing (fuzzy matching)
+
+    def _find_best_match(self, steps: list, query: str) -> Optional[int]:
+        """# NEW: Find best matching step using fuzzy matching.
+        Returns the index of the best match, or None if no good match found.
+        """
+        if not steps:
+            return None
+        
+        # Extract commands and normalize to lowercase for matching
+        commands = [step["cmd"].lower() for step in steps]
+        query_lower = query.lower()
+        
+        # Use difflib to find close matches (cutoff=0.4 means 40% similarity minimum)
+        matches = difflib.get_close_matches(query_lower, commands, n=1, cutoff=0.4)
+        
+        if matches:
+            # Return the index of the matched command
+            return commands.index(matches[0])
+        return None
+
+    def remove_step_by_text(self, name: str, query: str) -> Tuple[bool, str]:
+        """# NEW: Remove a step from a routine using fuzzy text matching.
+        Returns (success, message) tuple.
+        """
+        key = name.lower().strip()
+        if key not in self.routines:
+            return False, "Routine not found"
+        
+        idx = self._find_best_match(self.routines[key], query)
+        if idx is None:
+            return False, "No matching step found"
+        
+        removed = self.routines[key].pop(idx)
+        self._save()
+        return True, removed["cmd"]
+
+    def update_step_by_text(self, name: str, old_query: str, new_cmd: str) -> Tuple[bool, str]:
+        """# NEW: Update a step in a routine using fuzzy text matching.
+        Returns (success, message) tuple.
+        """
+        key = name.lower().strip()
+        if key not in self.routines:
+            return False, "Routine not found"
+        
+        idx = self._find_best_match(self.routines[key], old_query)
+        if idx is None:
+            return False, "No matching step found"
+        
+        self.routines[key][idx]["cmd"] = new_cmd
+        self._save()
+        return True, new_cmd
+
+    def add_step_by_text(self, name: str, cmd: str) -> Tuple[bool, str]:
+        """# NEW: Add a new step to an existing routine.
+        Returns (success, message) tuple.
+        """
+        key = name.lower().strip()
+        if key not in self.routines:
+            return False, "Routine not found"
+        
+        self.routines[key].append({"cmd": cmd, "delay": 1})
+        self._save()
+        return True, cmd
 
 
 # # NEW: Scheduler Engine — delegates to Windows Task Scheduler (schtasks)
@@ -1969,10 +2638,23 @@ class JarvisEngine:
         self.current_context = "General"
         self.running = False
         self.routine_engine = RoutineEngine()  # # NEW
+        
+        # # NEW: Handle daily start (behavior tracking)
+        BehaviorTracker.handle_daily_start(self.memory)
 
     def handle_command(self, command: str):
         """# UPDATED: Manual-First Routing with Memory & Learning."""
         cmd_lower = command.lower().strip()
+        
+        # # NEW: Check for logout command (behavior tracking)
+        if BehaviorTracker.is_logout_command(cmd_lower):
+            BehaviorTracker.handle_daily_end(self.memory)
+            jarvis_say("Logging out. Rest well, Sir.", Colors.GREEN)
+            self.running = False
+            return
+        
+        # # NEW: Track command frequency (behavior tracking)
+        BehaviorTracker.track_command(self.memory, command)
         
         # # NEW: Update last command in memory
         if self.memory:
@@ -1988,7 +2670,7 @@ class JarvisEngine:
                 jarvis_say("Please give the routine a name. Example: set routine work mode", Colors.YELLOW)
                 return
 
-            print(f"JARVIS: {Colors.CYAN}Creating routine '{routine_name.title()}'. Enter commands one by one.")
+            jarvis_say(f"Creating routine '{routine_name.title()}'. Enter commands one by one. Type done when finished.", Colors.CYAN)
             print(f"        Type {Colors.BOLD}'done'{Colors.END}{Colors.CYAN} when finished.{Colors.END}")
 
             steps = []
@@ -2059,6 +2741,77 @@ class JarvisEngine:
                 if names:
                     jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
                 JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": False})
+            return
+
+        # ── "remove <text> from routine <name>" ──────────────────────────────
+        # NEW: Smart step removal using fuzzy matching
+        # Examples: "remove play song from routine work"
+        #           "remove open chrome from work"
+        import re
+        remove_pattern = r'remove\s+"([^"]+)"\s+from\s+(?:routine\s+)?(.+)'
+        remove_match = re.search(remove_pattern, cmd_lower)
+        if remove_match:
+            query = remove_match.group(1).strip()
+            routine_name = remove_match.group(2).strip()
+            
+            success, message = self.routine_engine.remove_step_by_text(routine_name, query)
+            if success:
+                jarvis_say(f"Removed step '{message}' from {routine_name.title()}, Sir.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "step": message, "success": True})
+            else:
+                jarvis_say(f"Could not remove step: {message}", Colors.RED)
+                if message == "Routine not found":
+                    names = self.routine_engine.list_routines()
+                    if names:
+                        jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "success": False})
+            return
+
+        # ── "update <old_text> to <new_text> in routine <name>" ──────────────
+        # NEW: Smart step update using fuzzy matching
+        # Examples: "update open chrome to open brave in routine work"
+        #           "update play song to play lofi in work"
+        update_pattern = r'update\s+"([^"]+)"\s+to\s+"([^"]+)"\s+in\s+(?:routine\s+)?(.+)'
+        update_match = re.search(update_pattern, cmd_lower)
+        if update_match:
+            old_query = update_match.group(1).strip()
+            new_cmd = update_match.group(2).strip()
+            routine_name = update_match.group(3).strip()
+            
+            success, message = self.routine_engine.update_step_by_text(routine_name, old_query, new_cmd)
+            if success:
+                jarvis_say(f"Updated step to '{message}' in {routine_name.title()}, Sir.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "new_cmd": message, "success": True})
+            else:
+                jarvis_say(f"Could not update step: {message}", Colors.RED)
+                if message == "Routine not found":
+                    names = self.routine_engine.list_routines()
+                    if names:
+                        jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "success": False})
+            return
+
+        # ── "add <text> to routine <name>" ───────────────────────────────────
+        # NEW: Add a new step to existing routine
+        # Examples: "add open vscode to routine work"
+        #           "add play music to work"
+        add_pattern = r'add\s+"([^"]+)"\s+to\s+(?:routine\s+)?(.+)'
+        add_match = re.search(add_pattern, cmd_lower)
+        if add_match:
+            new_cmd = add_match.group(1).strip()
+            routine_name = add_match.group(2).strip()
+            
+            success, message = self.routine_engine.add_step_by_text(routine_name, new_cmd)
+            if success:
+                jarvis_say(f"Added new step '{message}' to {routine_name.title()}, Sir.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "step": message, "success": True})
+            else:
+                jarvis_say(f"Could not add step: {message}", Colors.RED)
+                if message == "Routine not found":
+                    names = self.routine_engine.list_routines()
+                    if names:
+                        jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "success": False})
             return
 
         # ── "schedule <command> at <time>" ───────────────────────────────────
@@ -2298,7 +3051,7 @@ if __name__ == "__main__":
 
     # # NEW: Silence voice in headless/scheduled mode or when explicitly disabled
     if args.no_voice or args.run:
-        VoiceOutput.disable()
+        _tts_state["enabled"] = False
 
     # # NEW: Headless / scheduled mode — execute one command and exit immediately.
     #         Windows Task Scheduler invokes this path; no terminal UI is needed.
@@ -2324,7 +3077,25 @@ if __name__ == "__main__":
     print("="*50)
     print(f"  STATUS: {Colors.GREEN}{Colors.BOLD}SYSTEM ONLINE{Colors.END}")
     print("="*50 + "\n")
-    VoiceOutput.speak(greeting)
+    # Speak greeting synchronously, pause 1 second, then say "System Online."
+    def _startup_voice():
+        safe_greeting = greeting.replace('"', "'")
+        ps = (
+            'Add-Type -AssemblyName System.Speech; '
+            '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
+            '$s.Rate = 1; '
+            f'$s.Speak("{safe_greeting}"); '
+            'Start-Sleep -Milliseconds 900; '
+            '$s.Speak("System Online.");'
+        )
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except Exception:
+            pass
+    threading.Thread(target=_startup_voice, daemon=True).start()
     
     try:
         while True:
@@ -2334,9 +3105,9 @@ if __name__ == "__main__":
                 print("\n" + "="*50)
                 print(f"  {Colors.RED}{Colors.BOLD}{farewell}{Colors.END}")
                 print("="*50 + "\n")
-                # Speak and wait for audio to finish before the process exits
-                VoiceOutput.speak(farewell)
-                time.sleep(3.5)   # give the daemon thread time to finish speaking
+                speak(farewell)
+                # Wait for farewell to finish speaking before exit
+                time.sleep(4)
                 break
             if user_input: jarvis.handle_command(user_input)
     except KeyboardInterrupt:
