@@ -1,266 +1,309 @@
-# J.A.R.V.I.S. Hybrid AI Engine
+# J.A.R.V.I.S. — Hybrid AI Assistant
 
-> Just A Rather Versatile Interface System — a fast, reliable Windows assistant combining instant command execution with cloud and local AI.
-
-**Three-layer execution:**
-1. **Instant manual rules** — play, open, close, media, routines, scheduling (zero latency, zero API cost)
-2. **Cloud AI** — Grok (xAI) or Groq (Llama-3.3-70B) for intent routing and chat
-3. **Local AI fallback** — Ollama TinyLlama when rate limits hit or offline
+> **J**ust **A** **R**ather **V**ersatile **I**nterface **S**ystem  
+> A fast, intelligent Windows assistant combining instant command execution with AI-powered automation.
 
 ---
 
-## Quick Start
+## 🚀 Quick Start
 
 ```bash
 # 1. Install dependencies
-pip install pywin32 psutil pyautogui requests SpeechRecognition PyAudio youtube-search-python python-dotenv pyttsx3 beautifulsoup4
+pip install -r requirements.txt
 
 # 2. Setup environment
 cp .env.example .env
-# Edit .env with your API keys (see below)
+# Add your API keys (see Configuration below)
 
-# 3. Optional: Install Ollama for local AI fallback
-# Download from https://ollama.com, then:
-ollama run tinyllama
-
-# 4. Run
+# 3. Run
 python jarvis.py                              # Interactive with voice
 python jarvis.py --no-voice                   # Interactive silent
-python jarvis.py --run "play lofi hip hop"    # Headless (scheduled tasks)
+python jarvis.py --run "play lofi hip hop"    # Headless mode
 ```
-
-**API Keys** (add to `.env`):
-- **XAI_API_KEY** (required): [console.groq.com](https://console.groq.com) or [x.ai](https://x.ai) — supports both Groq (`gsk_...`) and xAI (`xai-...`) keys
-- **SERPER_API_KEY** (recommended): [serper.dev](https://serper.dev) — 2,500 free searches/month for real-time Google search
-- **NEWS_API_KEY** (optional): [newsapi.org](https://newsapi.org) — fallback for news queries
 
 ---
 
-## Commands
+## ✨ Key Features
 
-### Media & Apps
+### 🎯 [Query Automation](docs/QUERY_AUTOMATION.md)
+Provides AI answers AND opens relevant platforms — best of both worlds!
 
-| Command | Action |
-|---|---|
-| `play <song>` | Play on YouTube (default) / `on spotify` / `on brave` |
-| `pause` / `resume` | Control playback (OS media keys, auto-fallback) |
-| `next` / `skip` / `previous` | Track navigation |
-| `open <app/url>` | Launch app or website (smart resolution: local → URL → map → domain guess) |
-| `go to <app>` | Focus existing window (no relaunch) |
-| `close <app>` | Terminate app process |
-| `close <website>` | Close browser tab (tries tab first, then app) |
-| `close tab` | Close current tab (Ctrl+W) |
-| `close this app` | Terminate focused window |
-| `open it again` | Reopen last app from memory |
+```bash
+> bengal elections 2026
+JARVIS: Let me answer that for you, Boss...
+        [AI provides summary of Bengal elections 2026]
+        Searching for news: 'bengal elections 2026'
+        Opened Google News and YouTube, Boss.
 
-**Opening:** Resolves local installs, direct URLs (`github.com/user`, `https://...`), 55+ pre-mapped web apps, domain guesses (`<target>.com`), or Google search (last resort).
-
-**Closing:** Intelligently closes browser tabs (searches window titles, sends Ctrl+W) or terminates apps. Supports Chrome, Brave, Edge, Firefox, Opera.
-
-### Routines
-
-| Command | Action |
-|---|---|
-| `set routine <name>` | Create multi-step routine (interactive) |
-| `activate <name>` | Execute saved routine |
-| `list routines` | Show all routines |
-| `delete routine <name>` | Delete routine |
-| `remove "<text>" from routine <name>` | Remove step (fuzzy match, 40% threshold) |
-| `update "<old>" to "<new>" in routine <name>` | Update step (fuzzy match) |
-| `add "<text>" to routine <name>` | Add new step |
-
-**Example:**
+> petrol pumps near gota
+JARVIS: Let me answer that for you, Boss...
+        [AI provides information about petrol pumps in Gota]
+        Finding locations: 'petrol pumps near gota'
+        Opened Google Maps and today's petrol prices, Boss.
 ```
+
+**How it works:** 
+1. Provides AI-generated answer immediately
+2. Opens 1-2 relevant platforms for further exploration
+3. **Default browser:** Chrome (unless you specify "brave" in your query)
+
+---
+
+### 🎵 [Media & App Controls](docs/MEDIA_CONTROLS.md)
+Play music, open apps, control playback — all with natural commands.
+
+```bash
+> play lofi hip hop
+> open vscode
+> pause
+> close chrome
+```
+
+**Smart features:** Tab reuse, browser memory, 55+ pre-mapped web apps.
+
+---
+
+### 🔄 [Routines](docs/ROUTINES.md)
+Automate command sequences with named routines.
+
+```bash
 > set routine work mode
   Step 1 > open brave
   Step 2 > play lofi hip hop
   Step 3 > open vscode
   Step 4 > done
 
-> activate work mode          # Executes all steps sequentially
-> remove "lofi" from routine work mode    # Fuzzy matches "play lofi hip hop"
-> update "brave" to "chrome" in routine work mode
-> add "open discord" to routine work mode
+> activate work mode
 ```
 
-Steps can be any JARVIS command (manual or AI). Failed steps are skipped. Recursive `activate` blocked. Stored in `routines.json`.
+**Powerful:** Chain any commands, edit steps, integrate with scheduling.
 
-### Scheduling
+---
 
-| Command | Action |
-|---|---|
-| `schedule <cmd> at <time>` | One-time task |
-| `schedule <cmd> everyday/daily at <time>` | Daily task |
-| `schedule <cmd> weekdays/weekends at <time>` | Weekly task |
-| `schedule <cmd> monday at <time>` | Specific day (mon–sun) |
-| `list scheduled` | Show all JARVIS tasks |
-| `delete scheduled <name>` | Delete task |
+### ⏰ [Scheduling](docs/SCHEDULING.md)
+Schedule commands to run automatically using Windows Task Scheduler.
 
-Uses **Windows Task Scheduler** (`schtasks`) — JARVIS doesn't need to stay running. At trigger time, Windows runs `python jarvis.py --run "<cmd>"`.
-
-**Time formats:** `21:00`, `9:00 PM`, `9 PM`, `9:30pm`
-
-**Examples:**
-```
+```bash
 > schedule play lofi everyday at 21:00
-> schedule open vscode weekdays at 9:00
-> schedule activate work mode monday at 8:30
-> delete scheduled play lofi
+> schedule activate work mode weekdays at 9:00
+> schedule youtube saturday 12:15
 ```
 
-### Behavior & Habit Tracking
+**Flexible:** Task, day, and time can be in any order. JARVIS doesn't need to stay running.
 
+---
+
+### 📊 [Behavior Tracking](docs/BEHAVIOR_TRACKING.md)
 JARVIS learns your patterns and provides contextual responses.
 
-**Tracked data:**
-- Daily start/end times (compares to baselines: `base_start_time` 14:00, `base_sleep_time` 00:00)
-- Music preferences (play counts)
-- Browser/app usage (frequency)
-- Command frequency
+```bash
+[14:12] JARVIS: You are 12 minutes late today, Boss.
 
-**Examples:**
-```
-[STARTUP 14:12] → "You are 12 minutes late today, Sir."
-[LOGOUT] > goodnight jarvis → "You are 47 minutes late for sleep, Sir."
-> play blinding lights → "Playing your favourite, 'Blinding Lights'."
-> open chrome → "Opening Chrome — your preferred browser, Sir."
+> play blinding lights
+JARVIS: Playing your favourite, 'Blinding Lights'. Good choice, Boss.
 ```
 
-**Logout phrases:** `goodnight jarvis`, `logging out for the day`, `shutting down for the day`, `see you tomorrow`
-
-Baselines configurable in `memory.json`.
-
-### Real-Time Web Search
-
-JARVIS searches Google in real-time using Serper API and provides AI-powered answers.
-
-**Triggers:** `news`, `latest`, `current`, `what's going on`, `tell me about`, `search`, `find`
-
-**Flow:** Detect search → Google (Serper) → Extract context → AI summarization → Response
-
-**Fallback chain:** Serper API → NewsAPI → General AI
-
-**Examples:**
-```
-> what's going on in bengal elections 2026
-> latest news about AI developments
-> current situation in tech industry
-> tell me about quantum computing
-```
-
-**Setup:** Get free key from [serper.dev](https://serper.dev) (2,500/month), add to `.env`: `SERPER_API_KEY=your_key`
-
-### System Info
-
-| Command | Action |
-|---|---|
-| `what time is it` | Current time (IST) |
-| `what's the date` | Current date |
-| `weather in <city>` | Live weather via wttr.in |
-| `hi` / `hello` / `hey` | Greeting (instant, no AI) |
-| `exit` / `quit` | Shutdown |
+**Tracks:** Daily times, music preferences, browser/app usage, command patterns.
 
 ---
 
-## Voice I/O
+## 🏗️ Architecture
 
-**Input:** Type `voice` or press `Ctrl+L` → microphone activates → text shown before execution
+**Four-layer execution:**
 
-**Output:** All responses spoken via `pyttsx3` (background daemon thread, non-blocking). Responses >400 chars truncated. ANSI codes stripped. Disable with `--no-voice` or at runtime. Headless mode (`--run`) always silent.
-
----
-
-## Architecture
+1. **Manual commands** — Instant execution (play, open, close, pause, etc.)
+2. **Query automation** — Intelligent platform selection for information queries
+3. **Cloud AI** — Grok/Groq for intent routing and chat
+4. **Local fallback** — Ollama TinyLlama when offline or rate-limited
 
 ```
-JarvisEngine.handle_command()
-    │
-    ├─ Routine cmds (set/activate/list/delete) → RoutineEngine → routines.json
-    ├─ Scheduler cmds (schedule/delete/list) → SchedulerEngine → schtasks
-    ├─ Manual keywords (play/open/close/pause/next/...) → ActionExecutor.execute_manual()
-    │   ├─ SystemActions (open/close/media keys/weather/time)
-    │   └─ MediaSearcher (YouTube/Spotify search + tab reuse)
-    │
-    └─ Everything else → IntentRouter (AI)
-        ├─ Cloud: Grok/Groq (with RateLimiter)
-        └─ Fallback: Ollama TinyLlama
-            └─ ActionExecutor.execute() or ChatManager
+User Input
+    ↓
+Manual Check → Execute instantly
+    ↓ [if not manual]
+AI Routing → Classify intent
+    ↓
+├─ Command → Execute internally
+├─ Query → Open relevant platforms
+└─ Chat → Generate response
 ```
 
-**Key Classes:**
-
-| Class | Responsibility |
-|---|---|
-| `JarvisEngine` | Main loop, command routing, intercept blocks |
-| `RoutineEngine` | Create/persist/execute/delete routines |
-| `SchedulerEngine` | Windows Task Scheduler integration (`schtasks`) |
-| `ActionExecutor` | Maps commands to system actions |
-| `SystemActions` | OS-level ops (open/close/focus/media/weather) |
-| `MediaSearcher` | YouTube search, Spotify URI, smart tab reuse |
-| `IntentRouter` | AI intent parsing (Grok/Groq + Ollama fallback) |
-| `ChatManager` | Conversational responses, fast-path greetings |
-| `SearchManager` | Real-time web search (Serper/NewsAPI) |
-| `BehaviorTracker` | Habit tracking, contextual responses |
-| `VoiceManager` | Speech-to-text (Google Speech Recognition) |
-| `VoiceOutput` | Text-to-speech (pyttsx3, daemon thread) |
-| `JarvisMemory` | Persistent state (last app/song/browser, behavior data) |
-| `RateLimiter` | Tracks Groq free-tier limits (RPM/RPD/TPM/TPD) |
+See [Architecture Details](docs/ARCHITECTURE.md) for complete system design.
 
 ---
 
-## Technical Details
+## ⚙️ Configuration
 
-**Media Controls:** OS-level SMTC keys (`playpause`, `nexttrack`, `prevtrack`) work in background. Auto-fallback: if no window title change after 0.5s, focuses media window and sends shortcuts (`k`/`l`/`j` for YouTube, media keys for Spotify).
+### API Keys (`.env`)
 
-**Close App:** Finds processes via `psutil`, terminates gracefully (3s timeout → escalates to kill). Protected: `explorer.exe`, `winlogon.exe`, `csrss.exe`, `lsass.exe`, `services.exe`, `smss.exe`, `wininit.exe`.
+```bash
+# Required: AI for intent routing and chat
+XAI_API_KEY=your_key_here
+# Get from: console.groq.com (Groq) or x.ai (xAI)
+# Supports both: gsk_... (Groq) or xai-... (xAI)
 
-**Close Tab:** Searches browser windows for matching title, focuses window, sends `Ctrl+W`. Supports Chrome, Brave, Edge, Firefox, Opera. URL cleaning (removes `https://`, `www.`, trailing slashes). Case-insensitive fuzzy matching.
+# Recommended: Real-time web search
+SERPER_API_KEY=your_key_here
+# Get from: serper.dev (2,500 free searches/month)
 
-**Rate Limiting:** Groq free-tier: 30 RPM, 12K TPM, 1K RPD, 100K TPD. Auto-switches to Ollama before hitting caps.
+# Optional: News fallback
+NEWS_API_KEY=your_key_here
+# Get from: newsapi.org
+```
 
-**Persistent Files:**
+### Optional: Local AI Fallback
 
-| File | Contents | Committed? |
-|---|---|---|
-| `.env` | API keys (XAI_API_KEY, SERPER_API_KEY, NEWS_API_KEY) | ❌ |
-| `memory.json` | Last app/song/browser, API counters, behavior data | ❌ |
-| `routines.json` | Named routines with steps/delays | ❌ |
-| `logs.json` | Last 100 action logs with timestamps | ❌ |
+```bash
+# Install Ollama from https://ollama.com
+ollama run tinyllama
+```
+
+**Benefits:** Works offline, no rate limits, privacy-focused.
 
 ---
 
-## Extending JARVIS
+## 📚 Documentation
 
-**Add manual command:**
+### Feature Guides
+- **[Query Automation](docs/QUERY_AUTOMATION.md)** — Automatic platform opening for queries
+- **[Media Controls](docs/MEDIA_CONTROLS.md)** — Play music, open apps, control playback
+- **[Routines](docs/ROUTINES.md)** — Automate command sequences
+- **[Scheduling](docs/SCHEDULING.md)** — Schedule commands with Windows Task Scheduler
+- **[Behavior Tracking](docs/BEHAVIOR_TRACKING.md)** — Habit learning and contextual responses
+
+### Technical Docs
+- **[Architecture](docs/ARCHITECTURE.md)** — System design and data flow
+- **[Examples](docs/EXAMPLES.md)** — Real-world usage scenarios
+- **[Documentation Index](docs/INDEX.md)** — Complete documentation guide
+- **[Implementation](docs/IMPLEMENTATION.md)** — Technical implementation details
+
+---
+
+## 🎯 Common Commands
+
+### Media
+```bash
+play <song>                    # Play on YouTube/Spotify
+pause / resume                 # Control playback
+next / previous                # Track navigation
+```
+
+### Apps
+```bash
+open <app/url>                 # Launch app or website
+go to <app>                    # Focus existing window
+close <app>                    # Terminate app
+close tab                      # Close browser tab
+```
+
+### Routines
+```bash
+set routine <name>             # Create routine
+activate <name>                # Execute routine
+list routines                  # Show all routines
+```
+
+### Scheduling
+```bash
+schedule <cmd> <day> <time>    # Schedule task (flexible order)
+list scheduled                 # Show scheduled tasks
+delete scheduled <name>        # Delete task
+```
+
+### System
+```bash
+what time is it                # Current time
+weather in <city>              # Live weather
+voice                          # Voice input
+exit / quit                    # Shutdown
+```
+
+---
+
+## 🎤 Voice I/O
+
+**Input:** Type `voice` or press `Ctrl+L` → speak → text shown before execution
+
+**Output:** All responses spoken automatically (disable with `--no-voice`)
+
+**Requirements:**
+```bash
+pip install SpeechRecognition PyAudio pyttsx3
+```
+
+---
+
+## 🔒 Privacy
+
+- ✅ Manual commands processed locally (no external calls)
+- ✅ AI only called for non-command queries
+- ✅ Voice input requires explicit trigger
+- ✅ All data stored locally (`memory.json`, `routines.json`, `logs.json`)
+- ✅ API keys stored in `.env` (never logged or transmitted)
+
+---
+
+## 🛠️ Extending JARVIS
+
+### Add Manual Command
 1. Add keyword to `ActionExecutor.MANUAL_KEYWORDS`
 2. Add handler in `ActionExecutor.execute_manual()`
-3. Add OS logic as `@staticmethod` in `SystemActions`
+3. Add logic in `SystemActions`
 
-**Add web app shortcut:** Add to `SystemActions.WEB_APPS`:
+### Add Web App Shortcut
 ```python
-"notion": "https://www.notion.so",
+# In SystemActions.WEB_APPS
+"myapp": "https://myapp.com"
 ```
 
-**Add AI intent:** Update `IntentRouter.route()` prompt, handle in `ActionExecutor.execute()`
+### Add AI Intent
+Update `IntentRouter.route()` prompt, handle in `ActionExecutor.execute()`
 
-**Add scheduled task programmatically:**
-```python
-SchedulerEngine.schedule("my task", "22:00", "play jazz")
+---
+
+## 📦 Requirements
+
+- **OS:** Windows 10/11
+- **Python:** 3.8+
+- **Dependencies:** See `requirements.txt`
+
+```bash
+pip install pywin32 psutil pyautogui requests youtube-search-python python-dotenv pyttsx3 beautifulsoup4
 ```
 
 ---
 
-## Terminal UI
+## 🤝 Contributing
 
-- **Blue** — recognized commands | **Magenta** — chat/unknown | **Orange** — exit/quit
-- Animated `Thinking...` spinner during AI calls
-- `ESC` — clear input | `Ctrl+L` — voice input | `Ctrl+C` — graceful shutdown
+Contributions welcome! Please:
+1. Read the [Architecture](docs/ARCHITECTURE.md) docs
+2. Follow existing code style
+3. Add tests for new features
+4. Update documentation
 
 ---
 
-## Privacy
+## 📄 License
 
-- Manual commands processed locally — no external calls
-- AI only called for non-command queries
-- Voice input requires explicit trigger + confirmation
-- API keys stored locally in `.env`, never logged or transmitted beyond AI endpoint
+MIT License — See `LICENSE` file for details.
+
+---
+
+## 🙏 Acknowledgments
+
+- **Grok (xAI)** / **Groq** — AI intent routing
+- **Ollama** — Local AI fallback
+- **Serper** — Real-time web search
+- **Windows Task Scheduler** — Scheduling integration
+
+---
+
+## 📞 Support
+
+- **Issues:** [GitHub Issues](https://github.com/yourusername/jarvis/issues)
+- **Docs:** See `docs/` folder
+- **Examples:** See [docs/EXAMPLES.md](docs/EXAMPLES.md)
+
+---
+
+**Made with ❤️ for productivity and automation**

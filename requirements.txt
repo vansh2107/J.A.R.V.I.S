@@ -1,0 +1,24 @@
+# JARVIS Assistant - Python Dependencies
+
+# Windows API
+pywin32>=305
+psutil>=5.9.0
+
+# Automation
+pyautogui>=0.9.54
+
+# Audio Control
+pycaw>=20230407
+comtypes>=1.2.0
+
+# HTTP Requests
+requests>=2.31.0
+
+# Environment Variables
+python-dotenv>=1.0.0
+
+# Web Scraping (for search features)
+beautifulsoup4>=4.12.0
+
+# Scheduling (if needed)
+schedule>=1.2.0

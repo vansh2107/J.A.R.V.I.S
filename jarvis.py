@@ -49,10 +49,13 @@ for _noisy_logger in ("comtypes", "comtypes.client", "comtypes.server"):
 #         to ensure one output completes before the next begins.
 _tts_state = {"enabled": True}   # mutable so speak() sees changes without global
 _speech_lock = threading.Lock()  # NEW: Lock to ensure sequential speech
+_active_speech_process = None  # Track active speech process for instant kill on mute
 
 
 def speak(text: str):
     """Speak text using Windows SAPI via PowerShell. Sequential with pause between outputs."""
+    global _active_speech_process
+    
     if not _tts_state["enabled"]:
         return
 
@@ -60,8 +63,10 @@ def speak(text: str):
     clean = _re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
     if not clean:
         return
-    if len(clean) > 400:
-        clean = clean[:400] + "..."
+    
+    # Increased limit for longer responses (was 400, now 1500)
+    if len(clean) > 1500:
+        clean = clean[:1500] + "..."
 
     # Escape double-quotes so PowerShell string is safe
     safe = clean.replace('"', "'").replace('\n', ' ').replace('\r', '')
@@ -69,25 +74,70 @@ def speak(text: str):
     ps_cmd = (
         'Add-Type -AssemblyName System.Speech; '
         '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
-        '$s.Rate = 1; '
+        '$s.Rate = 4; '  # Increased from 3 to 4
         f'$s.Speak("{safe}");'
     )
 
+    # Acquire lock BEFORE starting thread to ensure sequential execution
+    _speech_lock.acquire()
+    
     def _run():
-        # NEW: Acquire lock to ensure only one speech at a time
-        with _speech_lock:
-            try:
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                # NEW: Pause for 1 second after speech completes
-                time.sleep(1)
-            except Exception as e:
-                logging.debug(f"speak() error: {e}")
+        global _active_speech_process
+        try:
+            # Check if still enabled (might have been muted while waiting for lock)
+            if not _tts_state["enabled"]:
+                return
+                
+            _active_speech_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            _active_speech_process.wait()  # Wait for completion
+            _active_speech_process = None
+            
+            # Pause for 0.5 seconds after speech completes
+            time.sleep(0.5)
+        except Exception as e:
+            logging.debug(f"speak() error: {e}")
+            _active_speech_process = None
+        finally:
+            # Always release lock when done
+            _speech_lock.release()
 
+    # Start thread (daemon=True is fine since lock ensures sequencing)
     threading.Thread(target=_run, daemon=True).start()
+
+
+def mute_voice():
+    """Instantly mute all speech output and kill any active speech."""
+    global _active_speech_process
+    
+    _tts_state["enabled"] = False
+    
+    # Kill active speech process immediately
+    if _active_speech_process:
+        try:
+            _active_speech_process.terminate()
+            _active_speech_process.wait(timeout=1)
+        except:
+            try:
+                _active_speech_process.kill()
+            except:
+                pass
+        _active_speech_process = None
+    
+    # Release lock if held (prevents deadlock)
+    if _speech_lock.locked():
+        try:
+            _speech_lock.release()
+        except:
+            pass
+
+
+def unmute_voice():
+    """Restore speech output."""
+    _tts_state["enabled"] = True
 
 
 def jarvis_say(text: str, color: str = ""):
@@ -364,11 +414,11 @@ class BehaviorTracker:
         elif now > upper_bound:
             jarvis_say("Boss, you're too late. Quite a delayed entrance.", Colors.YELLOW)
         elif diff < 0:
-            jarvis_say(f"You are {abs(diff)} minutes early today, Sir. Punctual, almost.", Colors.CYAN)
+            jarvis_say(f"You are {abs(diff)} minutes early today, Boss. Punctual, almost.", Colors.CYAN)
         elif diff > 0:
-            jarvis_say(f"You are {diff} minutes late today, Sir. Noted.", Colors.CYAN)
+            jarvis_say(f"You are {diff} minutes late today, Boss. Noted.", Colors.CYAN)
         else:
-            jarvis_say("Right on time, Sir. That's new.", Colors.GREEN)
+            jarvis_say("Right on time, Boss. That's new.", Colors.GREEN)
     
     @staticmethod
     def handle_daily_end(memory: JarvisMemory):
@@ -377,7 +427,7 @@ class BehaviorTracker:
         
         # Prevent overwriting if already logged out today
         if memory.day_end_time and memory.last_active_date == today:
-            jarvis_say("Already logged your exit for today, Sir.", Colors.YELLOW)
+            jarvis_say("Already logged your exit for today, Boss.", Colors.YELLOW)
             return
         
         memory.day_end_time = BehaviorTracker.format_time_now()
@@ -405,11 +455,11 @@ class BehaviorTracker:
         if now_adjusted >= base_adjusted + 30:  # 30+ minutes late
             jarvis_say(f"Boss, it is very late. You are {diff} minutes past your sleep time. You should rest now.", Colors.RED)
         elif diff > 0:
-            jarvis_say(f"You are {diff} minutes late for sleep, Sir. Don't make a habit of it.", Colors.YELLOW)
+            jarvis_say(f"You are {diff} minutes late for sleep, Boss. Don't make a habit of it.", Colors.YELLOW)
         elif diff < 0:
-            jarvis_say(f"You are {abs(diff)} minutes early for sleep, Sir. Unusual.", Colors.CYAN)
+            jarvis_say(f"You are {abs(diff)} minutes early for sleep, Boss. Unusual.", Colors.CYAN)
         else:
-            jarvis_say("Right on schedule for sleep, Sir.", Colors.GREEN)
+            jarvis_say("Right on schedule for sleep, Boss.", Colors.GREEN)
     
     @staticmethod
     def track_song(memory: JarvisMemory, song_name: str):
@@ -454,16 +504,16 @@ class BehaviorTracker:
         """Generate contextual response for music playback."""
         favourite = BehaviorTracker.get_favourite_song(memory)
         if favourite and song_name.lower() == favourite.lower():
-            return f"Playing your favourite, '{song_name}'. Good choice, Sir."
-        return f"Playing '{song_name}', Sir."
+            return f"Playing your favourite, '{song_name}'. Good choice, Boss."
+        return f"Playing '{song_name}', Boss."
     
     @staticmethod
     def browser_response(memory: JarvisMemory, browser: str) -> str:
         """Generate contextual response for browser opening."""
         preferred = BehaviorTracker.get_preferred_browser(memory)
         if preferred and browser.lower() == preferred.lower():
-            return f"Opening {browser.capitalize()} — your preferred browser, Sir."
-        return f"Opening {browser.capitalize()}, Sir."
+            return f"Opening {browser.capitalize()} — your preferred browser, Boss."
+        return f"Opening {browser.capitalize()}, Boss."
     
     @staticmethod
     def daily_insight(memory: JarvisMemory):
@@ -583,9 +633,10 @@ class IntentRouter:
                 prompt = f"""
                 [INST] You are an Intent Router for a JARVIS assistant. 
                 Analyze the input and return ONLY a JSON object. 
-                Types: "command", "chat".
-                Intents: "open_app", "play_song", "media_control", "system_action", "get_system_info", "get_weather", "none".
-                Entities: app, song, platform, browser, info_type, location.
+                Types: "command", "query", "chat".
+                Intents: "open_app", "play_song", "media_control", "system_action", "get_system_info", "get_weather", "information_query", "none".
+                Query categories: "news", "social", "local", "general".
+                Entities: app, song, platform, browser, info_type, location, query_text, query_category.
                 Input: "{text}"
                 Output: [/INST]
                 """
@@ -604,16 +655,16 @@ class IntentRouter:
         except Exception as e:
             logging.debug(f"Ollama fallback failed: {e}")
         
-        return {"type": "fallback", "confidence": 0} if is_intent else "Local engine also unavailable, Sir."
+        return {"type": "fallback", "confidence": 0} if is_intent else "Local engine also unavailable, Boss."
 
     @staticmethod
     def route(text: str) -> Dict:
-        """Sends input to AI and returns a structured JSON response."""
+        """Sends input to AI and returns a structured JSON response with query detection."""
         # Use global rate limiter if available
         global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
         if global_limiter:
             # Rough estimation: 1 word ~ 1.3 tokens
-            estimated = int(len(text.split()) * 1.5) + 200 # + system prompt
+            estimated = int(len(text.split()) * 1.5) + 300 # + system prompt
             allowed, msg = global_limiter.check_limit(estimated)
             if not allowed:
                 logging.warning(f"Rate Limiter: {msg}")
@@ -625,19 +676,43 @@ class IntentRouter:
             return {"type": "fallback", "confidence": 0}
 
         prompt = f"""
-        Analyze the input and return ONLY a JSON object. 
-        Types: "command", "chat".
-        Intents: "open_app", "play_song", "media_control", "system_action", "get_system_info", "get_weather", "none".
-        Entities: app, song, platform (youtube/spotify), browser (chrome/brave/edge), info_type, location.
-
+        Analyze the input and return ONLY a JSON object.
+        
+        CRITICAL: Distinguish between COMMANDS and QUERIES:
+        - COMMANDS: System actions (open, close, play, pause, schedule, mute, etc.) → type: "command"
+        - QUERIES: Information-seeking questions → type: "query"
+        - CHAT: Conversational statements → type: "chat"
+        
+        Types: "command", "query", "chat"
+        Intents: "open_app", "play_song", "media_control", "system_action", "get_system_info", "get_weather", "information_query", "none"
+        Query Categories: "news", "social", "local", "general"
+        Entities: app, song, platform, browser, info_type, location, query_text, query_category
+        
+        COMMAND Examples:
+        Input: "open youtube"
+        Output: {{"type": "command", "intent": "open_app", "entities": {{"app": "youtube"}}, "confidence": 100}}
+        
         Input: "play amplifier on brave"
         Output: {{"type": "command", "intent": "play_song", "entities": {{"song": "amplifier", "platform": "youtube", "browser": "brave"}}, "confidence": 98}}
-
-        Input: "what's the weather in ahmedabad"
-        Output: {{"type": "command", "intent": "get_weather", "entities": {{"location": "ahmedabad"}}, "confidence": 100}}
-
-        Input: "what time is it"
-        Output: {{"type": "command", "intent": "get_system_info", "entities": {{"info_type": "time"}}, "confidence": 100}}
+        
+        Input: "close chrome"
+        Output: {{"type": "command", "intent": "system_action", "entities": {{"action": "close", "app": "chrome"}}, "confidence": 100}}
+        
+        QUERY Examples:
+        Input: "bengal elections 2026"
+        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "bengal elections 2026", "query_category": "news"}}, "confidence": 95}}
+        
+        Input: "most liked insta reel"
+        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "most liked insta reel", "query_category": "social"}}, "confidence": 90}}
+        
+        Input: "petrol pumps near gota"
+        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "petrol pumps near gota", "query_category": "local", "location": "gota"}}, "confidence": 95}}
+        
+        Input: "what is black hole"
+        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "what is black hole", "query_category": "general"}}, "confidence": 90}}
+        
+        Input: "best phone under 20k"
+        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "best phone under 20k", "query_category": "general"}}, "confidence": 92}}
 
         Input: "{text}"
         Output:
@@ -652,7 +727,7 @@ class IntentRouter:
             payload = {
                 "model": model,
                 "messages": [
-                    {"role": "system", "content": "You are an Intent Router for a JARVIS assistant. Return ONLY valid JSON."},
+                    {"role": "system", "content": "You are an Intent Router for a JARVIS assistant. Distinguish between commands (system actions) and queries (information-seeking). Return ONLY valid JSON."},
                     {"role": "user", "content": prompt}
                 ],
                 "temperature": 0
@@ -681,6 +756,147 @@ class IntentRouter:
             logging.debug(f"AI routing failed: {e}")
             
         return {"type": "fallback", "confidence": 0}
+
+
+# # NEW: Query Automation System
+class QueryAutomation:
+    """Intelligent automation system that opens relevant platforms for information queries."""
+    
+    # Confidence threshold for automation (only act on high-confidence queries)
+    CONFIDENCE_THRESHOLD = 85
+    
+    # Platform URLs
+    PLATFORMS = {
+        "google": "https://www.google.com/search?q={}",
+        "google_news": "https://news.google.com/search?q={}",
+        "youtube": "https://www.youtube.com/results?search_query={}",
+        "instagram": "https://www.instagram.com/reels/audio/{}",
+        "instagram_search": "https://www.instagram.com/explore/search/keyword/?q={}",
+        "maps": "https://www.google.com/maps/search/{}",
+    }
+    
+    @staticmethod
+    def should_automate(ai_data: Dict) -> bool:
+        """
+        Determine if automation should trigger based on intent classification.
+        
+        Returns True only if:
+        1. Type is "query" (not "command" or "chat")
+        2. Intent is "information_query"
+        3. Confidence is above threshold
+        """
+        if not ai_data:
+            return False
+        
+        intent_type = ai_data.get("type", "").lower()
+        intent = ai_data.get("intent", "")
+        confidence = ai_data.get("confidence", 0)
+        
+        # Must be a query type
+        if intent_type != "query":
+            return False
+        
+        # Must be information-seeking
+        if intent != "information_query":
+            return False
+        
+        # Must have high confidence
+        if confidence < QueryAutomation.CONFIDENCE_THRESHOLD:
+            logging.info(f"QueryAutomation: Confidence too low ({confidence}% < {QueryAutomation.CONFIDENCE_THRESHOLD}%)")
+            return False
+        
+        return True
+    
+    @staticmethod
+    def execute_automation(ai_data: Dict, memory: JarvisMemory = None):
+        """
+        Execute platform automation based on query category.
+        Opens 1-2 relevant platforms automatically.
+        """
+        entities = ai_data.get("entities", {})
+        query_text = entities.get("query_text", "")
+        query_category = entities.get("query_category", "general")
+        location = entities.get("location", "")
+        
+        if not query_text:
+            return
+        
+        # Query automation always uses Chrome by default
+        # (unless user specifically asks for Brave in the query)
+        browser = "chrome"
+        if "brave" in query_text.lower():
+            browser = "brave"
+        
+        # Encode query for URL
+        import urllib.parse
+        encoded_query = urllib.parse.quote_plus(query_text)
+        
+        # Category-based platform selection
+        if query_category == "news":
+            # News/Current Events → Google News + YouTube
+            jarvis_say(f"Searching for news: '{query_text}'", Colors.CYAN)
+            
+            news_url = QueryAutomation.PLATFORMS["google_news"].format(encoded_query)
+            youtube_url = QueryAutomation.PLATFORMS["youtube"].format(encoded_query)
+            
+            SystemActions.open_url(news_url, browser_name=browser)
+            time.sleep(0.5)  # Brief delay between tabs
+            SystemActions.open_url(youtube_url, browser_name=browser)
+            
+            jarvis_say("Opened Google News and YouTube, Boss.", Colors.GREEN)
+            
+        elif query_category == "social":
+            jarvis_say(f"Searching social content: '{query_text}'", Colors.CYAN)
+            import urllib.parse
+            encoded_query = urllib.parse.quote_plus(query_text)
+            
+            # Use Instagram search for general social queries
+            insta_url = QueryAutomation.PLATFORMS["instagram_search"].format(encoded_query)
+            youtube_url = QueryAutomation.PLATFORMS["youtube"].format(encoded_query)
+            
+            SystemActions.open_url(insta_url, browser_name=browser)
+            time.sleep(0.5)
+            SystemActions.open_url(youtube_url, browser_name=browser)
+            
+            jarvis_say("Opened Instagram and YouTube, Boss.", Colors.GREEN)
+            
+        elif query_category == "local":
+            jarvis_say(f"Finding locations: '{query_text}'", Colors.CYAN)
+            import urllib.parse
+            encoded_query = urllib.parse.quote_plus(query_text)
+            
+            maps_url = QueryAutomation.PLATFORMS["maps"].format(encoded_query)
+            SystemActions.open_url(maps_url, browser_name=browser)
+            
+            # If petrol/fuel related, also open petrol price page
+            fuel_keywords = ["petrol", "diesel", "fuel", "gas", "pump"]
+            if any(kw in query_text.lower() for kw in fuel_keywords):
+                time.sleep(0.5)
+                city = location if location else query_text.split()[-1]
+                price_url = f"https://www.google.com/search?q=petrol+price+today+{urllib.parse.quote_plus(city)}"
+                SystemActions.open_url(price_url, browser_name=browser)
+                jarvis_say("Opened Google Maps and today's petrol prices, Boss.", Colors.GREEN)
+            else:
+                jarvis_say("Opened Google Maps, Boss.", Colors.GREEN)
+            
+        else:
+            # General Knowledge → Google Search
+            jarvis_say(f"Searching: '{query_text}'", Colors.CYAN)
+            
+            google_url = QueryAutomation.PLATFORMS["google"].format(encoded_query)
+            SystemActions.open_url(google_url, browser_name=browser)
+            
+            jarvis_say("Opened Google Search, Boss.", Colors.GREEN)
+        
+        # Log the automation action
+        JarvisLogger.log_action({
+            "intent": "query_automation",
+            "query": query_text,
+            "category": query_category,
+            "confidence": ai_data.get("confidence", 0),
+            "browser": browser,
+            "success": True
+        })
 
 # # NEW: Real-Time Search & News System
 class SearchManager:
@@ -879,7 +1095,7 @@ class SearchManager:
 
         api_key, endpoint, model = IntentRouter._get_ai_config()
         if not api_key:
-            return "My apologies, Sir, but the AI API key is missing."
+            return "My apologies, Boss, but the AI API key is missing."
 
         try:
             system_prompt = """You are JARVIS, a helpful, professional AI assistant.
@@ -927,11 +1143,11 @@ Instructions:
                 return "Rate limit reached. Here's what I found:\n\n" + context
             else:
                 logging.error(f"AI API Error ({response.status_code}): {response.text}")
-                return "Couldn't process the information, Sir. Here's what I found:\n\n" + context
+                return "Couldn't process the information, Boss. Here's what I found:\n\n" + context
                 
         except Exception as e:
             logging.error(f"Search AI generation failed: {e}")
-            return "Couldn't process the information, Sir. Here's what I found:\n\n" + context
+            return "Couldn't process the information, Boss. Here's what I found:\n\n" + context
 
 class ChatManager:
     """# UPDATED: Handles conversational logic with AI Generation."""
@@ -942,7 +1158,7 @@ class ChatManager:
         text = text.lower().strip()
         
         intent_map = {
-            "greeting": (["hi", "hello", "hey", "greetings"], ["Hello! How can I help you today?", "Greetings!", "At your service, Sir."]),
+            "greeting": (["hi", "hello", "hey", "greetings"], ["Hello! How can I help you today?", "Greetings!", "At your service, Boss."]),
             "status": (["how are you", "status"], ["I'm functioning at 100% capacity.", "All systems nominal.", "Optimized and ready."]),
             "help": (["help", "what can you do"], ["I can play songs, open apps, and control your system."])
         }
@@ -981,7 +1197,7 @@ class ChatManager:
 
         api_key, endpoint, model = IntentRouter._get_ai_config()
         if not api_key:
-            return "My apologies, Sir, but the AI API key is missing."
+            return "My apologies, Boss, but the AI API key is missing."
 
         try:
             # # UPDATED: Dynamic AI Generation
@@ -1120,7 +1336,7 @@ class MediaSearcher:
         found, hwnd, media_type = SystemActions.find_media_window()
         
         if found and not force_new:
-            jarvis_say(f"Reusing existing {media_type.capitalize()} session, Sir.", Colors.CYAN)
+            jarvis_say(f"Reusing existing {media_type.capitalize()} session, Boss.", Colors.CYAN)
             if SystemActions.focus_app(media_type):
                 time.sleep(0.6) # Wait for window to stabilize
                 
@@ -1148,11 +1364,133 @@ class MediaSearcher:
         
         # 4. Fallback: Open in new tab
         if force_new:
-            jarvis_say("Opening in new tab, Sir.", Colors.CYAN)
+            jarvis_say("Opening in new tab, Boss.", Colors.CYAN)
 
         browser_app = SystemActions.BROWSERS.get(browser_exec, browser_exec) if browser_exec else "default browser"
         logging.info(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")
         SystemActions.open_url(target_url, browser_exec, force_new=force_new)
+
+class LocalAppCache:
+    """Scans Start Menu + Program Files once at startup and provides fuzzy app lookup."""
+
+    # Common name → real executable stem mappings
+    APP_ALIASES = {
+        "word":         "winword",
+        "excel":        "excel",
+        "powerpoint":   "powerpnt",
+        "outlook":      "outlook",
+        "onenote":      "onenote",
+        "access":       "msaccess",
+        "publisher":    "mspub",
+        "teams":        "teams",
+        "whatsapp":     "whatsapp",
+        "telegram":     "telegram",
+        "discord":      "discord",
+        "slack":        "slack",
+        "zoom":         "zoom",
+        "spotify":      "spotify",
+        "vlc":          "vlc",
+        "notepad":      "notepad",
+        "notepad++":    "notepad++",
+        "vscode":       "code",
+        "vs code":      "code",
+        "visual studio code": "code",
+        "chrome":       "chrome",
+        "brave":        "brave",
+        "firefox":      "firefox",
+        "edge":         "msedge",
+        "explorer":     "explorer",
+        "calculator":   "calc",
+        "paint":        "mspaint",
+        "task manager": "taskmgr",
+        "control panel":"control",
+        "settings":     "ms-settings",
+        "steam":        "steam",
+        "obs":          "obs64",
+        "postman":      "postman",
+        "figma":        "figma",
+        "notion":       "notion",
+        "pycharm":      "pycharm64",
+        "intellij":     "idea64",
+        "android studio": "studio64",
+        "git bash":     "git-bash",
+        "winrar":       "winrar",
+        "7zip":         "7zfm",
+        "7-zip":        "7zfm",
+    }
+
+    # Populated once at startup
+    _cache: Dict[str, str] = {}   # stem_lower → full_path
+    _built = False
+
+    @classmethod
+    def build(cls):
+        """Scan Start Menu + Program Files and populate the cache. Call once at startup."""
+        if cls._built:
+            return
+        logging.info("LocalAppCache: scanning installed apps...")
+        scan_paths = [
+            os.path.expandvars(r"%ProgramFiles%"),
+            os.path.expandvars(r"%ProgramFiles(x86)%"),
+            os.path.expandvars(r"%AppData%\Microsoft\Windows\Start Menu\Programs"),
+            os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"),
+            os.path.expandvars(r"%LocalAppData%\Programs"),
+            os.path.expandvars(r"%LocalAppData%\Microsoft\WindowsApps"),
+        ]
+        found = 0
+        for base in scan_paths:
+            if not os.path.isdir(base):
+                continue
+            try:
+                for root, dirs, files in os.walk(base):
+                    # Skip deep vendor/resource dirs to keep scan fast
+                    dirs[:] = [d for d in dirs if d.lower() not in
+                                ("resources", "locales", "assets", "cache", "logs",
+                                 "crashpad", "swiftshader", "extensions")]
+                    for f in files:
+                        if f.lower().endswith((".exe", ".lnk")):
+                            stem = os.path.splitext(f)[0].lower()
+                            full = os.path.join(root, f)
+                            if stem not in cls._cache:   # first hit wins
+                                cls._cache[stem] = full
+                                found += 1
+            except Exception:
+                continue
+        cls._built = True
+        logging.info(f"LocalAppCache: indexed {found} entries.")
+
+    @classmethod
+    def find(cls, query: str) -> Optional[str]:
+        """
+        Return the full path for a query, or None.
+        Resolution order:
+          1. Alias map  (word → winword)
+          2. Exact stem match
+          3. Strict fuzzy match (cutoff 0.85 + substring guard)
+        """
+        if not cls._built:
+            cls.build()
+
+        q = query.lower().strip()
+
+        # 1. Alias normalisation
+        q = cls.APP_ALIASES.get(q, q)
+
+        # 2. Exact match
+        if q in cls._cache:
+            return cls._cache[q]
+
+        # 3. Strict fuzzy match — high cutoff + substring guard
+        #    Prevents garbage matches like "clock" → "codeblocks"
+        matches = difflib.get_close_matches(q, cls._cache.keys(), n=1, cutoff=0.85)
+        if matches:
+            match = matches[0]
+            # Extra safety: one must be a substring of the other
+            if q in match or match in q:
+                return cls._cache[match]
+
+        return None
+
 
 class SystemActions:
     """Enhanced system commands with robust local detection."""
@@ -1162,43 +1500,49 @@ class SystemActions:
 
     @staticmethod
     def find_media_window() -> Tuple[bool, Optional[int], str]:
-        """# NEW: Scans open windows specifically for YouTube or Spotify."""
+        """Scans open windows for active media sources.
+        
+        Returns: (found, hwnd, media_type)
+        media_type: "youtube", "spotify", "vlc", "netflix", "general"
+        """
         result = [False, None, ""] # found, hwnd, type
         
         def callback(hwnd, _):
-            if not win32gui.IsWindowVisible(hwnd): return
+            if not win32gui.IsWindowVisible(hwnd): 
+                return
             title = win32gui.GetWindowText(hwnd).lower()
-            if "youtube" in title:
+            
+            # Priority order: YouTube > Spotify > VLC > Netflix > General
+            if "youtube" in title and not result[0]:
                 result[0], result[1], result[2] = True, hwnd, "youtube"
-            elif "spotify" in title:
+            elif "spotify" in title and not result[0]:
                 result[0], result[1], result[2] = True, hwnd, "spotify"
+            elif "vlc" in title and not result[0]:
+                result[0], result[1], result[2] = True, hwnd, "vlc"
+            elif "netflix" in title and not result[0]:
+                result[0], result[1], result[2] = True, hwnd, "netflix"
+            elif any(m in title for m in ["music", "video", "playing"]) and not result[0]:
+                result[0], result[1], result[2] = True, hwnd, "general"
         
         win32gui.EnumWindows(callback, None)
         return tuple(result)
 
     @staticmethod
     def is_media_active() -> bool:
-        """# UPDATED: Detects if any media-related window is active or app is running."""
-        # 1. Check for core media platforms using the new helper
+        """Detects if any media-related window is active or app is running."""
+        # Check for media windows
         found, _, _ = SystemActions.find_media_window()
-        if found: return True
-
-        # 2. Check other common media window titles
-        found_other = [False]
-        def callback(hwnd, _):
-            if win32gui.IsWindowVisible(hwnd):
-                title = win32gui.GetWindowText(hwnd).lower()
-                if any(m in title for m in ["music", "video", "playing", "vlc", "netflix"]):
-                    found_other[0] = True
-        win32gui.EnumWindows(callback, None)
-        if found_other[0]: return True
+        if found: 
+            return True
         
-        # 3. Check for Spotify process (often runs in tray)
+        # Check for Spotify process (often runs in tray)
         try:
             for proc in psutil.process_iter(['name']):
-                if proc.info['name'] == 'Spotify.exe':
+                if 'spotify' in proc.info['name'].lower():
                     return True
-        except: pass
+        except: 
+            pass
+        
         return False
 
     @staticmethod
@@ -1282,7 +1626,7 @@ class SystemActions:
             greet = "Good Afternoon"
         else:
             greet = "Good Evening"
-        return f"{greet}, Sir. Welcome back."
+        return f"{greet}, Boss. Welcome back."
 
     @staticmethod
     def get_time_info(info_type: str = "all") -> str:
@@ -1307,7 +1651,74 @@ class SystemActions:
                 return f"The current weather in {location.capitalize()} is {weather_data}."
         except Exception as e:
             logging.debug(f"Weather fetch failed: {e}")
-        return f"I'm sorry, Sir. I couldn't fetch the weather for {location} right now."
+        return f"I'm sorry, Boss. I couldn't fetch the weather for {location} right now."
+
+    @staticmethod
+    def get_current_volume() -> int:
+        """Get current system volume level (0-100). Returns -1 if unavailable."""
+        # Note: Getting current volume requires pycaw, which may not be available
+        # This is a placeholder that returns -1 to indicate unavailable
+        logging.warning("get_current_volume: Reading volume level requires pycaw library")
+        return -1
+
+    @staticmethod
+    def set_volume(level: int) -> bool:
+        """Set system volume to specific level (0-100) using keyboard shortcuts."""
+        try:
+            # Clamp level between 0 and 100
+            level = max(0, min(100, level))
+            
+            # Mute first, then set to desired level
+            # Press volume mute to ensure we start from a known state
+            for _ in range(50):  # Press volume down 50 times to reach 0
+                pyautogui.press('volumedown')
+                time.sleep(0.01)
+            
+            # Now press volume up to reach desired level (each press = ~2%)
+            presses = int(level / 2)
+            for _ in range(presses):
+                pyautogui.press('volumeup')
+                time.sleep(0.01)
+            
+            logging.info(f"Volume set to approximately {level}%")
+            return True
+        except Exception as e:
+            logging.error(f"Failed to set volume: {e}")
+            return False
+
+    @staticmethod
+    def increase_volume(percent: int = 10) -> tuple:
+        """Increase system volume by percentage. Returns (success, new_level, message)."""
+        try:
+            # Each volume up press is approximately 2%
+            presses = max(1, int(percent / 2))
+            
+            for _ in range(presses):
+                pyautogui.press('volumeup')
+                time.sleep(0.02)
+            
+            logging.info(f"Volume increased by approximately {percent}%")
+            return True, -1, f"Volume increased by approximately {percent}%"
+        except Exception as e:
+            logging.error(f"Volume increase failed: {e}")
+            return False, 0, str(e)
+
+    @staticmethod
+    def decrease_volume(percent: int = 10) -> tuple:
+        """Decrease system volume by percentage. Returns (success, new_level, message)."""
+        try:
+            # Each volume down press is approximately 2%
+            presses = max(1, int(percent / 2))
+            
+            for _ in range(presses):
+                pyautogui.press('volumedown')
+                time.sleep(0.02)
+            
+            logging.info(f"Volume decreased by approximately {percent}%")
+            return True, -1, f"Volume decreased by approximately {percent}%"
+        except Exception as e:
+            logging.error(f"Volume decrease failed: {e}")
+            return False, 0, str(e)
 
     @staticmethod
     def focus_app(target: str) -> bool:
@@ -1465,45 +1876,111 @@ class SystemActions:
             url = "https://" + url
         return url
 
+    # Windows URI schemes + UWP shell IDs + built-in exe shortcuts
+    WINDOWS_APPS = {
+        # UWP / Store apps — launched via shell:AppsFolder
+        "whatsapp":     "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+        "telegram":     "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram",
+        "spotify":      "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+        "netflix":      "shell:AppsFolder\\4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix",
+        "prime video":  "shell:AppsFolder\\AmazonVideo.PrimeVideo_pwbj9vvecjh7j!App",
+        "disney":       "shell:AppsFolder\\Disney.37853FC22B2CE_6rarf9sa4v8jt!App",
+        "xbox":         "shell:AppsFolder\\Microsoft.XboxApp_8wekyb3d8bbwe!Microsoft.XboxApp",
+        "photos":       "shell:AppsFolder\\Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+        "store":        "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+        "mail":         "shell:AppsFolder\\microsoft.windowscommunicationsapps_8wekyb3d8bbwe!microsoft.windowslive.mail",
+        # Windows URI schemes
+        "clock":        "ms-clock:",
+        "alarm":        "ms-clock:",
+        "alarms":       "ms-clock:",
+        "settings":     "ms-settings:",
+        "camera":       "microsoft.windows.camera:",
+        "maps":         "bingmaps:",
+        "snip":         "ms-screenclip:",
+        "snipping tool":"ms-screenclip:",
+        # Built-in executables
+        "calculator":   "calc.exe",
+        "calc":         "calc.exe",
+        "paint":        "mspaint.exe",
+        "notepad":      "notepad.exe",
+        "task manager": "taskmgr.exe",
+        "control panel":"control.exe",
+        "file explorer":"explorer.exe",
+        "explorer":     "explorer.exe",
+    }
+
     @staticmethod
     def open_app(target: str, force_browser: bool = False, browser_name: str = None):
         target = target.strip()           # preserve original casing for URLs
         target_lower = target.lower()
 
-        aliases = {
-            "vs code": "Code.exe",
-            "vscode": "Code.exe",
-            "spotify": "Spotify.exe",
-            "brave": "brave.exe",
-            "chrome": "chrome.exe",
-            "edge": "msedge.exe"
-        }
-        exec_name = aliases.get(target_lower,
-                                target_lower if target_lower.endswith(".exe")
-                                else f"{target_lower}.exe")
+        # ── PRIORITY 0: User explicitly forced browser — skip all local checks ─
+        if not force_browser:
 
-        # 1. Try local installation first (unchanged behaviour)
-        local_path = SystemActions._find_local_path(exec_name)
-        if local_path and not force_browser:
-            logging.info(f"Executing local path: {local_path}")
-            os.startfile(local_path)
-            return
+            # ── PRIORITY 1: LocalAppCache fuzzy scan (Start Menu + Program Files) ──
+            local_path = LocalAppCache.find(target_lower)
+            if local_path:
+                logging.info(f"LocalAppCache hit: {target_lower!r} → {local_path}")
+                try:
+                    os.startfile(local_path)
+                    return
+                except Exception as e:
+                    logging.warning(f"os.startfile failed for {local_path}: {e}")
+                    # fall through to next step
 
-        # 2. # NEW: Direct URL detection — open instantly, skip all mapping/guessing
+            # ── PRIORITY 2: Windows built-in URI / UWP / exe shortcuts ──────────
+            if target_lower in SystemActions.WINDOWS_APPS:
+                win_cmd = SystemActions.WINDOWS_APPS[target_lower]
+                logging.info(f"Windows app shortcut: {target_lower!r} → {win_cmd}")
+                try:
+                    # Use 'start "" <cmd>' via cmd.exe — handles URI schemes,
+                    # shell:AppsFolder paths, and plain .exe names correctly
+                    subprocess.Popen(
+                        f'start "" "{win_cmd}"',
+                        shell=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
+                    return
+                except Exception as e:
+                    logging.warning(f"Windows app launch failed for {win_cmd}: {e}")
+
+            # ── PRIORITY 3: Legacy _find_local_path (PATH + targeted exe scan) ──
+            aliases = {
+                "vs code": "Code.exe", "vscode": "Code.exe",
+                "spotify": "Spotify.exe",
+                "brave":   "brave.exe",
+                "chrome":  "chrome.exe",
+                "edge":    "msedge.exe",
+            }
+            exec_name = aliases.get(target_lower,
+                                    target_lower if target_lower.endswith(".exe")
+                                    else f"{target_lower}.exe")
+            legacy_path = SystemActions._find_local_path(exec_name)
+            if legacy_path:
+                logging.info(f"Legacy path hit: {target_lower!r} → {legacy_path}")
+                try:
+                    os.startfile(legacy_path)
+                    return
+                except Exception as e:
+                    logging.warning(f"Legacy startfile failed for {legacy_path}: {e}")
+
+        # ── PRIORITY 4: Direct URL detection ─────────────────────────────────
         if SystemActions.is_url(target_lower):
             url = SystemActions.normalize_url(target)
             logging.info(f"Direct URL detected: {url}")
             SystemActions.open_url(url, browser_name)
             return
 
-        # 3. Known web app map
+        # ── PRIORITY 5: Known web app map ─────────────────────────────────────
         if target_lower in SystemActions.WEB_APPS:
             url = SystemActions.WEB_APPS[target_lower]
+            if not force_browser:
+                jarvis_say(f"{target_lower.capitalize()} not installed locally. Opening web version, Boss.", Colors.YELLOW)
             logging.info(f"Web app map hit: {target_lower} → {url}")
             SystemActions.open_url(url, browser_name)
             return
 
-        # 4. Smart domain guess — try https://<target>.com
+        # ── PRIORITY 6: Smart domain guess ────────────────────────────────────
         guessed_url = f"https://{target_lower.replace(' ', '')}.com"
         url_to_open = None
         try:
@@ -1512,15 +1989,15 @@ class SystemActions:
                 url_to_open = guessed_url
                 logging.info(f"Domain guess succeeded: {guessed_url} ({resp.status_code})")
             else:
-                logging.info(f"Domain guess returned {resp.status_code} for {guessed_url}, falling back to search.")
+                logging.info(f"Domain guess returned {resp.status_code} for {guessed_url}.")
         except Exception as e:
             logging.debug(f"Domain guess failed for {guessed_url}: {e}")
 
-        # 5. Final fallback — Google search
+        # ── PRIORITY 7: Google search fallback ───────────────────────────────
         if url_to_open is None:
             url_to_open = f"https://www.google.com/search?q={target_lower.replace(' ', '+')}"
             logging.info(f"Falling back to Google search for: {target_lower}")
-            jarvis_say("Could not find a direct site, searching instead, Sir.", Colors.YELLOW)
+            jarvis_say("No local app found. Searching online, Boss.", Colors.YELLOW)
 
         SystemActions.open_url(url_to_open, browser_name)
 
@@ -1528,83 +2005,279 @@ class SystemActions:
     PROTECTED_PROCESSES = {"explorer.exe", "system", "winlogon.exe", "csrss.exe", "smss.exe", "wininit.exe", "lsass.exe", "services.exe"}
 
     @staticmethod
+    @staticmethod
     def close_app(target: str = None) -> Tuple[bool, str]:
-        """# NEW: Safely closes the focused window or a named application.
+        """# PRODUCTION: Intent-aware close system mirroring open_app intelligence.
+        
+        Intent Detection:
+          - "close chrome" / "close browser" → Full app termination
+          - "close this tab" / "close youtube tab" → Tab-level only
+          - "close youtube" → Smart (app if exists, else tab)
+          - "close whatsapp web" → Force browser tab
+        
+        Priority Chain (after intent detection):
+          1. Close focused window (if target is None/"this")
+          2. Special handling (File Explorer - windows only)
+          3. App-level: Terminate process
+          4. Window-level: Close UWP apps
+          5. Tab-level: Close browser tab
         
         Args:
-            target: App name (e.g. 'chrome', 'spotify') or None/'this' for focused window.
+            target: App/tab name or None/'this' for focused window
         Returns:
             (success: bool, message: str)
         """
-        def _safe_terminate(proc) -> Tuple[bool, str]:
-            """Attempt graceful terminate, fallback to kill. Never touches protected processes."""
-            try:
-                name = proc.name().lower()
-                if name in SystemActions.PROTECTED_PROCESSES:
-                    return False, f"Refusing to close protected process: {name}"
-                
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except psutil.TimeoutExpired:
-                    logging.warning(f"Process {name} did not exit after terminate, escalating to kill.")
-                    proc.kill()
-                
-                logging.info(f"Closed process: {name} (PID {proc.pid})")
-                return True, name
-            except psutil.AccessDenied:
-                return False, f"Access denied when closing {proc.name()}"
-            except psutil.NoSuchProcess:
-                return True, "already_gone"  # Already closed — treat as success
-            except Exception as e:
-                logging.error(f"Unexpected error closing process: {e}")
-                return False, str(e)
-
-        # --- Branch A: Close currently focused window ---
-        if not target or target.strip().lower() in ("this", "this app", "current", "current app"):
+        # ══════════════════════════════════════════════════════════════════════
+        # STEP 0: INTENT DETECTION
+        # ══════════════════════════════════════════════════════════════════════
+        
+        # ── Handle "close this / current" ─────────────────────────────────────
+        if not target or target.strip().lower() in ("this", "this app", "current", "current app", "it"):
             try:
                 hwnd = win32gui.GetForegroundWindow()
                 if not hwnd:
                     return False, "No foreground window found."
                 
                 win_title = win32gui.GetWindowText(hwnd) or "Unknown"
-                _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                proc = psutil.Process(pid)
+                pyautogui.hotkey("alt", "f4")
+                time.sleep(0.2)
                 
-                success, msg = _safe_terminate(proc)
-                if success:
-                    return True, win_title
-                return False, msg
+                logging.info(f"Closed focused window: {win_title}")
+                return True, win_title
             except Exception as e:
                 logging.error(f"close_app (focused) error: {e}")
                 return False, str(e)
 
-        # --- Branch B: Close by name ---
-        aliases = {
-            "vs code": "code.exe",
-            "vscode": "code.exe",
-            "chrome": "chrome.exe",
-            "brave": "brave.exe",
-            "edge": "msedge.exe",
-            "spotify": "spotify.exe",
-            "notepad": "notepad.exe",
-            "vlc": "vlc.exe",
-            "discord": "discord.exe",
+        target_lower = target.lower().strip()
+        
+        # ── Intent Keywords ───────────────────────────────────────────────────
+        # TAB-LEVEL: User explicitly wants tab closed
+        is_tab_intent = any(kw in target_lower for kw in ["tab", "this tab", "current tab"])
+        
+        # BROWSER-LEVEL: User explicitly wants browser/app closed
+        is_app_intent = any(kw in target_lower for kw in ["browser", "app", "application"])
+        
+        # WEB-LEVEL: User wants web version (force tab)
+        is_web_intent = "web" in target_lower
+        
+        # Clean target (remove intent keywords)
+        target_clean = target_lower
+        for kw in ["tab", "this tab", "current tab", "browser", "app", "application", "web"]:
+            target_clean = target_clean.replace(kw, "")
+        target_clean = target_clean.strip()
+        
+        # ── Alias Map ─────────────────────────────────────────────────────────
+        ALIASES = {
+            # Browsers
+            "chrome": "chrome",
+            "brave": "brave",
+            "edge": "msedge",
+            "firefox": "firefox",
+            # Microsoft Office
+            "word": "winword",
+            "excel": "excel",
+            "powerpoint": "powerpnt",
+            "outlook": "outlook",
+            # Communication
+            "whatsapp": "whatsapp",
+            "telegram": "telegram",
+            "discord": "discord",
+            "slack": "slack",
+            "zoom": "zoom",
+            "teams": "teams",
+            # Media
+            "spotify": "spotify",
+            "vlc": "vlc",
+            # Dev tools
+            "vscode": "code",
+            "vs code": "code",
+            # System
+            "file explorer": "explorer",
+            "explorer": "explorer",
+            "this pc": "explorer",
+            "folder": "explorer",
+            "notepad": "notepad",
+            "calculator": "calculator",
+            "calc": "calculator",
+            "paint": "mspaint",
         }
-        target_clean = target.lower().strip()
-        exec_name = aliases.get(target_clean, target_clean if target_clean.endswith(".exe") else f"{target_clean}.exe")
+        
+        search_name = ALIASES.get(target_clean, target_clean)
+        
+        # ── Browser Detection ─────────────────────────────────────────────────
+        BROWSERS = ["chrome", "brave", "msedge", "firefox", "opera"]
+        is_browser = search_name in BROWSERS
+        
+        # ══════════════════════════════════════════════════════════════════════
+        # INTENT ROUTING
+        # ══════════════════════════════════════════════════════════════════════
+        
+        # CASE 1: TAB-LEVEL INTENT (explicit "tab" keyword)
+        if is_tab_intent:
+            return SystemActions._close_tab_only(target_clean)
+        
+        # CASE 2: APP-LEVEL INTENT (explicit "browser"/"app" keyword OR is a browser name)
+        if is_app_intent or is_browser:
+            return SystemActions._close_app_only(search_name, target_clean)
+        
+        # CASE 3: WEB-LEVEL INTENT (explicit "web" keyword)
+        if is_web_intent:
+            return SystemActions._close_tab_only(target_clean)
+        
+        # CASE 4: SMART DEFAULT (try app first, fallback to tab)
+        return SystemActions._close_smart(search_name, target_clean)
 
-        if exec_name.lower() in SystemActions.PROTECTED_PROCESSES:
-            return False, f"Refusing to close protected process: {exec_name}"
+    @staticmethod
+    def _close_app_only(search_name: str, target_clean: str) -> Tuple[bool, str]:
+        """Close entire application (all processes/windows). No tab fallback."""
+        
+        # ── Special: File Explorer (close windows, not process) ───────────────
+        if search_name == "explorer":
+            closed = False
+            
+            def callback_explorer(hwnd, _):
+                nonlocal closed
+                if not win32gui.IsWindowVisible(hwnd):
+                    return
+                title = win32gui.GetWindowText(hwnd).lower()
+                if any(x in title for x in ["file explorer", "this pc"]) or (title and "\\" in title):
+                    try:
+                        win32gui.ShowWindow(hwnd, 9)
+                        win32gui.SetForegroundWindow(hwnd)
+                        time.sleep(0.3)
+                        pyautogui.hotkey("alt", "f4")
+                        closed = True
+                    except:
+                        pass
+            
+            win32gui.EnumWindows(callback_explorer, None)
+            
+            if closed:
+                return True, "File Explorer window"
+            return False, "No File Explorer windows found"
+        
+        # ── Protected Process Check ───────────────────────────────────────────
+        if f"{search_name}.exe".lower() in SystemActions.PROTECTED_PROCESSES:
+            return False, f"Refusing to close protected process: {search_name}"
+        
+        # ── Terminate Process ─────────────────────────────────────────────────
+        matched = []
+        for proc in psutil.process_iter(['name', 'pid']):
+            try:
+                proc_name = proc.info['name'].lower()
+                if search_name in proc_name:
+                    matched.append(proc)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        
+        if matched:
+            success_count = 0
+            for proc in matched:
+                try:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except psutil.TimeoutExpired:
+                        proc.kill()
+                    success_count += 1
+                    logging.info(f"Terminated process: {search_name} (PID {proc.pid})")
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            
+            if success_count > 0:
+                return True, f"{target_clean} (app)"
+        
+        # ── Window-Level Fallback (UWP apps ONLY - not browsers) ────────────
+        closed_window = False
+        
+        def callback_window(hwnd, _):
+            nonlocal closed_window
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            title = win32gui.GetWindowText(hwnd).lower()
+            if target_clean in title:
+                try:
+                    # Check if it's a browser window - if so, skip it
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    proc_name = psutil.Process(pid).name().lower()
+                    
+                    # Skip browser windows (they should be handled by tab-level close)
+                    if any(b in proc_name for b in ["chrome", "brave", "msedge", "firefox", "opera"]):
+                        return
+                    
+                    # Close non-browser windows (UWP apps like WhatsApp, Calculator, etc.)
+                    win32gui.ShowWindow(hwnd, 9)
+                    win32gui.SetForegroundWindow(hwnd)
+                    time.sleep(0.3)
+                    pyautogui.hotkey("alt", "f4")
+                    closed_window = True
+                except:
+                    pass
+        
+        win32gui.EnumWindows(callback_window, None)
+        
+        if closed_window:
+            return True, f"{target_clean} (window)"
+        
+        return False, f"No running app or window found for '{target_clean}'"
 
-        matched = [p for p in psutil.process_iter(['name', 'pid']) if p.info['name'].lower() == exec_name.lower()]
+    @staticmethod
+    def _close_tab_only(target_clean: str) -> Tuple[bool, str]:
+        """Close browser tab only. No app termination."""
+        
+        closed_tab = False
+        
+        def callback_tab(hwnd, _):
+            nonlocal closed_tab
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            
+            title = win32gui.GetWindowText(hwnd)
+            if not title:  # Skip windows with no title
+                return
+                
+            title_lower = title.lower()
+            
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                proc_name = psutil.Process(pid).name().lower()
+                
+                # Only check browser windows
+                if any(b in proc_name for b in ["chrome", "brave", "msedge", "firefox", "opera"]):
+                    # Check if target is in title (case-insensitive)
+                    if target_clean in title_lower:
+                        win32gui.ShowWindow(hwnd, 9)
+                        win32gui.SetForegroundWindow(hwnd)
+                        time.sleep(0.5)
+                        
+                        # Close the tab
+                        pyautogui.hotkey('ctrl', 'w')
+                        time.sleep(0.1)
+                        
+                        closed_tab = True
+                        logging.info(f"Closed browser tab: {target_clean} in {title}")
+            except Exception as e:
+                logging.debug(f"Error checking window: {e}")
+        
+        win32gui.EnumWindows(callback_tab, None)
+        
+        if closed_tab:
+            return True, f"{target_clean} (tab)"
+        
+        return False, f"No browser tab found for '{target_clean}'"
 
-        if not matched:
-            return False, f"No running process found for '{exec_name}'"
-
-        results = [_safe_terminate(p) for p in matched]
-        all_ok = all(ok for ok, _ in results)
-        return all_ok, exec_name
+    @staticmethod
+    def _close_smart(search_name: str, target_clean: str) -> Tuple[bool, str]:
+        """Smart close: Try app first, fallback to tab if app not found."""
+        
+        # Try app-level close first
+        success, message = SystemActions._close_app_only(search_name, target_clean)
+        
+        if success:
+            return success, message
+        
+        # Fallback to tab-level close
+        return SystemActions._close_tab_only(target_clean)
 
     @staticmethod
     def close_web_tab(target: str) -> bool:
@@ -1665,6 +2338,314 @@ class SystemActions:
         return found
 
 
+# ============================================================
+# COMMAND PARSER — Clean Intent Extraction
+# ============================================================
+
+class CommandParser:
+    """Extracts clean intent from natural language commands.
+    
+    Handles:
+      - "open whatsapp on chrome" → app=whatsapp, browser=chrome, force_browser=True
+      - "play lofi on spotify" → query=lofi, platform=spotify
+      - "open github.com" → app=github.com (preserves URLs)
+    """
+    
+    BROWSERS = ["chrome", "brave", "edge", "firefox"]
+    PLATFORMS = ["youtube", "spotify"]
+    
+    @staticmethod
+    def parse_open(command: str) -> dict:
+        """Parse open/launch/start commands.
+        
+        Returns:
+            {
+                "app": str,           # cleaned target (app name or URL)
+                "browser": str|None,  # detected browser
+                "force_browser": bool # True if "on chrome" etc. detected
+            }
+        """
+        cmd = command.strip()
+        cmd_lower = cmd.lower()
+        
+        # Step 1: Strip leading verb (preserve casing for URLs)
+        for verb in ("open", "launch", "start"):
+            if cmd_lower.startswith(verb):
+                cmd = cmd[len(verb):].strip()
+                cmd_lower = cmd.lower()
+                break
+        
+        # Step 2: Detect browser modifier
+        browser = None
+        force_browser = False
+        
+        for b in CommandParser.BROWSERS:
+            patterns = [f"on {b}", f"in {b}", f"using {b}", f"with {b}"]
+            for pattern in patterns:
+                if pattern in cmd_lower:
+                    browser = b
+                    force_browser = True
+                    # Remove the pattern from command
+                    cmd_lower = cmd_lower.replace(pattern, "")
+                    cmd = cmd[:len(cmd_lower)]  # preserve original casing
+                    break
+            if browser:
+                break
+        
+        # Step 3: Clean trailing noise (only if not a URL)
+        if not SystemActions.is_url(cmd_lower):
+            for noise in ["in browser", "on browser", "on web", "online", "locally"]:
+                cmd_lower = cmd_lower.replace(noise, "")
+                cmd = cmd[:len(cmd_lower)]
+            
+            # Strip trailing " on" (but not mid-string)
+            if cmd_lower.endswith(" on"):
+                cmd_lower = cmd_lower[:-3]
+                cmd = cmd[:-3]
+        
+        app = cmd.strip()
+        
+        return {
+            "app": app,
+            "browser": browser,
+            "force_browser": force_browser
+        }
+    
+    @staticmethod
+    def parse_play(command: str) -> dict:
+        """Parse play commands.
+        
+        Returns:
+            {
+                "query": str,         # song/video query
+                "platform": str|None, # youtube or spotify
+                "browser": str|None   # detected browser
+            }
+        """
+        cmd_lower = command.lower().strip()
+        
+        # Step 1: Strip "play"
+        if cmd_lower.startswith("play"):
+            cmd_lower = cmd_lower[4:].strip()
+        
+        # Step 2: Detect platform
+        platform = None
+        for p in CommandParser.PLATFORMS:
+            if f"on {p}" in cmd_lower:
+                platform = p
+                cmd_lower = cmd_lower.replace(f"on {p}", "")
+                break
+        
+        # Step 3: Detect browser
+        browser = None
+        for b in CommandParser.BROWSERS:
+            patterns = [f"on {b}", f"in {b}", f"using {b}"]
+            for pattern in patterns:
+                if pattern in cmd_lower:
+                    browser = b
+                    cmd_lower = cmd_lower.replace(pattern, "")
+                    break
+            if browser:
+                break
+        
+        query = cmd_lower.strip()
+        
+        return {
+            "query": query,
+            "platform": platform,
+            "browser": browser
+        }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MEDIA CONTROLLER — State-Aware Context-Intelligent Media Control
+# ══════════════════════════════════════════════════════════════════════════════
+
+class MediaController:
+    """State-aware media control system that tracks context and applies platform-specific controls.
+    
+    Features:
+    - Detects active media source (YouTube, Spotify, VLC, etc.)
+    - Tracks last active media for context
+    - Platform-specific controls (YouTube keyboard vs Spotify media keys)
+    - Automatic window focusing when needed
+    - Intelligent fallback chain
+    """
+    
+    # Platform-specific control mappings
+    CONTROLS = {
+        "youtube": {
+            "play": "k",
+            "pause": "k",
+            "next": "shift+n",  # Next video in playlist
+            "previous": "shift+p",  # Previous video
+            "forward": "l",  # Skip forward 10s
+            "backward": "j"  # Skip backward 10s
+        },
+        "spotify": {
+            "play": "playpause",
+            "pause": "playpause",
+            "next": "nexttrack",
+            "previous": "prevtrack"
+        },
+        "vlc": {
+            "play": "space",
+            "pause": "space",
+            "next": "n",
+            "previous": "p"
+        },
+        "general": {
+            "play": "playpause",
+            "pause": "playpause",
+            "next": "nexttrack",
+            "previous": "prevtrack"
+        }
+    }
+    
+    # Track last active media source
+    _last_media_type = None
+    _last_media_hwnd = None
+    
+    @classmethod
+    def detect_active_media(cls) -> Tuple[bool, Optional[int], str]:
+        """Detect currently active media source.
+        
+        Returns: (found, hwnd, media_type)
+        """
+        found, hwnd, media_type = SystemActions.find_media_window()
+        
+        if found:
+            cls._last_media_type = media_type
+            cls._last_media_hwnd = hwnd
+            logging.info(f"MediaController: Detected active media - {media_type}")
+        
+        return found, hwnd, media_type
+    
+    @classmethod
+    def get_last_media(cls) -> Tuple[Optional[str], Optional[int]]:
+        """Get last known media source."""
+        return cls._last_media_type, cls._last_media_hwnd
+    
+    @classmethod
+    def execute_control(cls, action: str, memory: JarvisMemory = None) -> Tuple[bool, str]:
+        """Execute media control action with context awareness.
+        
+        Args:
+            action: "play", "pause", "next", "previous"
+            memory: JarvisMemory for state tracking
+        
+        Returns:
+            (success, message)
+        """
+        # Normalize action
+        action = action.lower().strip()
+        if action in ("skip", "forward"):
+            action = "next"
+        elif action in ("prev", "back", "backward"):
+            action = "previous"
+        elif action == "resume":
+            action = "play"
+        
+        # Step 1: Detect active media
+        found, hwnd, media_type = cls.detect_active_media()
+        
+        # Step 2: Use last known media if no active detection
+        if not found:
+            media_type, hwnd = cls.get_last_media()
+            if media_type:
+                logging.info(f"MediaController: Using last known media - {media_type}")
+                found = True
+        
+        # Step 3: No media detected at all
+        if not found or not media_type:
+            return False, "No active media detected"
+        
+        # Step 4: State-aware guards (prevent double-pause/resume)
+        if memory and action in ("pause", "play"):
+            if action == "pause" and not memory.is_playing:
+                return False, "Media is already paused"
+            if action == "play" and memory.is_playing:
+                return False, "Media is already playing"
+        
+        # Step 5: Get platform-specific control
+        controls = cls.CONTROLS.get(media_type, cls.CONTROLS["general"])
+        key = controls.get(action)
+        
+        if not key:
+            return False, f"Action '{action}' not supported for {media_type}"
+        
+        # Step 6: Execute control
+        success = cls._send_control(hwnd, media_type, key, action)
+        
+        # Step 7: Update memory state
+        if success and memory:
+            if action == "pause":
+                memory.is_playing = False
+            elif action in ("play", "next", "previous"):
+                memory.is_playing = True
+            memory.save_memory()
+        
+        if success:
+            return True, f"{action.capitalize()} executed on {media_type}"
+        else:
+            return False, f"Failed to execute {action}"
+    
+    @classmethod
+    def _send_control(cls, hwnd: Optional[int], media_type: str, key: str, action: str) -> bool:
+        """Send control command to media source.
+        
+        Strategy:
+        1. For browser-based (YouTube): Focus window + send keyboard shortcut
+        2. For apps (Spotify, VLC): Try media key first, then focus + key
+        3. Fallback: OS-level media key
+        """
+        try:
+            # Browser-based media (YouTube, Netflix) - MUST focus window
+            if media_type in ("youtube", "netflix"):
+                if hwnd:
+                    # Focus the window
+                    win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    win32gui.SetForegroundWindow(hwnd)
+                    time.sleep(0.3)  # Let focus settle
+                    
+                    # Send keyboard shortcut
+                    if "+" in key:
+                        # Hotkey combination (e.g., "shift+n")
+                        keys = key.split("+")
+                        pyautogui.hotkey(*keys)
+                    else:
+                        pyautogui.press(key)
+                    
+                    logging.info(f"MediaController: Sent {key} to {media_type} window")
+                    return True
+                else:
+                    return False
+            
+            # App-based media (Spotify, VLC) - Try media key first
+            else:
+                # Try OS-level media key (works for Spotify, VLC, etc.)
+                if key in ("playpause", "nexttrack", "prevtrack"):
+                    pyautogui.press(key)
+                    time.sleep(0.2)
+                    logging.info(f"MediaController: Sent media key {key}")
+                    return True
+                
+                # Fallback: Focus window and send key
+                elif hwnd:
+                    win32gui.ShowWindow(hwnd, 9)
+                    win32gui.SetForegroundWindow(hwnd)
+                    time.sleep(0.3)
+                    pyautogui.press(key)
+                    logging.info(f"MediaController: Sent {key} to {media_type} window (focused)")
+                    return True
+                
+                return False
+                
+        except Exception as e:
+            logging.error(f"MediaController: Control execution failed - {e}")
+            return False
+
+
 class ActionExecutor:
     """# UPDATED: Maps structured AI data or raw commands to system actions."""
     
@@ -1675,19 +2656,19 @@ class ActionExecutor:
     }
     
     # Shared keywords for UI highlighting
-    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings")
+    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "mute", "unmute", "silence", "volume", "increase volume", "decrease volume", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings")
 
     # # NEW: Central Response Map
     COMMAND_FEEDBACK = {
-        "play": "Playing {song}, Sir.",
-        "pause": "Pausing playback, Sir.",
-        "resume": "Resuming playback, Sir.",
-        "next": "Skipping to next track, Sir.",
-        "previous": "Going back to previous track, Sir.",
-        "open": "Opening {app}, Sir.",
-        "focus": "Switching to {app}, Sir.",
-        "close": "Closing {app}, Sir.",           # # NEW
-        "close_this": "Closing current application, Sir."  # # NEW
+        "play": "Playing {song}, Boss.",
+        "pause": "Pausing playback, Boss.",
+        "resume": "Resuming playback, Boss.",
+        "next": "Skipping to next track, Boss.",
+        "previous": "Going back to previous track, Boss.",
+        "open": "Opening {app}, Boss.",
+        "focus": "Switching to {app}, Boss.",
+        "close": "Closing {app}, Boss.",           # # NEW
+        "close_this": "Closing current application, Boss."  # # NEW
     }
 
     @staticmethod
@@ -1710,13 +2691,75 @@ class ActionExecutor:
                 jarvis_say("No previous app found in memory.", Colors.RED)
             return
 
-        # # NEW: Manual "Close" — close focused or named app OR browser tab
+        # # NEW: Voice Control — Mute/Unmute
+        if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet"):
+            mute_voice()
+            print(f"JARVIS: {Colors.YELLOW}Voice muted, Boss.{Colors.END}")
+            logging.info("Voice output muted")
+            return
+        
+        if cmd_lower in ("unmute", "unmute voice", "speak", "talk", "voice on"):
+            unmute_voice()
+            jarvis_say("Voice restored, Boss.", Colors.GREEN)
+            logging.info("Voice output unmuted")
+            return
+
+        # # NEW: Volume Control — Increase/Decrease
+        if cmd_lower.startswith(("increase volume", "volume up", "raise volume")):
+            # Extract percentage if specified
+            import re
+            match = re.search(r'(\d+)\s*%?', cmd_lower)
+            percent = int(match.group(1)) if match else 10
+            
+            success, _, message = SystemActions.increase_volume(percent)
+            if success:
+                jarvis_say(f"Volume increased, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "increase_volume", "percent": percent, "success": True})
+            else:
+                jarvis_say(f"Could not increase volume, Boss.", Colors.RED)
+                JarvisLogger.log_action({"command": command, "intent": "increase_volume", "success": False, "error": message})
+            return
+        
+        if cmd_lower.startswith(("decrease volume", "volume down", "lower volume", "reduce volume")):
+            # Extract percentage if specified
+            import re
+            match = re.search(r'(\d+)\s*%?', cmd_lower)
+            percent = int(match.group(1)) if match else 10
+            
+            success, _, message = SystemActions.decrease_volume(percent)
+            if success:
+                jarvis_say(f"Volume decreased, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "percent": percent, "success": True})
+            else:
+                jarvis_say(f"Could not decrease volume, Boss.", Colors.RED)
+                JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "success": False, "error": message})
+            return
+        
+        if cmd_lower.startswith(("set volume", "volume")):
+            # Extract percentage
+            import re
+            match = re.search(r'(\d+)\s*%?', cmd_lower)
+            if match:
+                level = int(match.group(1))
+                success = SystemActions.set_volume(level)
+                if success:
+                    jarvis_say(f"Volume adjusted, Boss.", Colors.GREEN)
+                    JarvisLogger.log_action({"command": command, "intent": "set_volume", "level": level, "success": True})
+                else:
+                    jarvis_say("Could not set volume, Boss.", Colors.RED)
+                    JarvisLogger.log_action({"command": command, "intent": "set_volume", "success": False})
+            else:
+                # No number provided - just acknowledge
+                jarvis_say("Please specify a volume level, Boss.", Colors.YELLOW)
+            return
+
+        # # UPDATED: Manual "Close" — intent-aware close system
         if cmd_lower.startswith("close"):
             raw_target = cmd_lower.replace("close", "", 1).strip()
 
             # Handle "close tab" / "close this tab" / "close current tab"
             if raw_target in ("tab", "this tab", "current tab"):
-                jarvis_say("Closing current tab, Sir.", Colors.CYAN)
+                jarvis_say("Closing current tab, Boss.", Colors.CYAN)
                 pyautogui.hotkey('ctrl', 'w')
                 JarvisLogger.log_action({
                     "command": command,
@@ -1726,117 +2769,55 @@ class ActionExecutor:
                 })
                 return
 
-            # Determine if user means the focused window or a specific target
-            is_this = not raw_target or raw_target in ("this", "this app", "current", "current app", "it")
+            # Use intent-aware close_app (handles all cases)
+            feedback = ActionExecutor.COMMAND_FEEDBACK["close"].format(app=raw_target.capitalize()) if raw_target else "Closing current window, Boss."
+            jarvis_say(feedback, Colors.CYAN)
             
-            if is_this:
-                # Close focused window
-                feedback = ActionExecutor.COMMAND_FEEDBACK["close_this"]
-                jarvis_say(feedback, Colors.CYAN)
-                
-                success, result = SystemActions.close_app(None)
-                
-                if success:
-                    app_label = result if result != "already_gone" else "application"
-                    logging.info(f"Closed app: {app_label}")
-                    if memory:
-                        memory.last_app = ""
-                        memory.save_memory()
-                    JarvisLogger.log_action({
-                        "command": command,
-                        "intent": "close_app",
-                        "app": app_label,
-                        "success": True
-                    })
-                else:
-                    jarvis_say(f"Could not close — {result}", Colors.RED)
-                    JarvisLogger.log_action({
-                        "command": command,
-                        "intent": "close_app",
-                        "app": "focused",
-                        "success": False,
-                        "error": result
-                    })
+            success, result = SystemActions.close_app(raw_target if raw_target else None)
+            
+            if success:
+                logging.info(f"Closed: {result}")
+                if memory:
+                    memory.last_app = ""
+                    memory.save_memory()
+                JarvisLogger.log_action({
+                    "command": command,
+                    "intent": "close_app",
+                    "target": raw_target,
+                    "result": result,
+                    "success": True
+                })
             else:
-                # Try closing browser tab first (for websites)
-                if SystemActions.close_web_tab(raw_target):
-                    jarvis_say(f"Closing {raw_target.capitalize()}, Sir.", Colors.CYAN)
-                    JarvisLogger.log_action({
-                        "command": command,
-                        "intent": "close_tab",
-                        "target": raw_target,
-                        "success": True
-                    })
-                else:
-                    # Fallback to closing app by name
-                    feedback = ActionExecutor.COMMAND_FEEDBACK["close"].format(app=raw_target.capitalize())
-                    jarvis_say(feedback, Colors.CYAN)
-                    
-                    success, result = SystemActions.close_app(raw_target)
-                    
-                    if success:
-                        app_label = result if result != "already_gone" else raw_target
-                        logging.info(f"Closed app: {app_label}")
-                        if memory:
-                            memory.last_app = ""
-                            memory.save_memory()
-                        JarvisLogger.log_action({
-                            "command": command,
-                            "intent": "close_app",
-                            "app": app_label,
-                            "success": True
-                        })
-                    else:
-                        jarvis_say(f"Could not close — {result}", Colors.RED)
-                        JarvisLogger.log_action({
-                            "command": command,
-                            "intent": "close_app",
-                            "app": raw_target,
-                            "success": False,
-                            "error": result
-                        })
+                jarvis_say(f"Could not close — {result}", Colors.RED)
+                JarvisLogger.log_action({
+                    "command": command,
+                    "intent": "close_app",
+                    "target": raw_target,
+                    "success": False,
+                    "error": result
+                })
             return
 
         # A. Manual "Open/Launch"
         if cmd_lower.startswith(("open", "launch", "start")):
-            is_browser = any(kw in cmd_lower for kw in ["browser", "web", "online"])
-            browser = find_browser(cmd_lower)
+            # # NEW: Use CommandParser for clean extraction
+            parsed = CommandParser.parse_open(command)
+            target = parsed["app"]
+            browser = parsed["browser"]
+            is_browser = parsed["force_browser"]
 
-            # # UPDATED: Safe verb extraction — strip only the leading verb, never
-            #            replace() the whole string (would corrupt URLs like
-            #            "code-pal-launch.vercel.app" where "launch" is a substring).
-            raw = command.strip()  # preserve original casing
-            for verb in ("open", "launch", "start", "Open", "Launch", "Start"):
-                if raw.lower().startswith(verb.lower()):
-                    raw = raw[len(verb):].strip()
-                    break
+            # # NEW: Debug log
+            logging.debug(f"CommandParser: {parsed}")
 
-            # Strip trailing browser/platform modifiers ONLY when no URL is present.
-            # For URLs we must not touch anything after the verb.
-            target = raw.lower()
-
-            if not SystemActions.is_url(target):
-                # Safe to clean modifiers — these only appear in non-URL commands
-                for kw in ("in browser", "on browser", "on web", "locally"):
-                    target = target.replace(kw, "")
-                    raw = raw.lower().replace(kw, "")
-                # "on" alone — only strip as a trailing word, never mid-string
-                if target.endswith(" on"):
-                    target = target[:-3]
-                    raw = raw[:-3]
-                target = target.strip()
-                raw = raw.strip()
-
-            # # NEW: Debug log so URL corruption is immediately visible in logs
-            logging.debug(f"open_app RAW TARGET: {raw!r}")
-
-            # # UPDATED: URL-aware feedback
-            if SystemActions.is_url(target):
-                display = SystemActions.normalize_url(raw)
-                feedback = f"Opening {display}, Sir."
+            # # UPDATED: URL-aware feedback; local-app-aware feedback
+            if SystemActions.is_url(target.lower()):
+                display = SystemActions.normalize_url(target)
+                feedback = f"Opening {display}, Boss."
+            elif not is_browser and LocalAppCache.find(target.lower()):
+                feedback = f"Opening {target.capitalize()} locally, Boss."
             else:
                 feedback = ActionExecutor.COMMAND_FEEDBACK["open"].format(
-                    app=target.capitalize()) if target else "Opening your request, Sir."
+                    app=target.capitalize()) if target else "Opening your request, Boss."
             jarvis_say(feedback, Colors.CYAN)
 
             SystemActions.open_app(target, force_browser=is_browser, browser_name=browser)
@@ -1870,7 +2851,7 @@ class ActionExecutor:
             target = cmd_lower.replace("go to", "").strip()
             
             # # UPDATED: Feedback before execution
-            feedback = ActionExecutor.COMMAND_FEEDBACK["focus"].format(app=target.capitalize()) if target else "Switching to your request, Sir."
+            feedback = ActionExecutor.COMMAND_FEEDBACK["focus"].format(app=target.capitalize()) if target else "Switching to your request, Boss."
             jarvis_say(feedback, Colors.CYAN)
             
             success = SystemActions.focus_app(target)
@@ -1894,11 +2875,11 @@ class ActionExecutor:
 
         # C. Manual "Play"
         if cmd_lower.startswith("play"):
-            song_query = cmd_lower.replace("play ", "")
-            
-            # # UPDATED: Logic to use memory defaults
-            platform = "spotify" if "on spotify" in cmd_lower else ("youtube" if "on youtube" in cmd_lower else (memory.last_platform if memory else "youtube"))
-            browser = find_browser(cmd_lower)
+            # # NEW: Use CommandParser for clean extraction
+            parsed = CommandParser.parse_play(command)
+            song_query = parsed["query"]
+            platform = parsed["platform"] or (memory.last_platform if memory else "youtube")
+            browser = parsed["browser"]
             
             if not browser and memory:
                 browser = memory.last_browser
@@ -1910,7 +2891,7 @@ class ActionExecutor:
                 BehaviorTracker.track_song(memory, song_name)
                 feedback = BehaviorTracker.music_response(memory, song_name)
             else:
-                feedback = f"Playing '{song_name.capitalize()}', Sir."
+                feedback = f"Playing '{song_name.capitalize()}', Boss."
             
             jarvis_say(feedback, Colors.CYAN)
 
@@ -1933,128 +2914,50 @@ class ActionExecutor:
             })
             return
 
-        # # UPDATED: Manual Playback Controls — background-first with focused fallback
-        playback_map = {
-            "pause":    ("playpause", ActionExecutor.COMMAND_FEEDBACK["pause"]),
-            "resume":   ("playpause", ActionExecutor.COMMAND_FEEDBACK["resume"]),
-            "skip":     ("nexttrack", ActionExecutor.COMMAND_FEEDBACK["next"]),
-            "next":     ("nexttrack", ActionExecutor.COMMAND_FEEDBACK["next"]),
-            "previous": ("prevtrack", ActionExecutor.COMMAND_FEEDBACK["previous"]),
-            "prev":     ("prevtrack", ActionExecutor.COMMAND_FEEDBACK["previous"]),
-        }
-
-        # # NEW: YouTube-specific keyboard shortcuts (used only in fallback, window must be focused)
-        YOUTUBE_FALLBACK_KEYS = {
-            "playpause": "k",       # k = play/pause on YouTube
-            "nexttrack":  "l",      # l = skip forward / next on YouTube Music
-            "prevtrack":  "j",      # j = skip back / previous on YouTube Music
-        }
-
-        # # NEW: Attempt OS-level media key, verify effect, fallback to focused window if needed
-        def _send_media_key_with_fallback(media_key: str) -> bool:
-            """
-            1. Snapshot window titles before sending key (proxy for state change).
-            2. Send OS-level media key (background, no focus change).
-            3. Wait briefly and re-snapshot.
-            4. If titles changed → success.
-            5. If no change detected → fallback: focus existing media window and send
-               the correct shortcut key directly. Never opens a new window.
-            Returns True if either path likely succeeded.
-            """
-            def _snapshot_titles() -> set:
-                """Collect visible window titles as a lightweight state proxy."""
-                titles = set()
-                def cb(hwnd, _):
-                    if win32gui.IsWindowVisible(hwnd):
-                        t = win32gui.GetWindowText(hwnd).strip()
-                        if t:
-                            titles.add(t)
-                win32gui.EnumWindows(cb, None)
-                return titles
-
-            # --- Step 1: Baseline snapshot ---
-            before = _snapshot_titles()
-
-            # --- Step 2: PRIMARY — OS-level media key (invisible, background-safe) ---
-            pyautogui.press(media_key)
-            time.sleep(0.5)
-
-            # --- Step 3: Verify via title change (e.g. Spotify/YT Music update title) ---
-            after = _snapshot_titles()
-            if before != after:
-                logging.info(f"Media key '{media_key}' confirmed effective (title changed).")
-                return True
-
-            # --- Step 4: FALLBACK — focus existing media window, send direct shortcut ---
-            # NEVER opens a new window; only acts on an already-open one
-            logging.info(f"Media key '{media_key}' had no detected effect. Trying focused fallback.")
-
-            found, hwnd, media_type = SystemActions.find_media_window()
-            if not found or not hwnd:
-                logging.info("No media window found for fallback.")
-                return False  # Nothing to fall back to
-
-            try:
-                # Restore and focus the existing window (no new tab/browser opened)
-                win32gui.ShowWindow(hwnd, 9)        # SW_RESTORE
-                win32gui.SetForegroundWindow(hwnd)
-                time.sleep(0.25)                    # Let focus settle
-
-                if media_type == "youtube":
-                    yt_key = YOUTUBE_FALLBACK_KEYS.get(media_key, media_key)
-                    pyautogui.press(yt_key)
-                    logging.info(f"YouTube fallback key sent: '{yt_key}'")
+        # # NEW: Media Playback Controls — State-Aware Context-Intelligent System
+        playback_actions = ["pause", "resume", "play", "skip", "next", "previous", "prev"]
+        
+        for action in playback_actions:
+            if cmd_lower.startswith(action):
+                # Execute control using MediaController
+                success, message = MediaController.execute_control(action, memory=memory)
+                
+                if success:
+                    # Generate feedback
+                    feedback_map = {
+                        "pause": "Pausing playback, Boss.",
+                        "resume": "Resuming playback, Boss.",
+                        "play": "Resuming playback, Boss.",
+                        "skip": "Skipping to next track, Boss.",
+                        "next": "Skipping to next track, Boss.",
+                        "previous": "Going back to previous track, Boss.",
+                        "prev": "Going back to previous track, Boss."
+                    }
+                    jarvis_say(feedback_map.get(action, f"{action.capitalize()} executed, Boss."), Colors.GREEN)
+                    
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "media_control",
+                        "action": action,
+                        "success": True
+                    })
                 else:
-                    # Spotify / VLC / others respond to media keys once focused
-                    pyautogui.press(media_key)
-                    logging.info(f"Focused fallback media key sent: '{media_key}'")
-
-                return True
-
-            except Exception as e:
-                logging.warning(f"Focused fallback failed: {e}")
-                return False
-
-        for key_word, (media_key, feedback) in playback_map.items():
-            if cmd_lower.startswith(key_word):
-
-                # 1. Guard: confirm a media app is actually running
-                media_active = SystemActions.is_media_active()
-
-                # 2. State-aware guards (prevent double-pause / double-resume)
-                if memory:
-                    if key_word == "pause":
-                        if not memory.is_playing or not media_active:
-                            jarvis_say("System is already quiet, Sir.", Colors.YELLOW)
-                            return
-                        memory.is_playing = False
-                        memory.save_memory()
-
-                    elif key_word == "resume":
-                        if memory.is_playing and media_active:
-                            jarvis_say("Music is already playing, Sir.", Colors.YELLOW)
-                            return
-                        if not memory.last_song and not media_active:
-                            jarvis_say("No music going on, Sir. Want me to play something?", Colors.CYAN)
-                            return
-                        memory.is_playing = True
-                        memory.save_memory()
-                else:
-                    if key_word in ("pause", "resume") and not media_active:
-                        jarvis_say("No active media found, Sir.", Colors.YELLOW)
-                        return
-
-                # 3. Feedback
-                jarvis_say(feedback, Colors.CYAN)
-
-                # 4. # NEW: Send key with automatic fallback
-                _send_media_key_with_fallback(media_key)
-
-                # 5. Update playback state for skip/next/previous
-                if key_word in ("skip", "next", "previous", "prev") and memory:
-                    memory.is_playing = True
-                    memory.save_memory()
-
+                    # Handle specific error messages
+                    if "already" in message.lower():
+                        jarvis_say(message, Colors.YELLOW)
+                    elif "no active media" in message.lower():
+                        jarvis_say("No active media detected, Boss.", Colors.YELLOW)
+                    else:
+                        jarvis_say(f"Could not {action}: {message}", Colors.RED)
+                    
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "media_control",
+                        "action": action,
+                        "success": False,
+                        "error": message
+                    })
+                
                 return
 
 
@@ -2160,7 +3063,7 @@ class ActionExecutor:
                 target = " ".join([w for w in target_words if w not in ["in", "on", "browser", "web", "online", "locally", "local"]]).strip()
                 
                 # # UPDATED: Feedback before execution
-                feedback = ActionExecutor.COMMAND_FEEDBACK["open"].format(app=target.capitalize()) if target else "Opening your request, Sir."
+                feedback = ActionExecutor.COMMAND_FEEDBACK["open"].format(app=target.capitalize()) if target else "Opening your request, Boss."
                 jarvis_say(feedback, Colors.CYAN)
                 
                 SystemActions.open_app(target, force_browser=is_browser)
@@ -2178,7 +3081,7 @@ class ActionExecutor:
             
             # # UPDATED: Feedback before execution
             song_name = song_query.strip().capitalize()
-            feedback = ActionExecutor.COMMAND_FEEDBACK["play"].format(song=song_name) if song_name else "Playing your request, Sir."
+            feedback = ActionExecutor.COMMAND_FEEDBACK["play"].format(song=song_name) if song_name else "Playing your request, Boss."
             jarvis_say(feedback, Colors.CYAN)
             
             MediaSearcher.play_song(song_query.strip(), platform=platform)
@@ -2201,22 +3104,47 @@ class ActionExecutor:
 
 # # NEW: Routine Engine — define and execute multi-step command sequences
 class RoutineEngine:
-    """Manages named routines: create, persist, and execute multi-step command sequences."""
+    """Manages named routines: create, persist, and execute multi-step command sequences.
+    
+    Implements proper CRUD operations with:
+    - Structured storage (not raw strings)
+    - Fuzzy matching for commands
+    - Unique routine names (normalized)
+    - Proper update vs create distinction
+    """
 
     ROUTINES_FILE = "routines.json"
 
     def __init__(self):
-        self.routines: Dict[str, list] = {}
+        self.routines: Dict[str, dict] = {}  # Changed to dict for structured storage
         self._load()
 
-    # ------------------------------------------------------------------ persistence
+    # ══════════════════════════════════════════════════════════════════════════
+    # PERSISTENCE LAYER
+    # ══════════════════════════════════════════════════════════════════════════
 
     def _load(self):
         """Load routines from disk. Silently starts fresh if file is missing/corrupt."""
         if os.path.exists(self.ROUTINES_FILE):
             try:
                 with open(self.ROUTINES_FILE, "r", encoding="utf-8") as f:
-                    self.routines = json.load(f)
+                    data = json.load(f)
+                    
+                    # Migrate old format (list) to new format (dict with metadata)
+                    self.routines = {}
+                    for name, content in data.items():
+                        if isinstance(content, list):
+                            # Old format: just steps
+                            self.routines[name] = {
+                                "name": name,
+                                "steps": content,
+                                "created": datetime.now().isoformat(),
+                                "modified": datetime.now().isoformat()
+                            }
+                        else:
+                            # New format: structured dict
+                            self.routines[name] = content
+                    
                 logging.info(f"RoutineEngine: loaded {len(self.routines)} routine(s).")
             except Exception as e:
                 logging.warning(f"RoutineEngine: could not load routines — {e}. Starting fresh.")
@@ -2229,39 +3157,168 @@ class RoutineEngine:
         try:
             with open(self.ROUTINES_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.routines, f, indent=2)
+            logging.info(f"RoutineEngine: saved {len(self.routines)} routine(s).")
         except Exception as e:
             logging.error(f"RoutineEngine: failed to save routines — {e}")
 
-    # ------------------------------------------------------------------ create
+    # ══════════════════════════════════════════════════════════════════════════
+    # CRUD OPERATIONS
+    # ══════════════════════════════════════════════════════════════════════════
 
-    def create(self, name: str, steps: list):
+    def _normalize_name(self, name: str) -> str:
+        """Normalize routine name for consistent storage and lookup."""
+        return name.lower().strip()
+
+    def create(self, name: str, steps: list, overwrite: bool = False) -> tuple:
+        """Create a new routine. Returns (success, message).
+        
+        Args:
+            name: Routine name
+            steps: List of {"cmd": str, "delay": float}
+            overwrite: If True, overwrites existing routine
+        
+        Returns:
+            (True, "created") or (False, "already exists")
         """
-        Save a new (or overwrite existing) routine.
-        steps: list of {"cmd": str, "delay": float}
-        """
-        self.routines[name.lower().strip()] = steps
+        key = self._normalize_name(name)
+        
+        # Check if routine already exists
+        if key in self.routines and not overwrite:
+            return False, "already exists"
+        
+        # Create structured routine object
+        self.routines[key] = {
+            "name": key,
+            "display_name": name.title(),
+            "steps": steps,
+            "created": datetime.now().isoformat(),
+            "modified": datetime.now().isoformat()
+        }
+        
         self._save()
-        logging.info(f"RoutineEngine: saved routine '{name}' with {len(steps)} step(s).")
+        action = "updated" if overwrite else "created"
+        logging.info(f"RoutineEngine: {action} routine '{name}' with {len(steps)} step(s).")
+        return True, action
 
-    # ------------------------------------------------------------------ execute
+    def read(self, name: str) -> Optional[dict]:
+        """Read a routine by name. Returns routine dict or None."""
+        key = self._normalize_name(name)
+        return self.routines.get(key)
+
+    def update(self, name: str, steps: list) -> tuple:
+        """Update an existing routine. Returns (success, message).
+        
+        Returns:
+            (True, "updated") if found and updated
+            (False, "not found") if routine doesn't exist
+        """
+        key = self._normalize_name(name)
+        
+        if key not in self.routines:
+            # Try fuzzy matching
+            match = self._find_routine_fuzzy(name)
+            if match:
+                key = match
+            else:
+                return False, "not found"
+        
+        # Update existing routine
+        self.routines[key]["steps"] = steps
+        self.routines[key]["modified"] = datetime.now().isoformat()
+        
+        self._save()
+        logging.info(f"RoutineEngine: updated routine '{name}' with {len(steps)} step(s).")
+        return True, "updated"
+
+    def delete(self, name: str) -> tuple:
+        """Delete a routine. Returns (success, message).
+        
+        Uses fuzzy matching to find the routine.
+        
+        Returns:
+            (True, actual_name) if deleted
+            (False, "not found") if not found
+        """
+        key = self._normalize_name(name)
+        
+        # Try exact match first
+        if key in self.routines:
+            actual_name = self.routines[key]["display_name"]
+            del self.routines[key]
+            self._save()
+            logging.info(f"RoutineEngine: deleted routine '{name}'.")
+            return True, actual_name
+        
+        # Try fuzzy match
+        match = self._find_routine_fuzzy(name)
+        if match:
+            actual_name = self.routines[match]["display_name"]
+            del self.routines[match]
+            self._save()
+            logging.info(f"RoutineEngine: deleted routine '{match}' (fuzzy matched from '{name}').")
+            return True, actual_name
+        
+        return False, "not found"
+
+    def list_routines(self) -> list:
+        """Return list of routine names."""
+        return [r["display_name"] for r in self.routines.values()]
+
+    def exists(self, name: str) -> bool:
+        """Check if a routine exists."""
+        key = self._normalize_name(name)
+        return key in self.routines
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # FUZZY MATCHING
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def _find_routine_fuzzy(self, query: str) -> Optional[str]:
+        """Find routine using fuzzy matching. Returns normalized key or None."""
+        if not self.routines:
+            return None
+        
+        query_lower = query.lower().strip()
+        routine_names = list(self.routines.keys())
+        
+        # Try fuzzy matching (60% similarity threshold)
+        matches = difflib.get_close_matches(query_lower, routine_names, n=1, cutoff=0.6)
+        
+        if matches:
+            return matches[0]
+        
+        return None
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # EXECUTION
+    # ══════════════════════════════════════════════════════════════════════════
 
     def execute(self, name: str, engine=None, memory=None) -> bool:
-        """# UPDATED: Runs every step through the full JarvisEngine pipeline.
+        """Execute a routine. Returns True if found, False otherwise.
         
         Uses engine.handle_command() so each step goes through the same
         manual-first → AI routing that a live user command would.
         Falls back to ActionExecutor.execute_manual() if no engine provided.
         Skips failed steps — never aborts the whole routine.
-        Returns True if routine was found, False if unknown.
         """
-        key = name.lower().strip()
-        steps = self.routines.get(key)
+        key = self._normalize_name(name)
+        
+        # Try exact match first
+        routine = self.routines.get(key)
+        
+        # Try fuzzy match if exact fails
+        if not routine:
+            match = self._find_routine_fuzzy(name)
+            if match:
+                routine = self.routines[match]
+            else:
+                return False
 
-        if not steps:
-            return False
+        steps = routine.get("steps", [])
+        display_name = routine.get("display_name", name.title())
 
         print()  # blank line before routine banner
-        jarvis_say(f"Starting routine: {name.title()}, Sir.", Colors.CYAN)
+        jarvis_say(f"Starting routine: {display_name}, Boss.", Colors.CYAN)
 
         for i, step in enumerate(steps, start=1):
             cmd   = step.get("cmd", "").strip()
@@ -2270,7 +3327,7 @@ class RoutineEngine:
             if not cmd:
                 continue
 
-            # # NEW: Guard against recursive routine calls (activate inside a routine)
+            # Guard against recursive routine calls
             if cmd.lower().startswith("activate"):
                 print(f"  {Colors.YELLOW}Step {i}: Skipping nested routine call '{cmd}' to prevent recursion.{Colors.END}")
                 logging.warning(f"RoutineEngine: skipped recursive 'activate' in step {i} of '{name}'.")
@@ -2279,11 +3336,9 @@ class RoutineEngine:
             print(f"  {Colors.YELLOW}Step {i}: {cmd.capitalize()}{Colors.END}")
 
             try:
-                # # UPDATED: Full pipeline — AI queries, chat, and manual commands all work
                 if engine is not None:
                     engine.handle_command(cmd)
                 else:
-                    # Fallback: engine not available (e.g. called from tests)
                     ActionExecutor.execute_manual("General", cmd, memory=memory)
             except Exception as e:
                 logging.warning(f"RoutineEngine: step {i} ('{cmd}') failed — {e}. Skipping.")
@@ -2292,85 +3347,100 @@ class RoutineEngine:
             if delay > 0:
                 time.sleep(delay)
 
-        jarvis_say("Routine completed, Sir.", Colors.GREEN)
+        jarvis_say("Routine completed, Boss.", Colors.GREEN)
         print()  # blank line for spacing
         return True
 
-    # ------------------------------------------------------------------ helpers
-
-    def list_routines(self) -> list:
-        return list(self.routines.keys())
-
-    def delete(self, name: str) -> bool:
-        key = name.lower().strip()
-        if key in self.routines:
-            del self.routines[key]
-            self._save()
-            return True
-        return False
-
-    # ------------------------------------------------------------------ smart editing (fuzzy matching)
+    # ══════════════════════════════════════════════════════════════════════════
+    # SMART EDITING (Step-level operations)
+    # ══════════════════════════════════════════════════════════════════════════
 
     def _find_best_match(self, steps: list, query: str) -> Optional[int]:
-        """# NEW: Find best matching step using fuzzy matching.
+        """Find best matching step using fuzzy matching.
         Returns the index of the best match, or None if no good match found.
         """
         if not steps:
             return None
         
-        # Extract commands and normalize to lowercase for matching
         commands = [step["cmd"].lower() for step in steps]
         query_lower = query.lower()
         
-        # Use difflib to find close matches (cutoff=0.4 means 40% similarity minimum)
         matches = difflib.get_close_matches(query_lower, commands, n=1, cutoff=0.4)
         
         if matches:
-            # Return the index of the matched command
             return commands.index(matches[0])
         return None
 
     def remove_step_by_text(self, name: str, query: str) -> Tuple[bool, str]:
-        """# NEW: Remove a step from a routine using fuzzy text matching.
+        """Remove a step from a routine using fuzzy text matching.
         Returns (success, message) tuple.
         """
-        key = name.lower().strip()
-        if key not in self.routines:
-            return False, "Routine not found"
+        key = self._normalize_name(name)
         
-        idx = self._find_best_match(self.routines[key], query)
+        # Try fuzzy match if exact key not found
+        if key not in self.routines:
+            match = self._find_routine_fuzzy(name)
+            if match:
+                key = match
+            else:
+                return False, "Routine not found"
+        
+        routine = self.routines[key]
+        steps = routine.get("steps", [])
+        
+        idx = self._find_best_match(steps, query)
         if idx is None:
             return False, "No matching step found"
         
-        removed = self.routines[key].pop(idx)
+        removed = steps.pop(idx)
+        routine["modified"] = datetime.now().isoformat()
         self._save()
         return True, removed["cmd"]
 
     def update_step_by_text(self, name: str, old_query: str, new_cmd: str) -> Tuple[bool, str]:
-        """# NEW: Update a step in a routine using fuzzy text matching.
+        """Update a step in a routine using fuzzy text matching.
         Returns (success, message) tuple.
         """
-        key = name.lower().strip()
-        if key not in self.routines:
-            return False, "Routine not found"
+        key = self._normalize_name(name)
         
-        idx = self._find_best_match(self.routines[key], old_query)
+        # Try fuzzy match if exact key not found
+        if key not in self.routines:
+            match = self._find_routine_fuzzy(name)
+            if match:
+                key = match
+            else:
+                return False, "Routine not found"
+        
+        routine = self.routines[key]
+        steps = routine.get("steps", [])
+        
+        idx = self._find_best_match(steps, old_query)
         if idx is None:
             return False, "No matching step found"
         
-        self.routines[key][idx]["cmd"] = new_cmd
+        steps[idx]["cmd"] = new_cmd
+        routine["modified"] = datetime.now().isoformat()
         self._save()
         return True, new_cmd
 
     def add_step_by_text(self, name: str, cmd: str) -> Tuple[bool, str]:
-        """# NEW: Add a new step to an existing routine.
+        """Add a new step to an existing routine.
         Returns (success, message) tuple.
         """
-        key = name.lower().strip()
-        if key not in self.routines:
-            return False, "Routine not found"
+        key = self._normalize_name(name)
         
-        self.routines[key].append({"cmd": cmd, "delay": 1})
+        # Try fuzzy match if exact key not found
+        if key not in self.routines:
+            match = self._find_routine_fuzzy(name)
+            if match:
+                key = match
+            else:
+                return False, "Routine not found"
+        
+        routine = self.routines[key]
+        steps = routine.get("steps", [])
+        steps.append({"cmd": cmd, "delay": 1})
+        routine["modified"] = datetime.now().isoformat()
         self._save()
         return True, cmd
 
@@ -2477,6 +3547,90 @@ class SchedulerEngine:
             return ",".join(days_found), None, cleaned
 
         return None, None, text  # no day found — caller decides (one-time)
+
+    # ------------------------------------------------------------------ flexible parser
+
+    @staticmethod
+    def _parse_schedule_flexible(text: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
+        """
+        # NEW: Flexible natural language parser for scheduling commands.
+        
+        Extracts task, day, and time regardless of order or keyword placement.
+        Supports multiple sentence structures:
+        - "task + day + time"
+        - "task + at + day + time"
+        - "task + day + at + time"
+        - "task + on + day + at + time"
+        
+        Returns:
+            (task_command, days_csv, day_keyword, time_str, cleaned_text)
+        """
+        import re as _re
+        
+        # Step 1: Extract time (most specific pattern)
+        time_patterns = [
+            r'\b(\d{1,2}:\d{2}\s*(?:AM|PM|am|pm)?)\b',  # 12:15 PM, 12:15pm, 21:00
+            r'\b(\d{1,2}\s*(?:AM|PM|am|pm))\b',          # 9 PM, 9pm
+        ]
+        
+        time_str = None
+        time_match = None
+        for pattern in time_patterns:
+            match = _re.search(pattern, text)
+            if match:
+                time_str = match.group(1).strip()
+                time_match = match
+                break
+        
+        if not time_str:
+            return None, None, None, None, text
+        
+        # Remove time from text
+        text_without_time = text[:time_match.start()] + text[time_match.end():]
+        text_without_time = text_without_time.strip()
+        
+        # Step 2: Extract day specification (check special keywords first)
+        lower = text_without_time.lower()
+        days_csv = None
+        day_keyword = None
+        text_without_day = text_without_time
+        
+        # Check special keywords (longest first to avoid partial matches)
+        for key in sorted(SchedulerEngine.SPECIAL_DAYS, key=len, reverse=True):
+            if key in lower:
+                days_csv = SchedulerEngine.SPECIAL_DAYS[key]
+                day_keyword = key
+                # Remove the keyword from text (case-insensitive)
+                pattern = _re.compile(_re.escape(key), _re.IGNORECASE)
+                text_without_day = pattern.sub('', text_without_day).strip()
+                break
+        
+        # If no special keyword, check individual day names
+        if not days_csv:
+            days_found = []
+            for day_name, code in SchedulerEngine.DAYS_MAP.items():
+                if day_name in lower and code not in days_found:
+                    days_found.append(code)
+                    # Remove day name from text (case-insensitive)
+                    pattern = _re.compile(r'\b' + _re.escape(day_name) + r'\b', _re.IGNORECASE)
+                    text_without_day = pattern.sub('', text_without_day).strip()
+            
+            if days_found:
+                days_csv = ",".join(days_found)
+        
+        # Step 3: Remove common prepositions/connectors
+        connectors = ['at', 'on', 'for', 'every', 'the']
+        for connector in connectors:
+            pattern = _re.compile(r'\b' + _re.escape(connector) + r'\b', _re.IGNORECASE)
+            text_without_day = pattern.sub('', text_without_day).strip()
+        
+        # Step 4: Clean up multiple spaces
+        task_command = _re.sub(r'\s+', ' ', text_without_day).strip()
+        
+        if not task_command:
+            return None, None, None, None, text
+        
+        return task_command, days_csv, day_keyword, time_str, text
 
     # ------------------------------------------------------------------ public API
 
@@ -2601,14 +3755,21 @@ class JarvisEngine:
         # # NEW: Handle daily start (behavior tracking)
         BehaviorTracker.handle_daily_start(self.memory)
 
+        # # NEW: Build local app cache at startup (runs once, non-blocking)
+        threading.Thread(target=LocalAppCache.build, daemon=True).start()
+
     def handle_command(self, command: str):
-        """# UPDATED: Manual-First Routing with Memory & Learning."""
+        """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         cmd_lower = command.lower().strip()
+        
+        # ═══════════════════════════════════════════════════════════════════════
+        # LAYER 0: SPECIAL COMMANDS (Immediate intercept — no AI needed)
+        # ═══════════════════════════════════════════════════════════════════════
         
         # # NEW: Check for logout command (behavior tracking)
         if BehaviorTracker.is_logout_command(cmd_lower):
             BehaviorTracker.handle_daily_end(self.memory)
-            jarvis_say("Logging out. Rest well, Sir.", Colors.GREEN)
+            jarvis_say("System going offline, good night Boss.", Colors.GREEN)
             self.running = False
             return
         
@@ -2620,13 +3781,16 @@ class JarvisEngine:
             self.memory.last_command = command
             self.memory.save_memory()
 
-        # # NEW: Routine Engine — intercept before fast-track so routine keywords
-        #         never fall through to the AI brain
-        # ── "set routine <name>" ──────────────────────────────────────────────
+        # ── Routine Engine ────────────────────────────────────────────────────
         if cmd_lower.startswith("set routine"):
             routine_name = cmd_lower.replace("set routine", "").strip()
             if not routine_name:
                 jarvis_say("Please give the routine a name. Example: set routine work mode", Colors.YELLOW)
+                return
+
+            # Check if routine already exists
+            if self.routine_engine.exists(routine_name):
+                jarvis_say(f"Routine '{routine_name.title()}' already exists. Use 'update routine {routine_name}' to modify it.", Colors.YELLOW)
                 return
 
             jarvis_say(f"Creating routine '{routine_name.title()}'. Enter commands one by one. Type done when finished.", Colors.CYAN)
@@ -2645,67 +3809,67 @@ class JarvisEngine:
                 step_num += 1
 
             if steps:
-                self.routine_engine.create(routine_name, steps)
-                jarvis_say(f"Routine '{routine_name.title()}' saved with {len(steps)} step(s), Sir.", Colors.GREEN)
-                JarvisLogger.log_action({"intent": "set_routine", "name": routine_name, "steps": len(steps), "success": True})
+                success, message = self.routine_engine.create(routine_name, steps, overwrite=False)
+                if success:
+                    jarvis_say(f"Routine '{routine_name.title()}' created with {len(steps)} step(s), Boss.", Colors.GREEN)
+                    JarvisLogger.log_action({"intent": "set_routine", "name": routine_name, "steps": len(steps), "success": True})
+                else:
+                    jarvis_say(f"Could not create routine: {message}", Colors.RED)
             else:
                 jarvis_say("No steps recorded. Routine not saved.", Colors.YELLOW)
             return
 
-        # ── "activate <name>" ─────────────────────────────────────────────────
         if cmd_lower.startswith("activate"):
             routine_name = cmd_lower.replace("activate", "").strip()
             if not routine_name:
                 names = self.routine_engine.list_routines()
                 if names:
-                    jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                    jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
                 else:
-                    jarvis_say("No routines saved yet, Sir.", Colors.YELLOW)
+                    jarvis_say("No routines saved yet, Boss.", Colors.YELLOW)
                 return
 
             found = self.routine_engine.execute(routine_name, engine=self, memory=self.memory)
             if not found:
-                jarvis_say(f"No routine named '{routine_name.title()}' found, Sir.", Colors.RED)
+                jarvis_say(f"No routine named '{routine_name.title()}' found, Boss.", Colors.RED)
                 names = self.routine_engine.list_routines()
                 if names:
-                    jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                    jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
             JarvisLogger.log_action({"intent": "activate_routine", "name": routine_name, "success": found})
             return
 
-        # ── "list routines" ───────────────────────────────────────────────────
         if cmd_lower.startswith("list routines"):
             names = self.routine_engine.list_routines()
             if names:
                 jarvis_say("Saved routines:", Colors.CYAN)
                 for n in names:
-                    steps = self.routine_engine.routines[n]
-                    print(f"  {Colors.YELLOW}• {n.title()}{Colors.END} — {len(steps)} step(s)")
+                    routine = self.routine_engine.read(n)
+                    if routine:
+                        steps = routine.get("steps", [])
+                        print(f"  {Colors.YELLOW}• {n}{Colors.END} — {len(steps)} step(s)")
             else:
-                jarvis_say("No routines saved yet, Sir.", Colors.YELLOW)
+                jarvis_say("No routines saved yet, Boss.", Colors.YELLOW)
             return
 
-        # ── "delete routine <name>" / "remove routine <name>" ────────────────
         if cmd_lower.startswith("delete routine") or cmd_lower.startswith("remove routine"):
             routine_name = cmd_lower.replace("delete routine", "").replace("remove routine", "").strip()
             if not routine_name:
                 jarvis_say("Please specify which routine to delete.", Colors.YELLOW)
                 return
-            deleted = self.routine_engine.delete(routine_name)
-            if deleted:
-                jarvis_say(f"Routine '{routine_name.title()}' deleted successfully, Sir.", Colors.GREEN)
+            
+            success, message = self.routine_engine.delete(routine_name)
+            if success:
+                jarvis_say(f"Routine '{message}' deleted successfully, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": True})
             else:
-                jarvis_say(f"No routine named '{routine_name.title()}' found, Sir.", Colors.RED)
+                jarvis_say(f"No routine named '{routine_name.title()}' found, Boss.", Colors.RED)
                 names = self.routine_engine.list_routines()
                 if names:
-                    jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                    jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
                 JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": False})
             return
 
-        # ── "remove <text> from routine <name>" ──────────────────────────────
-        # NEW: Smart step removal using fuzzy matching
-        # Examples: "remove play song from routine work"
-        #           "remove open chrome from work"
+        # ── Routine editing (fuzzy matching) ──────────────────────────────────
         import re
         remove_pattern = r'remove\s+"([^"]+)"\s+from\s+(?:routine\s+)?(.+)'
         remove_match = re.search(remove_pattern, cmd_lower)
@@ -2715,7 +3879,7 @@ class JarvisEngine:
             
             success, message = self.routine_engine.remove_step_by_text(routine_name, query)
             if success:
-                jarvis_say(f"Removed step '{message}' from {routine_name.title()}, Sir.", Colors.GREEN)
+                jarvis_say(f"Removed step '{message}' from {routine_name.title()}, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "step": message, "success": True})
             else:
                 jarvis_say(f"Could not remove step: {message}", Colors.RED)
@@ -2726,10 +3890,6 @@ class JarvisEngine:
                 JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "success": False})
             return
 
-        # ── "update <old_text> to <new_text> in routine <name>" ──────────────
-        # NEW: Smart step update using fuzzy matching
-        # Examples: "update open chrome to open brave in routine work"
-        #           "update play song to play lofi in work"
         update_pattern = r'update\s+"([^"]+)"\s+to\s+"([^"]+)"\s+in\s+(?:routine\s+)?(.+)'
         update_match = re.search(update_pattern, cmd_lower)
         if update_match:
@@ -2739,7 +3899,7 @@ class JarvisEngine:
             
             success, message = self.routine_engine.update_step_by_text(routine_name, old_query, new_cmd)
             if success:
-                jarvis_say(f"Updated step to '{message}' in {routine_name.title()}, Sir.", Colors.GREEN)
+                jarvis_say(f"Updated step to '{message}' in {routine_name.title()}, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "new_cmd": message, "success": True})
             else:
                 jarvis_say(f"Could not update step: {message}", Colors.RED)
@@ -2750,10 +3910,6 @@ class JarvisEngine:
                 JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "success": False})
             return
 
-        # ── "add <text> to routine <name>" ───────────────────────────────────
-        # NEW: Add a new step to existing routine
-        # Examples: "add open vscode to routine work"
-        #           "add play music to work"
         add_pattern = r'add\s+"([^"]+)"\s+to\s+(?:routine\s+)?(.+)'
         add_match = re.search(add_pattern, cmd_lower)
         if add_match:
@@ -2762,7 +3918,7 @@ class JarvisEngine:
             
             success, message = self.routine_engine.add_step_by_text(routine_name, new_cmd)
             if success:
-                jarvis_say(f"Added new step '{message}' to {routine_name.title()}, Sir.", Colors.GREEN)
+                jarvis_say(f"Added new step '{message}' to {routine_name.title()}, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "step": message, "success": True})
             else:
                 jarvis_say(f"Could not add step: {message}", Colors.RED)
@@ -2773,75 +3929,55 @@ class JarvisEngine:
                 JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "success": False})
             return
 
-        # ── "schedule <command> at <time>" ───────────────────────────────────
-        # Syntax examples:
-        #   schedule open spotify at 21:00
-        #   schedule play lofi everyday at 9:00 PM
-        #   schedule open vscode on weekdays at 8:30
-        #   schedule activate work mode on monday at 9:00
+        # ── Scheduler ─────────────────────────────────────────────────────────
         if cmd_lower.startswith("schedule "):
-            rest = command[len("schedule "):].strip()  # preserve original casing
-
-            # Split on " at " (case-insensitive) — use last occurrence so
-            # commands like "schedule open brave at home at 21:00" still work
-            at_idx = rest.lower().rfind(" at ")
-            if at_idx == -1:
-                jarvis_say("Usage: schedule <command> [everyday|daily|weekdays|<day>] at <time>", Colors.YELLOW)
-                jarvis_say("Example: schedule play lofi everyday at 21:00", Colors.YELLOW)
+            rest = command[len("schedule "):].strip()
+            
+            # # NEW: Use flexible parser that extracts task, day, and time regardless of order
+            task_command, days_csv, day_keyword, time_str, original = SchedulerEngine._parse_schedule_flexible(rest)
+            
+            if not task_command or not time_str:
+                jarvis_say("Usage: schedule <command> [day] [time] (flexible order)", Colors.YELLOW)
+                jarvis_say("Examples:", Colors.YELLOW)
+                jarvis_say("  • schedule youtube saturday at 12:15", Colors.CYAN)
+                jarvis_say("  • schedule youtube at saturday 12:15", Colors.CYAN)
+                jarvis_say("  • schedule youtube on saturday at 12:15", Colors.CYAN)
+                jarvis_say("  • schedule youtube saturday 12:15", Colors.CYAN)
+                jarvis_say("  • schedule play lofi everyday at 21:00", Colors.CYAN)
                 return
 
-            before_at = rest[:at_idx].strip()
-            time_str  = rest[at_idx + 4:].strip()
+            # Use first 40 chars of task as label
+            task_label = task_command[:40]
 
-            if not before_at:
-                jarvis_say("Please specify a command to schedule.", Colors.YELLOW)
-                return
-
-            # # NEW: Extract day keyword from the command portion
-            days_csv, day_keyword, sched_cmd = SchedulerEngine._parse_days(before_at)
-
-            # Strip leading "on " / "for " connectors left after day extraction
-            for prefix in ("on ", "for ", "every "):
-                if sched_cmd.lower().startswith(prefix):
-                    sched_cmd = sched_cmd[len(prefix):].strip()
-
-            if not sched_cmd:
-                jarvis_say("Please specify a command to schedule.", Colors.YELLOW)
-                return
-
-            task_label = sched_cmd[:40]
-
-            # # UPDATED: Pass days and keyword so schedule() picks the right /sc type
             ok, result = SchedulerEngine.schedule(
-                task_label, time_str, sched_cmd,
+                task_label, time_str, task_command,
                 days=days_csv, day_keyword=day_keyword
             )
 
             if ok:
                 parsed = SchedulerEngine._parse_time(time_str)
                 if day_keyword in ("everyday", "every day", "daily"):
-                    feedback = f"Scheduled daily at {parsed}, Sir."
+                    feedback = f"Scheduled daily at {parsed}, Boss."
                 elif days_csv and day_keyword:
-                    feedback = f"Scheduled for {day_keyword} at {parsed}, Sir."
+                    feedback = f"Scheduled for {day_keyword} at {parsed}, Boss."
                 elif days_csv:
-                    feedback = f"Scheduled for {days_csv.replace(',', ', ')} at {parsed}, Sir."
+                    feedback = f"Scheduled for {days_csv.replace(',', ', ')} at {parsed}, Boss."
                 else:
-                    feedback = f"Task scheduled — '{sched_cmd}' will run at {parsed}, Sir."
+                    feedback = f"Task scheduled — '{task_command}' will run at {parsed}, Boss."
                 jarvis_say(feedback, Colors.GREEN)
                 JarvisLogger.log_action({
-                    "intent": "schedule_task", "command": sched_cmd,
+                    "intent": "schedule_task", "command": task_command,
                     "time": parsed, "days": days_csv or "once",
                     "task": result, "success": True
                 })
             else:
                 jarvis_say(f"Could not schedule task — {result}", Colors.RED)
                 JarvisLogger.log_action({
-                    "intent": "schedule_task", "command": sched_cmd,
+                    "intent": "schedule_task", "command": task_command,
                     "time": time_str, "success": False, "error": result
                 })
             return
 
-        # ── "delete scheduled <name>" ─────────────────────────────────────────
         if cmd_lower.startswith("delete scheduled"):
             task_name = command[len("delete scheduled"):].strip()
             if not task_name:
@@ -2852,12 +3988,12 @@ class JarvisEngine:
                         print(f"  {Colors.YELLOW}• {t}{Colors.END}")
                     jarvis_say("Usage: delete scheduled <name>", Colors.YELLOW)
                 else:
-                    jarvis_say("No scheduled tasks found, Sir.", Colors.YELLOW)
+                    jarvis_say("No scheduled tasks found, Boss.", Colors.YELLOW)
                 return
 
             ok, result = SchedulerEngine.delete(task_name)
             if ok:
-                jarvis_say(f"Scheduled task '{task_name}' deleted, Sir.", Colors.GREEN)
+                jarvis_say(f"Scheduled task '{task_name}' deleted, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"intent": "delete_scheduled", "task": task_name, "success": True})
             else:
                 jarvis_say(f"Could not delete task — {result}", Colors.RED)
@@ -2865,7 +4001,6 @@ class JarvisEngine:
                                          "success": False, "error": result})
             return
 
-        # ── "list scheduled" ──────────────────────────────────────────────────
         if cmd_lower.startswith("list scheduled"):
             tasks = SchedulerEngine.list_tasks()
             if tasks:
@@ -2873,68 +4008,96 @@ class JarvisEngine:
                 for t in tasks:
                     print(f"  {Colors.YELLOW}• {t}{Colors.END}")
             else:
-                jarvis_say("No scheduled tasks found, Sir.", Colors.YELLOW)
+                jarvis_say("No scheduled tasks found, Boss.", Colors.YELLOW)
             return
 
-        # 1. THE FAST TRACK: Manual Rules for Core Commands (Instant)
-        manual_keywords = ActionExecutor.MANUAL_KEYWORDS
-        
-        # Check for fast chat response first
+        # ── Fast chat responses (greetings) ───────────────────────────────────
         fast_chat = ChatManager.get_fast_response(cmd_lower)
         if fast_chat:
             jarvis_say(fast_chat)
             return
 
-        if cmd_lower.startswith(manual_keywords) or cmd_lower in manual_keywords or "open it again" in cmd_lower:
-            # Bypasses AI for instant execution
+        # ── Search intercept ──────────────────────────────────────────────────
+        if SearchManager.is_search_query(cmd_lower):
+            # Run AI routing FIRST to check if this is a query that needs URL automation
+            ai_data_pre = IntentRouter.route(command)
+            if QueryAutomation.should_automate(ai_data_pre):
+                # Let it fall through to LAYER 1 for QueryAutomation to handle
+                pass
+            else:
+                jarvis_say("Searching the web, Boss...", Colors.CYAN)
+                context = SearchManager.fetch_realtime_info(command)
+                if context:
+                    response = SearchManager.generate_search_response(command, context)
+                    jarvis_say(response, Colors.MAGENTA)
+                else:
+                    jarvis_say("No recent data found, Boss. Here's what I know...", Colors.YELLOW)
+                    response = ChatManager.generate_ai_response(command)
+                    jarvis_say(response, Colors.MAGENTA)
+                JarvisLogger.log_action({"command": command, "intent": "web_search", "success": bool(context)})
+                return
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # LAYER 1: INTENT-FIRST ROUTING (AI → Confidence Check → Rule Fallback)
+        # ═══════════════════════════════════════════════════════════════════════
+        
+        # Check if it's a manual keyword command (instant execution path)
+        manual_keywords = ActionExecutor.MANUAL_KEYWORDS
+        is_manual_command = (cmd_lower.startswith(manual_keywords) or 
+                            cmd_lower in manual_keywords or 
+                            "open it again" in cmd_lower)
+        
+        if is_manual_command:
+            # Direct execution for known manual commands
             ActionExecutor.execute_manual(self.current_context, command, memory=self.memory)
             
-            # # NEW: Run learning occasionally
             import random
             if random.randint(1, 3) == 1:
                 JarvisLearner.update_preferences_from_logs(self.memory)
             return
 
-        # 2. SEARCH INTERCEPT: Real-time web search BEFORE AI brain
-        if SearchManager.is_search_query(cmd_lower):
-            print("DEBUG: SEARCH TRIGGERED")
-            jarvis_say("Searching the web, Sir...", Colors.CYAN)
-            context = SearchManager.fetch_realtime_info(command)
-            if context:
-                response = SearchManager.generate_search_response(command, context)
-                jarvis_say(response, Colors.MAGENTA)
-            else:
-                jarvis_say("No recent data found, Sir. Here's what I know...", Colors.YELLOW)
-                response = ChatManager.generate_ai_response(command)
-                jarvis_say(response, Colors.MAGENTA)
-            JarvisLogger.log_action({"command": command, "intent": "web_search", "success": bool(context)})
-            return
-
-        # 3. THE AI BRAIN: For everything else
+        # For everything else: AI Intent Router
         response = None
         action_to_take = None
+        query_to_automate = None
         
         with LoadingAnimation():
-            # Run AI processing inside the animation block
             ai_data = IntentRouter.route(command)
             
-            if ai_data.get("type") == "command" and ai_data.get("confidence", 0) > 60:
+            # # NEW: Query Automation - Check if this is an information query
+            if QueryAutomation.should_automate(ai_data):
+                query_to_automate = ai_data
+            elif ai_data.get("type") == "command" and ai_data.get("confidence", 0) > 60:
                 action_to_take = ai_data
             elif ai_data.get("type") == "chat":
                 response = ChatManager.generate_ai_response(command)
             else:
                 response = ChatManager.get_response(command, self.current_context)
         
-        # UPDATED: Execute actions and prints ONLY after animation has completely finished clearing
-        if action_to_take:
+        # # NEW: Execute query automation (opens relevant platforms)
+        if query_to_automate:
+            # First, provide AI answer
+            jarvis_say("Let me answer that for you, Boss...", Colors.CYAN)
+            ai_answer = ChatManager.generate_ai_response(command)
+            jarvis_say(ai_answer, Colors.MAGENTA)
+            
+            # Then, open relevant platforms for further exploration
+            time.sleep(1)  # Brief pause between answer and opening
+            QueryAutomation.execute_automation(query_to_automate, memory=self.memory)
+            
+            # Log the action
+            JarvisLogger.log_action({
+                "command": command,
+                "intent": "query_automation_with_answer",
+                "success": True
+            })
+        elif action_to_take:
             ActionExecutor.execute(self.current_context, command, ai_data=action_to_take, memory=self.memory)
         elif response:
             jarvis_say(response)
-            # Log chat success
             if ai_data.get("type") == "chat":
                 JarvisLogger.log_action({"command": command, "intent": "chat", "success": True})
             
-        # # NEW: Run learning after AI cycle
         JarvisLearner.update_preferences_from_logs(self.memory)
 
     def start(self):
@@ -3075,7 +4238,7 @@ if __name__ == "__main__":
         while True:
             user_input = live_input(f"{Colors.BOLD}INPUT > {Colors.END}").strip()
             if user_input.lower() in ['exit', 'quit']:
-                farewell = "System going offline, have a great day ahead Sir."
+                farewell = "System going offline, have a great day ahead Boss."
                 print("\n" + "="*50)
                 print(f"  {Colors.RED}{Colors.BOLD}{farewell}{Colors.END}")
                 print("="*50 + "\n")
