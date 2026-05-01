@@ -1914,10 +1914,10 @@ class SystemActions:
         target = target.strip()           # preserve original casing for URLs
         target_lower = target.lower()
 
-        # ── PRIORITY 0: User explicitly forced browser — skip all local checks ─
+        # -- PRIORITY 0: User explicitly forced browser — skip all local checks -
         if not force_browser:
 
-            # ── PRIORITY 1: LocalAppCache fuzzy scan (Start Menu + Program Files) ──
+            # -- PRIORITY 1: LocalAppCache fuzzy scan (Start Menu + Program Files) --
             local_path = LocalAppCache.find(target_lower)
             if local_path:
                 logging.info(f"LocalAppCache hit: {target_lower!r} → {local_path}")
@@ -1928,7 +1928,7 @@ class SystemActions:
                     logging.warning(f"os.startfile failed for {local_path}: {e}")
                     # fall through to next step
 
-            # ── PRIORITY 2: Windows built-in URI / UWP / exe shortcuts ──────────
+            # -- PRIORITY 2: Windows built-in URI / UWP / exe shortcuts ----------
             if target_lower in SystemActions.WINDOWS_APPS:
                 win_cmd = SystemActions.WINDOWS_APPS[target_lower]
                 logging.info(f"Windows app shortcut: {target_lower!r} → {win_cmd}")
@@ -1944,7 +1944,7 @@ class SystemActions:
                 except Exception as e:
                     logging.warning(f"Windows app launch failed for {win_cmd}: {e}")
 
-            # ── PRIORITY 3: Legacy _find_local_path (PATH + targeted exe scan) ──
+            # -- PRIORITY 3: Legacy _find_local_path (PATH + targeted exe scan) --
             aliases = {
                 "vs code": "Code.exe", "vscode": "Code.exe",
                 "spotify": "Spotify.exe",
@@ -1964,14 +1964,14 @@ class SystemActions:
                 except Exception as e:
                     logging.warning(f"Legacy startfile failed for {legacy_path}: {e}")
 
-        # ── PRIORITY 4: Direct URL detection ─────────────────────────────────
+        # -- PRIORITY 4: Direct URL detection ---------------------------------
         if SystemActions.is_url(target_lower):
             url = SystemActions.normalize_url(target)
             logging.info(f"Direct URL detected: {url}")
             SystemActions.open_url(url, browser_name)
             return
 
-        # ── PRIORITY 5: Known web app map ─────────────────────────────────────
+        # -- PRIORITY 5: Known web app map -------------------------------------
         if target_lower in SystemActions.WEB_APPS:
             url = SystemActions.WEB_APPS[target_lower]
             if not force_browser:
@@ -1980,7 +1980,7 @@ class SystemActions:
             SystemActions.open_url(url, browser_name)
             return
 
-        # ── PRIORITY 6: Smart domain guess ────────────────────────────────────
+        # -- PRIORITY 6: Smart domain guess ------------------------------------
         guessed_url = f"https://{target_lower.replace(' ', '')}.com"
         url_to_open = None
         try:
@@ -1993,7 +1993,7 @@ class SystemActions:
         except Exception as e:
             logging.debug(f"Domain guess failed for {guessed_url}: {e}")
 
-        # ── PRIORITY 7: Google search fallback ───────────────────────────────
+        # -- PRIORITY 7: Google search fallback -------------------------------
         if url_to_open is None:
             url_to_open = f"https://www.google.com/search?q={target_lower.replace(' ', '+')}"
             logging.info(f"Falling back to Google search for: {target_lower}")
@@ -2027,11 +2027,11 @@ class SystemActions:
         Returns:
             (success: bool, message: str)
         """
-        # ══════════════════════════════════════════════════════════════════════
+        # ======================================================================
         # STEP 0: INTENT DETECTION
-        # ══════════════════════════════════════════════════════════════════════
+        # ======================================================================
         
-        # ── Handle "close this / current" ─────────────────────────────────────
+        # -- Handle "close this / current" -------------------------------------
         if not target or target.strip().lower() in ("this", "this app", "current", "current app", "it"):
             try:
                 hwnd = win32gui.GetForegroundWindow()
@@ -2050,7 +2050,7 @@ class SystemActions:
 
         target_lower = target.lower().strip()
         
-        # ── Intent Keywords ───────────────────────────────────────────────────
+        # -- Intent Keywords ---------------------------------------------------
         # TAB-LEVEL: User explicitly wants tab closed
         is_tab_intent = any(kw in target_lower for kw in ["tab", "this tab", "current tab"])
         
@@ -2066,7 +2066,7 @@ class SystemActions:
             target_clean = target_clean.replace(kw, "")
         target_clean = target_clean.strip()
         
-        # ── Alias Map ─────────────────────────────────────────────────────────
+        # -- Alias Map ---------------------------------------------------------
         ALIASES = {
             # Browsers
             "chrome": "chrome",
@@ -2104,13 +2104,13 @@ class SystemActions:
         
         search_name = ALIASES.get(target_clean, target_clean)
         
-        # ── Browser Detection ─────────────────────────────────────────────────
+        # -- Browser Detection -------------------------------------------------
         BROWSERS = ["chrome", "brave", "msedge", "firefox", "opera"]
         is_browser = search_name in BROWSERS
         
-        # ══════════════════════════════════════════════════════════════════════
+        # ======================================================================
         # INTENT ROUTING
-        # ══════════════════════════════════════════════════════════════════════
+        # ======================================================================
         
         # CASE 1: TAB-LEVEL INTENT (explicit "tab" keyword)
         if is_tab_intent:
@@ -2131,7 +2131,7 @@ class SystemActions:
     def _close_app_only(search_name: str, target_clean: str) -> Tuple[bool, str]:
         """Close entire application (all processes/windows). No tab fallback."""
         
-        # ── Special: File Explorer (close windows, not process) ───────────────
+        # -- Special: File Explorer (close windows, not process) ---------------
         if search_name == "explorer":
             closed = False
             
@@ -2156,11 +2156,11 @@ class SystemActions:
                 return True, "File Explorer window"
             return False, "No File Explorer windows found"
         
-        # ── Protected Process Check ───────────────────────────────────────────
+        # -- Protected Process Check -------------------------------------------
         if f"{search_name}.exe".lower() in SystemActions.PROTECTED_PROCESSES:
             return False, f"Refusing to close protected process: {search_name}"
         
-        # ── Terminate Process ─────────────────────────────────────────────────
+        # -- Terminate Process -------------------------------------------------
         matched = []
         for proc in psutil.process_iter(['name', 'pid']):
             try:
@@ -2187,7 +2187,7 @@ class SystemActions:
             if success_count > 0:
                 return True, f"{target_clean} (app)"
         
-        # ── Window-Level Fallback (UWP apps ONLY - not browsers) ────────────
+        # -- Window-Level Fallback (UWP apps ONLY - not browsers) ------------
         closed_window = False
         
         def callback_window(hwnd, _):
@@ -2457,9 +2457,9 @@ class CommandParser:
         }
 
 
-# ══════════════════════════════════════════════════════════════════════════════
+# ==============================================================================
 # MEDIA CONTROLLER — State-Aware Context-Intelligent Media Control
-# ══════════════════════════════════════════════════════════════════════════════
+# ==============================================================================
 
 class MediaController:
     """State-aware media control system that tracks context and applies platform-specific controls.
@@ -3119,9 +3119,9 @@ class RoutineEngine:
         self.routines: Dict[str, dict] = {}  # Changed to dict for structured storage
         self._load()
 
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # PERSISTENCE LAYER
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
 
     def _load(self):
         """Load routines from disk. Silently starts fresh if file is missing/corrupt."""
@@ -3137,12 +3137,16 @@ class RoutineEngine:
                             # Old format: just steps
                             self.routines[name] = {
                                 "name": name,
+                                "display_name": name.replace("_", " ").title(),
                                 "steps": content,
                                 "created": datetime.now().isoformat(),
                                 "modified": datetime.now().isoformat()
                             }
                         else:
                             # New format: structured dict
+                            # Ensure display_name exists
+                            if "display_name" not in content:
+                                content["display_name"] = content.get("name", name).replace("_", " ").title()
                             self.routines[name] = content
                     
                 logging.info(f"RoutineEngine: loaded {len(self.routines)} routine(s).")
@@ -3161,9 +3165,9 @@ class RoutineEngine:
         except Exception as e:
             logging.error(f"RoutineEngine: failed to save routines — {e}")
 
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # CRUD OPERATIONS
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
 
     def _normalize_name(self, name: str) -> str:
         """Normalize routine name for consistent storage and lookup."""
@@ -3262,16 +3266,16 @@ class RoutineEngine:
 
     def list_routines(self) -> list:
         """Return list of routine names."""
-        return [r["display_name"] for r in self.routines.values()]
+        return [r.get("display_name", r.get("name", "Unknown")) for r in self.routines.values()]
 
     def exists(self, name: str) -> bool:
         """Check if a routine exists."""
         key = self._normalize_name(name)
         return key in self.routines
 
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # FUZZY MATCHING
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
 
     def _find_routine_fuzzy(self, query: str) -> Optional[str]:
         """Find routine using fuzzy matching. Returns normalized key or None."""
@@ -3289,9 +3293,9 @@ class RoutineEngine:
         
         return None
 
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # EXECUTION
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
 
     def execute(self, name: str, engine=None, memory=None) -> bool:
         """Execute a routine. Returns True if found, False otherwise.
@@ -3351,9 +3355,9 @@ class RoutineEngine:
         print()  # blank line for spacing
         return True
 
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # SMART EDITING (Step-level operations)
-    # ══════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
 
     def _find_best_match(self, steps: list, query: str) -> Optional[int]:
         """Find best matching step using fuzzy matching.
@@ -3453,7 +3457,7 @@ class SchedulerEngine:
     # Prefix all task names so they're easy to identify and bulk-manage
     TASK_PREFIX = "JARVIS_"
 
-    # # NEW: Day keyword maps ─────────────────────────────────────────────────
+    # # NEW: Day keyword maps -------------------------------------------------
 
     # Special multi-day aliases → resolved to schtasks /d values
     SPECIAL_DAYS: Dict[str, str] = {
@@ -3507,7 +3511,7 @@ class SchedulerEngine:
         except Exception as e:
             return False, str(e)
 
-    # # NEW: Day parser ───────────────────────────────────────────────────────
+    # # NEW: Day parser -------------------------------------------------------
 
     @staticmethod
     def _parse_days(text: str) -> Tuple[Optional[str], Optional[str], str]:
@@ -3762,9 +3766,9 @@ class JarvisEngine:
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         cmd_lower = command.lower().strip()
         
-        # ═══════════════════════════════════════════════════════════════════════
+        # =======================================================================
         # LAYER 0: SPECIAL COMMANDS (Immediate intercept — no AI needed)
-        # ═══════════════════════════════════════════════════════════════════════
+        # =======================================================================
         
         # # NEW: Check for logout command (behavior tracking)
         if BehaviorTracker.is_logout_command(cmd_lower):
@@ -3781,7 +3785,7 @@ class JarvisEngine:
             self.memory.last_command = command
             self.memory.save_memory()
 
-        # ── Routine Engine ────────────────────────────────────────────────────
+        # -- Routine Engine ----------------------------------------------------
         if cmd_lower.startswith("set routine"):
             routine_name = cmd_lower.replace("set routine", "").strip()
             if not routine_name:
@@ -3869,7 +3873,7 @@ class JarvisEngine:
                 JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": False})
             return
 
-        # ── Routine editing (fuzzy matching) ──────────────────────────────────
+        # -- Routine editing (fuzzy matching) ----------------------------------
         import re
         remove_pattern = r'remove\s+"([^"]+)"\s+from\s+(?:routine\s+)?(.+)'
         remove_match = re.search(remove_pattern, cmd_lower)
@@ -3929,7 +3933,7 @@ class JarvisEngine:
                 JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "success": False})
             return
 
-        # ── Scheduler ─────────────────────────────────────────────────────────
+        # -- Scheduler ---------------------------------------------------------
         if cmd_lower.startswith("schedule "):
             rest = command[len("schedule "):].strip()
             
@@ -4011,13 +4015,13 @@ class JarvisEngine:
                 jarvis_say("No scheduled tasks found, Boss.", Colors.YELLOW)
             return
 
-        # ── Fast chat responses (greetings) ───────────────────────────────────
+        # -- Fast chat responses (greetings) -----------------------------------
         fast_chat = ChatManager.get_fast_response(cmd_lower)
         if fast_chat:
             jarvis_say(fast_chat)
             return
 
-        # ── Search intercept ──────────────────────────────────────────────────
+        # -- Search intercept --------------------------------------------------
         if SearchManager.is_search_query(cmd_lower):
             # Run AI routing FIRST to check if this is a query that needs URL automation
             ai_data_pre = IntentRouter.route(command)
@@ -4037,9 +4041,9 @@ class JarvisEngine:
                 JarvisLogger.log_action({"command": command, "intent": "web_search", "success": bool(context)})
                 return
 
-        # ═══════════════════════════════════════════════════════════════════════
+        # =======================================================================
         # LAYER 1: INTENT-FIRST ROUTING (AI → Confidence Check → Rule Fallback)
-        # ═══════════════════════════════════════════════════════════════════════
+        # =======================================================================
         
         # Check if it's a manual keyword command (instant execution path)
         manual_keywords = ActionExecutor.MANUAL_KEYWORDS
@@ -4202,7 +4206,7 @@ if __name__ == "__main__":
             logging.error(f"Scheduled command failed: {e}")
         sys.exit(0)
 
-    # ── Interactive mode (normal launch) ─────────────────────────────────────
+    # -- Interactive mode (normal launch) -------------------------------------
     jarvis = JarvisEngine()
     jarvis.start()
 
