@@ -14,9 +14,13 @@ import requests
 import json
 import msvcrt
 import sys
+import warnings
 from datetime import datetime
 from typing import Optional, Tuple, Dict, List
 from dotenv import load_dotenv
+
+# Suppress all Python warnings
+warnings.filterwarnings("ignore")
 
 # Load environment variables
 load_dotenv()
@@ -41,8 +45,21 @@ logging.basicConfig(
 )
 
 # Silence noisy third-party loggers that pollute the terminal
-for _noisy_logger in ("comtypes", "comtypes.client", "comtypes.server"):
+for _noisy_logger in (
+    "comtypes", "comtypes.client", "comtypes.server",
+    "urllib3", "urllib3.connectionpool",
+    "requests", "requests.packages.urllib3",
+    "httpx", "httpcore",
+    "charset_normalizer"
+):
     logging.getLogger(_noisy_logger).setLevel(logging.CRITICAL)
+
+# Disable urllib3 warnings (InsecureRequestWarning, etc.)
+try:
+    import urllib3
+    urllib3.disable_warnings()
+except:
+    pass
 
 # # NEW: Voice Output System
 # # NEW: Voice output via Windows SAPI (PowerShell) — Sequential speech queue
@@ -802,7 +819,7 @@ class QueryAutomation:
         
         # Must have high confidence
         if confidence < QueryAutomation.CONFIDENCE_THRESHOLD:
-            logging.info(f"QueryAutomation: Confidence too low ({confidence}% < {QueryAutomation.CONFIDENCE_THRESHOLD}%)")
+            logging.debug(f"QueryAutomation: Confidence too low ({confidence}% < {QueryAutomation.CONFIDENCE_THRESHOLD}%)")
             return False
         
         return True
@@ -1367,7 +1384,7 @@ class MediaSearcher:
             jarvis_say("Opening in new tab, Boss.", Colors.CYAN)
 
         browser_app = SystemActions.BROWSERS.get(browser_exec, browser_exec) if browser_exec else "default browser"
-        logging.info(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")
+        logging.debug(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")
         SystemActions.open_url(target_url, browser_exec, force_new=force_new)
 
 class LocalAppCache:
@@ -1428,7 +1445,7 @@ class LocalAppCache:
         """Scan Start Menu + Program Files and populate the cache. Call once at startup."""
         if cls._built:
             return
-        logging.info("LocalAppCache: scanning installed apps...")
+        logging.debug("LocalAppCache: scanning installed apps...")
         scan_paths = [
             os.path.expandvars(r"%ProgramFiles%"),
             os.path.expandvars(r"%ProgramFiles(x86)%"),
@@ -1457,7 +1474,7 @@ class LocalAppCache:
             except Exception:
                 continue
         cls._built = True
-        logging.info(f"LocalAppCache: indexed {found} entries.")
+        logging.debug(f"LocalAppCache: indexed {found} entries.")
 
     @classmethod
     def find(cls, query: str) -> Optional[str]:
@@ -1553,7 +1570,12 @@ class SystemActions:
             if path:
                 # Chromium based browsers usually open in new tab by default if already running.
                 cmd = [path, "--autoplay-policy=no-user-gesture-required", url]
-                subprocess.Popen(cmd)
+                subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW
+                )
                 return
         
         # Fallback to webbrowser
@@ -1680,7 +1702,7 @@ class SystemActions:
                 pyautogui.press('volumeup')
                 time.sleep(0.01)
             
-            logging.info(f"Volume set to approximately {level}%")
+            logging.debug(f"Volume set to approximately {level}%")
             return True
         except Exception as e:
             logging.error(f"Failed to set volume: {e}")
@@ -1697,7 +1719,7 @@ class SystemActions:
                 pyautogui.press('volumeup')
                 time.sleep(0.02)
             
-            logging.info(f"Volume increased by approximately {percent}%")
+            logging.debug(f"Volume increased by approximately {percent}%")
             return True, -1, f"Volume increased by approximately {percent}%"
         except Exception as e:
             logging.error(f"Volume increase failed: {e}")
@@ -1714,7 +1736,7 @@ class SystemActions:
                 pyautogui.press('volumedown')
                 time.sleep(0.02)
             
-            logging.info(f"Volume decreased by approximately {percent}%")
+            logging.debug(f"Volume decreased by approximately {percent}%")
             return True, -1, f"Volume decreased by approximately {percent}%"
         except Exception as e:
             logging.error(f"Volume decrease failed: {e}")
@@ -1745,7 +1767,7 @@ class SystemActions:
                     pyautogui.press('alt') 
                     win32gui.ShowWindow(hwnd, 9) # RESTORE
                     win32gui.SetForegroundWindow(hwnd)
-                    logging.info(f"Switched to window: {win32gui.GetWindowText(hwnd)}")
+                    logging.debug(f"Switched to window: {win32gui.GetWindowText(hwnd)}")
                     found = True
                 except: pass
 
@@ -1920,24 +1942,33 @@ class SystemActions:
             # -- PRIORITY 1: LocalAppCache fuzzy scan (Start Menu + Program Files) --
             local_path = LocalAppCache.find(target_lower)
             if local_path:
-                logging.info(f"LocalAppCache hit: {target_lower!r} → {local_path}")
+                logging.debug(f"LocalAppCache hit: {target_lower!r} → {local_path}")
                 try:
-                    os.startfile(local_path)
+                    # Use subprocess to suppress output from launched applications
+                    subprocess.Popen(
+                        f'start "" "{local_path}"',
+                        shell=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
                     return
                 except Exception as e:
-                    logging.warning(f"os.startfile failed for {local_path}: {e}")
+                    logging.warning(f"Application launch failed for {local_path}: {e}")
                     # fall through to next step
 
             # -- PRIORITY 2: Windows built-in URI / UWP / exe shortcuts ----------
             if target_lower in SystemActions.WINDOWS_APPS:
                 win_cmd = SystemActions.WINDOWS_APPS[target_lower]
-                logging.info(f"Windows app shortcut: {target_lower!r} → {win_cmd}")
+                logging.debug(f"Windows app shortcut: {target_lower!r} → {win_cmd}")
                 try:
                     # Use 'start "" <cmd>' via cmd.exe — handles URI schemes,
                     # shell:AppsFolder paths, and plain .exe names correctly
                     subprocess.Popen(
                         f'start "" "{win_cmd}"',
                         shell=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
                         creationflags=subprocess.CREATE_NO_WINDOW
                     )
                     return
@@ -1957,17 +1988,24 @@ class SystemActions:
                                     else f"{target_lower}.exe")
             legacy_path = SystemActions._find_local_path(exec_name)
             if legacy_path:
-                logging.info(f"Legacy path hit: {target_lower!r} → {legacy_path}")
+                logging.debug(f"Legacy path hit: {target_lower!r} → {legacy_path}")
                 try:
-                    os.startfile(legacy_path)
+                    # Use subprocess to suppress output from launched applications
+                    subprocess.Popen(
+                        f'start "" "{legacy_path}"',
+                        shell=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
                     return
                 except Exception as e:
-                    logging.warning(f"Legacy startfile failed for {legacy_path}: {e}")
+                    logging.warning(f"Legacy launch failed for {legacy_path}: {e}")
 
         # -- PRIORITY 4: Direct URL detection ---------------------------------
         if SystemActions.is_url(target_lower):
             url = SystemActions.normalize_url(target)
-            logging.info(f"Direct URL detected: {url}")
+            logging.debug(f"Direct URL detected: {url}")
             SystemActions.open_url(url, browser_name)
             return
 
@@ -1976,7 +2014,7 @@ class SystemActions:
             url = SystemActions.WEB_APPS[target_lower]
             if not force_browser:
                 jarvis_say(f"{target_lower.capitalize()} not installed locally. Opening web version, Boss.", Colors.YELLOW)
-            logging.info(f"Web app map hit: {target_lower} → {url}")
+            logging.debug(f"Web app map hit: {target_lower} → {url}")
             SystemActions.open_url(url, browser_name)
             return
 
@@ -1987,16 +2025,16 @@ class SystemActions:
             resp = requests.head(guessed_url, timeout=2, allow_redirects=True)
             if resp.status_code < 400:
                 url_to_open = guessed_url
-                logging.info(f"Domain guess succeeded: {guessed_url} ({resp.status_code})")
+                logging.debug(f"Domain guess succeeded: {guessed_url} ({resp.status_code})")
             else:
-                logging.info(f"Domain guess returned {resp.status_code} for {guessed_url}.")
+                logging.debug(f"Domain guess returned {resp.status_code} for {guessed_url}.")
         except Exception as e:
             logging.debug(f"Domain guess failed for {guessed_url}: {e}")
 
         # -- PRIORITY 7: Google search fallback -------------------------------
         if url_to_open is None:
             url_to_open = f"https://www.google.com/search?q={target_lower.replace(' ', '+')}"
-            logging.info(f"Falling back to Google search for: {target_lower}")
+            logging.debug(f"Falling back to Google search for: {target_lower}")
             jarvis_say("No local app found. Searching online, Boss.", Colors.YELLOW)
 
         SystemActions.open_url(url_to_open, browser_name)
@@ -2042,7 +2080,7 @@ class SystemActions:
                 pyautogui.hotkey("alt", "f4")
                 time.sleep(0.2)
                 
-                logging.info(f"Closed focused window: {win_title}")
+                logging.debug(f"Closed focused window: {win_title}")
                 return True, win_title
             except Exception as e:
                 logging.error(f"close_app (focused) error: {e}")
@@ -2180,7 +2218,7 @@ class SystemActions:
                     except psutil.TimeoutExpired:
                         proc.kill()
                     success_count += 1
-                    logging.info(f"Terminated process: {search_name} (PID {proc.pid})")
+                    logging.debug(f"Terminated process: {search_name} (PID {proc.pid})")
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
             
@@ -2255,7 +2293,7 @@ class SystemActions:
                         time.sleep(0.1)
                         
                         closed_tab = True
-                        logging.info(f"Closed browser tab: {target_clean} in {title}")
+                        logging.debug(f"Closed browser tab: {target_clean} in {title}")
             except Exception as e:
                 logging.debug(f"Error checking window: {e}")
         
@@ -2328,7 +2366,7 @@ class SystemActions:
                         pyautogui.hotkey('ctrl', 'w')
                         
                         found = True
-                        logging.info(f"Closed browser tab: {target_clean} (window: {title[:50]})")
+                        logging.debug(f"Closed browser tab: {target_clean} (window: {title[:50]})")
                 except Exception as e:
                     logging.debug(f"Error closing tab for {target_clean}: {e}")
         
@@ -2517,7 +2555,7 @@ class MediaController:
         if found:
             cls._last_media_type = media_type
             cls._last_media_hwnd = hwnd
-            logging.info(f"MediaController: Detected active media - {media_type}")
+            logging.debug(f"MediaController: Detected active media - {media_type}")
         
         return found, hwnd, media_type
     
@@ -2553,7 +2591,7 @@ class MediaController:
         if not found:
             media_type, hwnd = cls.get_last_media()
             if media_type:
-                logging.info(f"MediaController: Using last known media - {media_type}")
+                logging.debug(f"MediaController: Using last known media - {media_type}")
                 found = True
         
         # Step 3: No media detected at all
@@ -2616,7 +2654,7 @@ class MediaController:
                     else:
                         pyautogui.press(key)
                     
-                    logging.info(f"MediaController: Sent {key} to {media_type} window")
+                    logging.debug(f"MediaController: Sent {key} to {media_type} window")
                     return True
                 else:
                     return False
@@ -2627,7 +2665,7 @@ class MediaController:
                 if key in ("playpause", "nexttrack", "prevtrack"):
                     pyautogui.press(key)
                     time.sleep(0.2)
-                    logging.info(f"MediaController: Sent media key {key}")
+                    logging.debug(f"MediaController: Sent media key {key}")
                     return True
                 
                 # Fallback: Focus window and send key
@@ -2636,7 +2674,7 @@ class MediaController:
                     win32gui.SetForegroundWindow(hwnd)
                     time.sleep(0.3)
                     pyautogui.press(key)
-                    logging.info(f"MediaController: Sent {key} to {media_type} window (focused)")
+                    logging.debug(f"MediaController: Sent {key} to {media_type} window (focused)")
                     return True
                 
                 return False
@@ -2685,7 +2723,7 @@ class ActionExecutor:
         # # NEW: Manual "Open it again"
         if "open it again" in cmd_lower:
             if memory and memory.last_app:
-                logging.info(f"Re-opening previous app: {memory.last_app}")
+                logging.debug(f"Re-opening previous app: {memory.last_app}")
                 SystemActions.open_app(memory.last_app)
             else:
                 jarvis_say("No previous app found in memory.", Colors.RED)
@@ -2695,13 +2733,13 @@ class ActionExecutor:
         if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet"):
             mute_voice()
             print(f"JARVIS: {Colors.YELLOW}Voice muted, Boss.{Colors.END}")
-            logging.info("Voice output muted")
+            logging.debug("Voice output muted")
             return
         
         if cmd_lower in ("unmute", "unmute voice", "speak", "talk", "voice on"):
             unmute_voice()
             jarvis_say("Voice restored, Boss.", Colors.GREEN)
-            logging.info("Voice output unmuted")
+            logging.debug("Voice output unmuted")
             return
 
         # # NEW: Volume Control — Increase/Decrease
@@ -2776,7 +2814,7 @@ class ActionExecutor:
             success, result = SystemActions.close_app(raw_target if raw_target else None)
             
             if success:
-                logging.info(f"Closed: {result}")
+                logging.debug(f"Closed: {result}")
                 if memory:
                     memory.last_app = ""
                     memory.save_memory()
@@ -2883,7 +2921,7 @@ class ActionExecutor:
             
             if not browser and memory:
                 browser = memory.last_browser
-                if browser: logging.info(f"Using previous browser: {browser}")
+                if browser: logging.debug(f"Using previous browser: {browser}")
 
             # # NEW: Track song and generate contextual response (behavior tracking)
             song_name = song_query.strip()
@@ -3149,7 +3187,7 @@ class RoutineEngine:
                                 content["display_name"] = content.get("name", name).replace("_", " ").title()
                             self.routines[name] = content
                     
-                logging.info(f"RoutineEngine: loaded {len(self.routines)} routine(s).")
+                logging.debug(f"RoutineEngine: loaded {len(self.routines)} routine(s).")
             except Exception as e:
                 logging.warning(f"RoutineEngine: could not load routines — {e}. Starting fresh.")
                 self.routines = {}
@@ -3161,7 +3199,7 @@ class RoutineEngine:
         try:
             with open(self.ROUTINES_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.routines, f, indent=2)
-            logging.info(f"RoutineEngine: saved {len(self.routines)} routine(s).")
+            logging.debug(f"RoutineEngine: saved {len(self.routines)} routine(s).")
         except Exception as e:
             logging.error(f"RoutineEngine: failed to save routines — {e}")
 
@@ -3201,7 +3239,7 @@ class RoutineEngine:
         
         self._save()
         action = "updated" if overwrite else "created"
-        logging.info(f"RoutineEngine: {action} routine '{name}' with {len(steps)} step(s).")
+        logging.debug(f"RoutineEngine: {action} routine '{name}' with {len(steps)} step(s).")
         return True, action
 
     def read(self, name: str) -> Optional[dict]:
@@ -3231,7 +3269,7 @@ class RoutineEngine:
         self.routines[key]["modified"] = datetime.now().isoformat()
         
         self._save()
-        logging.info(f"RoutineEngine: updated routine '{name}' with {len(steps)} step(s).")
+        logging.debug(f"RoutineEngine: updated routine '{name}' with {len(steps)} step(s).")
         return True, "updated"
 
     def delete(self, name: str) -> tuple:
@@ -3250,7 +3288,7 @@ class RoutineEngine:
             actual_name = self.routines[key]["display_name"]
             del self.routines[key]
             self._save()
-            logging.info(f"RoutineEngine: deleted routine '{name}'.")
+            logging.debug(f"RoutineEngine: deleted routine '{name}'.")
             return True, actual_name
         
         # Try fuzzy match
@@ -3259,7 +3297,7 @@ class RoutineEngine:
             actual_name = self.routines[match]["display_name"]
             del self.routines[match]
             self._save()
-            logging.info(f"RoutineEngine: deleted routine '{match}' (fuzzy matched from '{name}').")
+            logging.debug(f"RoutineEngine: deleted routine '{match}' (fuzzy matched from '{name}').")
             return True, actual_name
         
         return False, "not found"
@@ -3684,7 +3722,7 @@ class SchedulerEngine:
         )
 
         if ok:
-            logging.info(f"SchedulerEngine: task '{tn}' created — {sc_args}.")
+            logging.debug(f"SchedulerEngine: task '{tn}' created — {sc_args}.")
             return True, tn
         return False, msg
 
@@ -3694,7 +3732,7 @@ class SchedulerEngine:
         tn = SchedulerEngine.TASK_PREFIX + task_name.strip().replace(" ", "_")
         ok, msg = SchedulerEngine._run_schtasks(["/delete", "/tn", tn, "/f"])
         if ok:
-            logging.info(f"SchedulerEngine: task '{tn}' deleted.")
+            logging.debug(f"SchedulerEngine: task '{tn}' deleted.")
             return True, tn
         return False, msg
 
@@ -4106,7 +4144,7 @@ class JarvisEngine:
 
     def start(self):
         self.running = True
-        logging.info("Hybrid Engine online (Privacy Mode).")
+        logging.debug("Hybrid Engine online (Privacy Mode).")
 
     def stop(self):
         self.running = False
@@ -4197,7 +4235,7 @@ if __name__ == "__main__":
     # # NEW: Headless / scheduled mode — execute one command and exit immediately.
     #         Windows Task Scheduler invokes this path; no terminal UI is needed.
     if args.run:
-        logging.info(f"Scheduled execution: '{args.run}'")
+        logging.debug(f"Scheduled execution: '{args.run}'")
         _jarvis = JarvisEngine()
         _jarvis.start()
         try:
