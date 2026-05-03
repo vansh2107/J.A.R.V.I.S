@@ -5,6 +5,8 @@ import pyautogui
 import time
 import logging
 import os
+import re
+import urllib.parse
 import webbrowser
 import threading
 import difflib
@@ -15,6 +17,7 @@ import json
 import msvcrt
 import sys
 import warnings
+from collections import Counter
 from datetime import datetime
 from typing import Optional, Tuple, Dict, List
 from dotenv import load_dotenv
@@ -24,6 +27,36 @@ warnings.filterwarnings("ignore")
 
 # Load environment variables
 load_dotenv()
+
+# ==============================================================================
+# MODULE-LEVEL CONSTANTS
+# ==============================================================================
+
+# Supported browsers and platforms (single source of truth)
+SUPPORTED_BROWSERS  = ["chrome", "brave", "edge", "msedge", "firefox"]
+SUPPORTED_PLATFORMS = ["youtube", "spotify"]
+
+# Volume control: each key press changes volume by ~2%
+_VOLUME_PRESS_PCT = 2
+
+# ==============================================================================
+# MODULE-LEVEL HELPERS
+# ==============================================================================
+
+def _extract_percent(text: str, default: int = 10) -> int:
+    """Extract a numeric percentage from text. Returns default if not found."""
+    m = re.search(r'(\d+)\s*%?', text)
+    return int(m.group(1)) if m else default
+
+def _press_volume_key(key: str, count: int, delay: float = 0.02) -> None:
+    """Press a volume key `count` times with `delay` seconds between presses."""
+    for _ in range(count):
+        pyautogui.press(key)
+        time.sleep(delay)
+
+def _encode_query(text: str) -> str:
+    """URL-encode a search query string."""
+    return urllib.parse.quote_plus(text)
 
 # ANSI Colors for Terminal
 class Colors:
@@ -76,8 +109,7 @@ def speak(text: str):
     if not _tts_state["enabled"]:
         return
 
-    import re as _re
-    clean = _re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
+    clean = re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
     if not clean:
         return
     
@@ -339,7 +371,6 @@ class JarvisLearner:
             # Rule 2: Most Used Platform (Frequency based)
             platforms = [log.get("platform") for log in logs if log.get("platform")]
             if platforms:
-                from collections import Counter
                 most_common = Counter(platforms).most_common(1)[0][0]
                 if memory.last_platform != most_common:
                     jarvis_say(f"Learning: Adapting preferred platform to {most_common.capitalize()}", Colors.YELLOW)
@@ -365,10 +396,24 @@ class BehaviorTracker:
         "see you tomorrow"
     ]
     
+    # A new "logical day" starts at this hour (24h). Before this hour,
+    # midnight runs (e.g. 00:07) are still considered part of the previous day.
+    DAY_START_HOUR = 8
+
     @staticmethod
     def get_today_date() -> str:
-        """Get current date in YYYY-MM-DD format."""
-        return datetime.now().strftime("%Y-%m-%d")
+        """Get the logical date in YYYY-MM-DD format.
+        
+        Days are counted from DAY_START_HOUR (08:00) onward.
+        Running JARVIS at 00:07 still belongs to the previous calendar day.
+        """
+        now = datetime.now()
+        if now.hour < BehaviorTracker.DAY_START_HOUR:
+            # Before 08:00 — still the previous logical day
+            from datetime import timedelta
+            logical_day = (now - timedelta(days=1)).date()
+            return logical_day.strftime("%Y-%m-%d")
+        return now.strftime("%Y-%m-%d")
     
     @staticmethod
     def format_time_now() -> str:
@@ -477,30 +522,32 @@ class BehaviorTracker:
             jarvis_say(f"You are {abs(diff)} minutes early for sleep, Boss. Unusual.", Colors.CYAN)
         else:
             jarvis_say("Right on schedule for sleep, Boss.", Colors.GREEN)
-    
+
+    @staticmethod
+    def _increment(store: dict, key: str, memory: JarvisMemory) -> None:
+        """Increment a counter in a dict and persist memory."""
+        store[key] = store.get(key, 0) + 1
+        memory.save_memory()
+
     @staticmethod
     def track_song(memory: JarvisMemory, song_name: str):
         """Track song play count."""
-        memory.music_preferences[song_name] = memory.music_preferences.get(song_name, 0) + 1
-        memory.save_memory()
-    
+        BehaviorTracker._increment(memory.music_preferences, song_name, memory)
+
     @staticmethod
     def track_browser(memory: JarvisMemory, browser_name: str):
         """Track browser usage count."""
-        memory.browser_usage[browser_name] = memory.browser_usage.get(browser_name, 0) + 1
-        memory.save_memory()
-    
+        BehaviorTracker._increment(memory.browser_usage, browser_name, memory)
+
     @staticmethod
     def track_app(memory: JarvisMemory, app_name: str):
         """Track app usage count."""
-        memory.app_usage[app_name] = memory.app_usage.get(app_name, 0) + 1
-        memory.save_memory()
-    
+        BehaviorTracker._increment(memory.app_usage, app_name, memory)
+
     @staticmethod
     def track_command(memory: JarvisMemory, command: str):
         """Track command frequency."""
-        memory.command_frequency[command] = memory.command_frequency.get(command, 0) + 1
-        memory.save_memory()
+        BehaviorTracker._increment(memory.command_frequency, command, memory)
     
     @staticmethod
     def get_favourite_song(memory: JarvisMemory) -> Optional[str]:
@@ -705,6 +752,16 @@ class IntentRouter:
         Query Categories: "news", "social", "local", "general"
         Entities: app, song, platform, browser, info_type, location, query_text, query_category
         
+        ADDITIONAL FIELDS for query type only:
+        intent_type: classify the kind of answer needed:
+          "real_time"   → needs live/current data (scores, prices, weather, elections, breaking news)
+          "factual"     → stable correct answer (capital of France, definitions, historical facts)
+          "explanation" → conceptual understanding (how does X work, what is black hole, explain Y)
+          "entertainment" → content consumption (funny reels, lofi music, movie trailer, trending)
+        open_platforms: true | false
+          false = AI answer alone is sufficient (high-confidence factual queries)
+          true  = open browser platforms after answering
+        
         COMMAND Examples:
         Input: "open youtube"
         Output: {{"type": "command", "intent": "open_app", "entities": {{"app": "youtube"}}, "confidence": 100}}
@@ -717,19 +774,25 @@ class IntentRouter:
         
         QUERY Examples:
         Input: "bengal elections 2026"
-        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "bengal elections 2026", "query_category": "news"}}, "confidence": 95}}
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "real_time", "open_platforms": true, "entities": {{"query_text": "bengal elections 2026", "query_category": "news"}}, "confidence": 95}}
         
         Input: "most liked insta reel"
-        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "most liked insta reel", "query_category": "social"}}, "confidence": 90}}
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "entertainment", "open_platforms": true, "entities": {{"query_text": "most liked insta reel", "query_category": "social"}}, "confidence": 90}}
         
         Input: "petrol pumps near gota"
-        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "petrol pumps near gota", "query_category": "local", "location": "gota"}}, "confidence": 95}}
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "real_time", "open_platforms": true, "entities": {{"query_text": "petrol pumps near gota", "query_category": "local", "location": "gota"}}, "confidence": 95}}
         
         Input: "what is black hole"
-        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "what is black hole", "query_category": "general"}}, "confidence": 90}}
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "explanation", "open_platforms": true, "entities": {{"query_text": "what is black hole", "query_category": "general"}}, "confidence": 90}}
+        
+        Input: "capital of france"
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "factual", "open_platforms": false, "entities": {{"query_text": "capital of france", "query_category": "general"}}, "confidence": 97}}
+        
+        Input: "ipl score today"
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "real_time", "open_platforms": true, "entities": {{"query_text": "ipl score today", "query_category": "news"}}, "confidence": 95}}
         
         Input: "best phone under 20k"
-        Output: {{"type": "query", "intent": "information_query", "entities": {{"query_text": "best phone under 20k", "query_category": "general"}}, "confidence": 92}}
+        Output: {{"type": "query", "intent": "information_query", "intent_type": "factual", "open_platforms": true, "entities": {{"query_text": "best phone under 20k", "query_category": "general"}}, "confidence": 92}}
 
         Input: "{text}"
         Output:
@@ -777,160 +840,321 @@ class IntentRouter:
 
 # # NEW: Query Automation System
 class QueryAutomation:
-    """Intelligent automation system that opens relevant platforms for information queries."""
+    """Intent-type classification system that selects platforms based on what kind
+    of answer the query needs — not just what topic it's about.
     
-    # Confidence threshold for automation (only act on high-confidence queries)
+    4 intent types: real_time, factual, explanation, entertainment
+    Domain detection: sports, finance, medical, coding, legal, music, social, movies, weather, politics
+    Max 2 platforms per query. 0 platforms for high-confidence factual queries.
+    """
+    
+    # Confidence threshold for automation (unchanged)
     CONFIDENCE_THRESHOLD = 85
     
-    # Platform URLs
+    # Platform URLs — base set + new domain-specific platforms
     PLATFORMS = {
-        "google": "https://www.google.com/search?q={}",
-        "google_news": "https://news.google.com/search?q={}",
-        "youtube": "https://www.youtube.com/results?search_query={}",
-        "instagram": "https://www.instagram.com/reels/audio/{}",
-        "instagram_search": "https://www.instagram.com/explore/search/keyword/?q={}",
-        "maps": "https://www.google.com/maps/search/{}",
+        # Generic
+        "google":               "https://www.google.com/search?q={}",
+        "google_news":          "https://news.google.com/search?q={}",
+        "youtube":              "https://www.youtube.com/results?search_query={}",
+        "instagram_search":     "https://www.instagram.com/explore/search/keyword/?q={}",
+        "maps":                 "https://www.google.com/maps/search/{}",
+        # Domain-specific
+        "espn":                 "https://www.espn.com/search/_/q/{}",
+        "google_search_sports": "https://www.google.com/search?q={}&sports=1",
+        "google_finance":       "https://www.google.com/search?q={}&tbm=fin",
+        "webmd":                "https://www.webmd.com/search/search_results/default.aspx?query={}",
+        "stackoverflow":        "https://stackoverflow.com/search?q={}",
+        "spotify_search":       "https://open.spotify.com/search/{}",
     }
     
+    # ── Intent → Domain → Platform list (max 2 entries per list) ──────────────
+    INTENT_PLATFORM_MAP = {
+        "real_time": {
+            "default":  ["google_news", "google"],
+            "sports":   ["google_search_sports", "espn"],
+            "finance":  ["google_finance"],
+            "weather":  [],                     # answered inline — no browser
+            "politics": ["google_news"],
+        },
+        "factual": {
+            "default":  [],                     # answered inline — no browser
+            "medical":  ["webmd"],
+            "coding":   ["stackoverflow"],
+            "legal":    ["google"],
+        },
+        "explanation": {
+            "default":  ["google", "youtube"],
+            "science":  ["google", "youtube"],
+            "coding":   ["stackoverflow", "youtube"],
+        },
+        "entertainment": {
+            "default":  ["youtube"],
+            "social":   ["instagram_search", "youtube"],
+            "music":    ["youtube", "spotify_search"],
+            "movies":   ["youtube"],
+        },
+    }
+    
+    # ── Domain keyword lists (≤10 entries each) ────────────────────────────────
+    DOMAIN_KEYWORDS = {
+        "sports":   ["score", "match", "ipl", "cricket", "football", "nba", "goal", "winner", "league", "player"],
+        "finance":  ["stock", "share", "market", "nifty", "sensex", "crypto", "bitcoin", "invest", "stock price", "finance"],
+        "medical":  ["symptom", "disease", "medicine", "doctor", "treatment", "health", "pain", "cure", "fever", "virus"],
+        "coding":   ["code", "error", "bug", "python", "javascript", "rest api", "syntax", "debug", "programming", "recursion"],
+        "legal":    ["lawsuit", "legal advice", "court case", "legal rights", "section ipc", "judgment", "penalty", "lawyer", "attorney", "legislation"],
+        "music":    ["song", "album", "artist", "lyrics", "playlist", "music", "track", "singer", "band", "concert"],
+        "social":   ["reel", "meme", "trend", "viral", "instagram", "hashtag", "tiktok", "shorts", "influencer", "social media"],
+        "movies":   ["movie", "film", "trailer", "review", "cast", "release date", "cinema", "series", "episode", "watch film"],
+        "weather":  ["weather", "temperature", "rain", "forecast", "humidity", "climate", "wind", "storm", "snow", "sunny"],
+        "politics": ["election", "vote", "political party", "minister", "government", "parliament", "bill", "policy", "president", "prime minister"],
+    }
+
+    @staticmethod
+    def _detect_domain(query_text: str) -> str:
+        """Detect the domain of a query from its keywords.
+        Returns one of: sports, finance, medical, coding, legal, music,
+                        social, movies, weather, politics, general
+        """
+        text_lower = query_text.lower()
+        for domain, keywords in QueryAutomation.DOMAIN_KEYWORDS.items():
+            if any(kw in text_lower for kw in keywords):
+                return domain
+        return "general"
+
     @staticmethod
     def should_automate(ai_data: Dict) -> bool:
-        """
-        Determine if automation should trigger based on intent classification.
-        
-        Returns True only if:
-        1. Type is "query" (not "command" or "chat")
-        2. Intent is "information_query"
-        3. Confidence is above threshold
-        """
+        """Entry gate — unchanged confidence threshold logic."""
         if not ai_data:
             return False
-        
-        intent_type = ai_data.get("type", "").lower()
-        intent = ai_data.get("intent", "")
-        confidence = ai_data.get("confidence", 0)
-        
-        # Must be a query type
-        if intent_type != "query":
+        if ai_data.get("type", "").lower() != "query":
             return False
-        
-        # Must be information-seeking
-        if intent != "information_query":
+        if ai_data.get("intent", "") != "information_query":
             return False
-        
-        # Must have high confidence
-        if confidence < QueryAutomation.CONFIDENCE_THRESHOLD:
-            logging.debug(f"QueryAutomation: Confidence too low ({confidence}% < {QueryAutomation.CONFIDENCE_THRESHOLD}%)")
+        if ai_data.get("confidence", 0) < QueryAutomation.CONFIDENCE_THRESHOLD:
+            logging.debug(f"QueryAutomation: Confidence too low ({ai_data.get('confidence')}% < {QueryAutomation.CONFIDENCE_THRESHOLD}%)")
             return False
-        
         return True
-    
+
     @staticmethod
-    def execute_automation(ai_data: Dict, memory: JarvisMemory = None):
-        """
-        Execute platform automation based on query category.
-        Opens 1-2 relevant platforms automatically.
-        """
-        entities = ai_data.get("entities", {})
-        query_text = entities.get("query_text", "")
-        query_category = entities.get("query_category", "general")
-        location = entities.get("location", "")
+    def execute_automation(ai_data: Dict, memory=None):
+        """Execute platform automation using 4-tier intent classification.
         
+        Flow:
+          1. Read intent_type from AI output (fallback: infer from query_category)
+          2. Detect domain from query_text keywords
+          3. Look up INTENT_PLATFORM_MAP[intent_type][domain]
+          4. If open_platforms == False → skip browser, AI answer only
+          5. Open ≤2 platforms with contextual JARVIS feedback
+        """
+
+        entities    = ai_data.get("entities", {})
+        query_text  = entities.get("query_text", "")
+        query_category = entities.get("query_category", "general")
+        location    = entities.get("location", "")
+
         if not query_text:
             return
-        
-        # Query automation always uses Chrome by default
-        # (unless user specifically asks for Brave in the query)
-        browser = "chrome"
-        if "brave" in query_text.lower():
-            browser = "brave"
-        
-        # Encode query for URL
-        import urllib.parse
-        encoded_query = urllib.parse.quote_plus(query_text)
-        
-        # Category-based platform selection
-        if query_category == "news":
-            # News/Current Events → Google News + YouTube
-            jarvis_say(f"Searching for news: '{query_text}'", Colors.CYAN)
-            
-            news_url = QueryAutomation.PLATFORMS["google_news"].format(encoded_query)
-            youtube_url = QueryAutomation.PLATFORMS["youtube"].format(encoded_query)
-            
-            SystemActions.open_url(news_url, browser_name=browser)
-            time.sleep(0.5)  # Brief delay between tabs
-            SystemActions.open_url(youtube_url, browser_name=browser)
-            
-            jarvis_say("Opened Google News and YouTube, Boss.", Colors.GREEN)
-            
-        elif query_category == "social":
-            jarvis_say(f"Searching social content: '{query_text}'", Colors.CYAN)
-            import urllib.parse
-            encoded_query = urllib.parse.quote_plus(query_text)
-            
-            # Use Instagram search for general social queries
-            insta_url = QueryAutomation.PLATFORMS["instagram_search"].format(encoded_query)
-            youtube_url = QueryAutomation.PLATFORMS["youtube"].format(encoded_query)
-            
-            SystemActions.open_url(insta_url, browser_name=browser)
-            time.sleep(0.5)
-            SystemActions.open_url(youtube_url, browser_name=browser)
-            
-            jarvis_say("Opened Instagram and YouTube, Boss.", Colors.GREEN)
-            
-        elif query_category == "local":
-            jarvis_say(f"Finding locations: '{query_text}'", Colors.CYAN)
-            import urllib.parse
-            encoded_query = urllib.parse.quote_plus(query_text)
-            
-            maps_url = QueryAutomation.PLATFORMS["maps"].format(encoded_query)
-            SystemActions.open_url(maps_url, browser_name=browser)
-            
-            # If petrol/fuel related, also open petrol price page
+
+        # ── 1. Resolve intent_type ─────────────────────────────────────────────
+        intent_type = ai_data.get("intent_type", "").lower()
+        if intent_type not in QueryAutomation.INTENT_PLATFORM_MAP:
+            # Fallback: infer from query_category (backward compat)
+            _fallback_map = {
+                "news":    "real_time",
+                "social":  "entertainment",
+                "local":   "real_time",
+                "general": "explanation",
+            }
+            intent_type = _fallback_map.get(query_category, "explanation")
+
+        # ── 2. Check open_platforms flag ───────────────────────────────────────
+        open_platforms = ai_data.get("open_platforms", True)  # default True for backward compat
+
+        # ── 3. Detect domain ───────────────────────────────────────────────────
+        domain = QueryAutomation._detect_domain(query_text)
+
+        # ── 4. Resolve platform list ───────────────────────────────────────────
+        intent_map  = QueryAutomation.INTENT_PLATFORM_MAP.get(intent_type, {})
+        platform_keys = intent_map.get(domain, intent_map.get("default", []))
+        platform_keys = platform_keys[:2]  # hard cap at 2
+
+        # ── 5. Special case: local/maps queries ───────────────────────────────
+        if query_category == "local":
+            platform_keys = ["maps"]
             fuel_keywords = ["petrol", "diesel", "fuel", "gas", "pump"]
             if any(kw in query_text.lower() for kw in fuel_keywords):
-                time.sleep(0.5)
-                city = location if location else query_text.split()[-1]
-                price_url = f"https://www.google.com/search?q=petrol+price+today+{urllib.parse.quote_plus(city)}"
-                SystemActions.open_url(price_url, browser_name=browser)
-                jarvis_say("Opened Google Maps and today's petrol prices, Boss.", Colors.GREEN)
-            else:
-                jarvis_say("Opened Google Maps, Boss.", Colors.GREEN)
-            
-        else:
-            # General Knowledge → Google Search
-            jarvis_say(f"Searching: '{query_text}'", Colors.CYAN)
-            
-            google_url = QueryAutomation.PLATFORMS["google"].format(encoded_query)
-            SystemActions.open_url(google_url, browser_name=browser)
-            
-            jarvis_say("Opened Google Search, Boss.", Colors.GREEN)
-        
-        # Log the automation action
+                platform_keys = ["maps", "google"]
+            open_platforms = True
+
+        # ── 6. Browser selection ───────────────────────────────────────────────
+        # Always Chrome for query automation unless user explicitly names a browser in the query
+        browser = "chrome"
+        for b in ("brave", "edge", "firefox"):
+            if b in query_text.lower():
+                browser = b
+                break
+
+        # ── 7. Encode query ────────────────────────────────────────────────────
+        search_text = query_text
+        if location:
+            # For local queries, append location if not already in text
+            if location.lower() not in query_text.lower():
+                search_text = f"{query_text} {location}"
+        encoded = _encode_query(search_text)
+
+        # ── 8. Open platforms (if allowed) ────────────────────────────────────
+        platforms_opened = []
+        if open_platforms and platform_keys:
+            for i, key in enumerate(platform_keys):
+                url_template = QueryAutomation.PLATFORMS.get(key)
+                if not url_template:
+                    continue
+                url = url_template.format(encoded)
+                SystemActions.open_url(url, browser_name=browser)
+                platforms_opened.append(key)
+                if i < len(platform_keys) - 1:
+                    time.sleep(0.5)  # brief delay between tabs
+
+        # ── 9. Contextual JARVIS feedback ─────────────────────────────────────
+        PLATFORM_LABELS = {
+            "google":               "Google Search",
+            "google_news":          "Google News",
+            "youtube":              "YouTube",
+            "instagram_search":     "Instagram",
+            "maps":                 "Google Maps",
+            "espn":                 "ESPN",
+            "google_search_sports": "Google Sports",
+            "google_finance":       "Google Finance",
+            "webmd":                "WebMD",
+            "stackoverflow":        "Stack Overflow",
+            "spotify_search":       "Spotify",
+        }
+        if platforms_opened:
+            labels = " and ".join(PLATFORM_LABELS.get(k, k) for k in platforms_opened)
+            jarvis_say(f"Opening {labels} for that, Boss.", Colors.GREEN)
+        # (no feedback when open_platforms=False — AI answer already shown above)
+
+        # ── 10. Log ────────────────────────────────────────────────────────────
         JarvisLogger.log_action({
-            "intent": "query_automation",
-            "query": query_text,
-            "category": query_category,
-            "confidence": ai_data.get("confidence", 0),
-            "browser": browser,
-            "success": True
+            "intent":           "query_automation",
+            "query":            query_text,
+            "category":         query_category,
+            "intent_type":      intent_type,
+            "domain":           domain,
+            "platforms_opened": platforms_opened,
+            "open_platforms":   open_platforms,
+            "confidence":       ai_data.get("confidence", 0),
+            "browser":          browser,
+            "success":          True,
         })
 
 # # NEW: Real-Time Search & News System
 class SearchManager:
-    """# NEW: Fetches real-time search results and news, integrates with AI responses."""
+    """Fetches real-time search results and news, integrates with AI responses."""
     
-    # Search detection keywords
+    # Keywords that indicate the query needs live/current data
     SEARCH_KEYWORDS = [
         "news", "latest", "current", "what's going on", "what is going on",
         "happening", "updates", "recent", "today", "situation", "events",
         "search", "find", "look up", "tell me about"
     ]
-    
+
+    # Additional patterns that always need real-time data regardless of SEARCH_KEYWORDS
+    REALTIME_PATTERNS = [
+        # prices / markets
+        r"\bprice\b", r"\bstock\b", r"\bcrypto\b", r"\bbitcoin\b", r"\brate\b",
+        r"\bmarket\b", r"\bnifty\b", r"\bsensex\b",
+        # scores / sports
+        r"\bscore\b", r"\bmatch\b", r"\bipl\b", r"\bwinner\b", r"\bresult\b",
+        # weather
+        r"\bweather\b", r"\btemperature\b", r"\brain\b", r"\bforecast\b",
+        # elections / politics
+        r"\belection\b", r"\bvote\b", r"\bminister\b", r"\bgovernment\b",
+        # general "who/what/when" about current events
+        r"\bwho won\b", r"\bwho is\b", r"\bwhat happened\b", r"\bwhen did\b",
+        r"\bhow much\b", r"\bhow many\b",
+        # explicit recency
+        r"\bright now\b", r"\bthis week\b", r"\bthis month\b", r"\bthis year\b",
+        r"\b2024\b", r"\b2025\b", r"\b2026\b",
+    ]
+
     @staticmethod
     def is_search_query(text: str) -> bool:
-        """Check if user query is asking for real-time information."""
+        """Check if user query is asking for real-time information (keyword-based)."""
         text_lower = text.lower()
         return any(keyword in text_lower for keyword in SearchManager.SEARCH_KEYWORDS)
+
+    @staticmethod
+    def needs_realtime(text: str) -> bool:
+        """Broader check — returns True if the query needs live data.
+        
+        Covers both SEARCH_KEYWORDS and REALTIME_PATTERNS so queries like
+        'bitcoin price', 'ipl score', 'weather today', 'who won the match'
+        are all caught even if they don't contain a SEARCH_KEYWORD.
+        """
+        text_lower = text.lower()
+        if SearchManager.is_search_query(text_lower):
+            return True
+        return any(re.search(p, text_lower) for p in SearchManager.REALTIME_PATTERNS)
+
+    @staticmethod
+    def answer_with_realtime(query: str) -> str:
+        """Fetch live data and generate a grounded AI answer.
+        
+        This is the single entry-point for all real-time queries.
+        Never returns "I don't know" — always fetches first, then summarises.
+        Falls back to AI-only if search APIs are unavailable.
+        """
+        context = SearchManager.fetch_realtime_info(query)
+        if context:
+            return SearchManager.generate_search_response(query, context)
+        # Search APIs unavailable — use AI but instruct it to answer confidently
+        return SearchManager._ai_answer_no_context(query)
+
+    @staticmethod
+    def _ai_answer_no_context(query: str) -> str:
+        """AI answer when search APIs are down. Instructs model to answer from
+        training data without hedging or saying 'I don't know'."""
+        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        if global_limiter:
+            estimated = int(len(query.split()) * 1.5) + 150
+            allowed, _ = global_limiter.check_limit(estimated)
+            if not allowed:
+                return IntentRouter._ollama_fallback(query, is_intent=False)
+
+        api_key, endpoint, model = IntentRouter._get_ai_config()
+        if not api_key:
+            return "My apologies, Boss, but the AI API key is missing."
+
+        try:
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": (
+                        "You are JARVIS, a highly capable AI assistant with broad knowledge. "
+                        "Answer every question directly and confidently using your training data. "
+                        "NEVER say 'I don't know', 'I'm not aware', or 'I can't access real-time data'. "
+                        "If you are uncertain about exact current figures, give your best estimate "
+                        "and note it may have changed. Always provide a useful, complete answer."
+                    )},
+                    {"role": "user", "content": query}
+                ],
+                "temperature": 0.4
+            }
+            response = requests.post(endpoint, headers=headers, json=payload, timeout=15)
+            if response.status_code == 200:
+                res_json = response.json()
+                if global_limiter:
+                    global_limiter.record_usage(res_json.get("usage", {}).get("total_tokens", 100))
+                result = res_json['choices'][0]['message']['content'].strip()
+                return result.replace("JARVIS:", "", 1).strip() if result.startswith("JARVIS:") else result
+            elif response.status_code == 429:
+                return IntentRouter._ollama_fallback(query, is_intent=False)
+        except Exception as e:
+            logging.debug(f"AI answer failed: {e}")
+        return "I'm having trouble connecting right now, Boss. Please try again."
     
     @staticmethod
     def search_google(query: str, num_results: int = 5) -> list:
@@ -1225,7 +1449,13 @@ class ChatManager:
             payload = {
                 "model": model,
                 "messages": [
-                    {"role": "system", "content": "You are JARVIS, a helpful, professional AI assistant. Respond concisely."},
+                    {"role": "system", "content": (
+                        "You are JARVIS, a helpful, professional AI assistant. "
+                        "Answer every question directly and confidently. "
+                        "NEVER say 'I don't know', 'I'm not aware', or mention knowledge cutoffs. "
+                        "If you lack exact current data, give your best answer from training knowledge "
+                        "and note it may have changed. Always be useful."
+                    )},
                     {"role": "user", "content": text}
                 ],
                 "temperature": 0.7
@@ -1310,8 +1540,8 @@ class MediaSearcher:
         
         # 1. Clean Query: Remove browser, platform and control keywords
         clean_query = query_lower
-        browsers = ["brave", "chrome", "edge", "msedge"]
-        platforms = ["youtube", "spotify"]
+        browsers = SUPPORTED_BROWSERS
+        platforms = SUPPORTED_PLATFORMS
         modifiers = ["on", "in", "using", "with"]
         new_tab_keywords = ["new tab", "another tab", "fresh tab", "new window"]
         
@@ -1336,18 +1566,28 @@ class MediaSearcher:
         if "spotify" in platform.lower():
             target_url = f"https://open.spotify.com/search/{query_encoded}"
         else:
-            try:
-                from youtubesearchpython import VideosSearch
-                search = VideosSearch(clean_query, limit=1)
-                result = search.result()
-                if result and result.get('result'):
-                    target_url = result['result'][0]['link']
-                    if "watch?v=" in target_url:
-                        target_url += "&autoplay=1"
-                else:
-                    target_url = f"https://www.youtube.com/results?search_query={query_encoded}"
-            except:
-                target_url = f"https://www.youtube.com/results?search_query={query_encoded}"
+            # Try youtubesearchpython to get a direct video URL (autoplay)
+            # Attempt 1: exact clean_query
+            # Attempt 2: clean_query + "song" (helps with short/ambiguous titles like "sawaal")
+            direct_url = None
+            search_attempts = [clean_query, clean_query + " song", clean_query + " full song"]
+            for attempt in search_attempts:
+                try:
+                    from youtubesearchpython import VideosSearch
+                    search = VideosSearch(attempt, limit=1)
+                    result = search.result()
+                    if result and result.get('result'):
+                        link = result['result'][0]['link']
+                        if "watch?v=" in link:
+                            direct_url = link + "&autoplay=1"
+                        else:
+                            direct_url = link
+                        break  # got a direct URL — stop trying
+                except Exception as e:
+                    logging.debug(f"YoutubeSearch attempt '{attempt}' failed: {e}")
+                    break  # network/import error — no point retrying
+
+            target_url = direct_url if direct_url else f"https://www.youtube.com/results?search_query={query_encoded}"
         
         # 3. Smart Tab Reuse Logic
         found, hwnd, media_type = SystemActions.find_media_window()
@@ -1371,12 +1611,12 @@ class MediaSearcher:
                     return
                 else:
                     # Browser-based Tab Reuse (Brave/Chrome/Edge)
-                    # # NEW: Use Address Bar injection to update the EXISTING tab
-                    # This avoids opening any new tabs as per user request
                     pyautogui.hotkey('ctrl', 'l') # Focus Address Bar
                     time.sleep(0.2)
                     pyautogui.write(target_url) # Type URL directly
                     pyautogui.press('enter')
+                    time.sleep(2.5)  # let navigation start before minimizing
+                    MediaSearcher._minimize_media_window(hwnd)
                     return
         
         # 4. Fallback: Open in new tab
@@ -1386,6 +1626,24 @@ class MediaSearcher:
         browser_app = SystemActions.BROWSERS.get(browser_exec, browser_exec) if browser_exec else "default browser"
         logging.debug(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")
         SystemActions.open_url(target_url, browser_exec, force_new=force_new)
+        # Wait for browser to open and page to start loading before minimizing
+        time.sleep(4.0)
+        MediaSearcher._minimize_media_window()
+
+    @staticmethod
+    def _minimize_media_window(hwnd=None):
+        """Minimize the browser/media window so music plays in the background."""
+        try:
+            import win32con
+            if hwnd:
+                win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+                return
+            # No hwnd supplied — find the foreground window and minimize it
+            fg = win32gui.GetForegroundWindow()
+            if fg:
+                win32gui.ShowWindow(fg, win32con.SW_MINIMIZE)
+        except Exception as e:
+            logging.debug(f"Minimize media window failed: {e}")
 
 class LocalAppCache:
     """Scans Start Menu + Program Files once at startup and provides fuzzy app lookup."""
@@ -1506,6 +1764,250 @@ class LocalAppCache:
             if q in match or match in q:
                 return cls._cache[match]
 
+        return None
+
+
+class FileOpener:
+    """Scans user directories and drives for files and folders. Call once at startup."""
+    
+    # Common user folders
+    KNOWN_FOLDERS = {
+        "desktop": os.path.expandvars(r"%USERPROFILE%\Desktop"),
+        "documents": os.path.expandvars(r"%USERPROFILE%\Documents"),
+        "downloads": os.path.expandvars(r"%USERPROFILE%\Downloads"),
+        "pictures": os.path.expandvars(r"%USERPROFILE%\Pictures"),
+        "videos": os.path.expandvars(r"%USERPROFILE%\Videos"),
+        "music": os.path.expandvars(r"%USERPROFILE%\Music"),
+    }
+    
+    # Words to strip from queries
+    FILLER_WORDS = {"my", "the", "a", "an", "file", "document", "folder", "open", "launch"}
+    
+    # Populated once at startup
+    _cache: Dict[str, List[Tuple[str, float]]] = {}  # filename_lower → [(full_path, mtime), ...]
+    _built = False
+    
+    @classmethod
+    def build(cls):
+        """Scan user directories and drives in background thread."""
+        if cls._built:
+            return
+        
+        def _scan():
+            logging.debug("FileOpener: scanning user directories and drives...")
+            
+            # Scan user directories
+            user_dirs = [
+                os.path.expandvars(r"%USERPROFILE%\Desktop"),
+                os.path.expandvars(r"%USERPROFILE%\Documents"),
+                os.path.expandvars(r"%USERPROFILE%\Downloads"),
+                os.path.expandvars(r"%USERPROFILE%\Pictures"),
+                os.path.expandvars(r"%USERPROFILE%\Videos"),
+                os.path.expandvars(r"%USERPROFILE%\Music"),
+                os.path.expandvars(r"%USERPROFILE%"),
+            ]
+            
+            found = 0
+            for base_dir in user_dirs:
+                if not os.path.isdir(base_dir):
+                    continue
+                found += cls._scan_directory(base_dir, max_depth=5)
+            
+            # Scan all available drives (C:, D:, E:, etc.) - root level only
+            import string
+            for drive_letter in string.ascii_uppercase:
+                drive = f"{drive_letter}:\\"
+                if os.path.exists(drive):
+                    # Only scan root level of drives (not C:\Windows, etc.)
+                    try:
+                        for item in os.listdir(drive):
+                            item_path = os.path.join(drive, item)
+                            # Skip system directories
+                            if item.lower() in ("windows", "program files", "program files (x86)", 
+                                              "programdata", "$recycle.bin", "system volume information"):
+                                continue
+                            if item.startswith("$"):
+                                continue
+                            
+                            if os.path.isdir(item_path):
+                                # Scan user-created folders on drive root
+                                found += cls._scan_directory(item_path, max_depth=3)
+                    except (PermissionError, OSError):
+                        continue
+            
+            cls._built = True
+            logging.debug(f"FileOpener: indexed {found} files and folders.")
+        
+        # Run in background thread
+        threading.Thread(target=_scan, daemon=True).start()
+    
+    @classmethod
+    def _scan_directory(cls, directory: str, max_depth: int, current_depth: int = 0) -> int:
+        """Recursively scan directory up to max_depth."""
+        if current_depth >= max_depth:
+            return 0
+        
+        found = 0
+        try:
+            for item in os.listdir(directory):
+                # Skip hidden/system items
+                if item.startswith(".") or item.startswith("$"):
+                    continue
+                
+                item_path = os.path.join(directory, item)
+                
+                try:
+                    # Get modification time
+                    mtime = os.path.getmtime(item_path)
+                    
+                    if os.path.isfile(item_path):
+                        # Skip executable files (handled by LocalAppCache)
+                        if item.lower().endswith((".exe", ".dll", ".sys", ".bat", ".msi")):
+                            continue
+                        
+                        # Index by filename (with and without extension)
+                        filename = item.lower()
+                        stem = os.path.splitext(filename)[0]
+                        
+                        # Add to cache
+                        if filename not in cls._cache:
+                            cls._cache[filename] = []
+                        cls._cache[filename].append((item_path, mtime))
+                        
+                        if stem != filename:
+                            if stem not in cls._cache:
+                                cls._cache[stem] = []
+                            cls._cache[stem].append((item_path, mtime))
+                        
+                        found += 1
+                    
+                    elif os.path.isdir(item_path):
+                        # Index folder by name
+                        folder_name = item.lower()
+                        if folder_name not in cls._cache:
+                            cls._cache[folder_name] = []
+                        cls._cache[folder_name].append((item_path, mtime))
+                        found += 1
+                        
+                        # Recurse into subdirectory
+                        found += cls._scan_directory(item_path, max_depth, current_depth + 1)
+                
+                except (PermissionError, OSError):
+                    continue
+        
+        except (PermissionError, OSError):
+            pass
+        
+        return found
+    
+    @classmethod
+    def _normalize_query(cls, query: str) -> str:
+        """Remove filler words and normalize query."""
+        words = query.lower().split()
+        filtered = [w for w in words if w not in cls.FILLER_WORDS]
+        return " ".join(filtered) if filtered else query.lower()
+    
+    @classmethod
+    def find(cls, query: str) -> Optional[Tuple[str, int]]:
+        """
+        Find file or folder matching query.
+        Returns: (full_path, match_count) or None
+        """
+        if not cls._built:
+            # If not built yet, try to find in known folders
+            return cls._find_known_folder(query)
+        
+        # Check for known folders first
+        folder_result = cls._find_known_folder(query)
+        if folder_result:
+            return folder_result
+        
+        # Check for drive letters (e.g., "d drive", "e drive")
+        drive_result = cls._find_drive(query)
+        if drive_result:
+            return drive_result
+        
+        # Normalize query
+        normalized = cls._normalize_query(query)
+        
+        # Try exact match first
+        if normalized in cls._cache:
+            matches = cls._cache[normalized]
+            # Sort by modification time (most recent first)
+            matches.sort(key=lambda x: x[1], reverse=True)
+            return (matches[0][0], len(matches))
+        
+        # Try fuzzy matching with extension hint
+        # e.g., "jarvis py" → look for .py files with "jarvis"
+        parts = normalized.split()
+        if len(parts) >= 2:
+            # Check if last part is an extension
+            potential_ext = parts[-1]
+            if len(potential_ext) <= 4 and not potential_ext.startswith("."):
+                # Try with dot prefix
+                ext_query = ".".join(parts[:-1]) + "." + potential_ext
+                if ext_query in cls._cache:
+                    matches = cls._cache[ext_query]
+                    matches.sort(key=lambda x: x[1], reverse=True)
+                    return (matches[0][0], len(matches))
+        
+        # Fuzzy search across all cached files
+        best_match = None
+        best_score = 0
+        match_count = 0
+        
+        for cached_name, paths in cls._cache.items():
+            # Calculate similarity
+            if normalized in cached_name:
+                score = 1.0  # Substring match
+            else:
+                # Use difflib for fuzzy matching
+                score = difflib.SequenceMatcher(None, normalized, cached_name).ratio()
+            
+            if score > best_score and score >= 0.6:  # 60% similarity threshold
+                best_score = score
+                # Sort by modification time
+                paths.sort(key=lambda x: x[1], reverse=True)
+                best_match = paths[0][0]
+                match_count = len(paths)
+        
+        if best_match:
+            return (best_match, match_count)
+        
+        return None
+    
+    @classmethod
+    def _find_known_folder(cls, query: str) -> Optional[Tuple[str, int]]:
+        """Check if query matches a known folder."""
+        q = query.lower().strip()
+        
+        # Direct folder name match
+        if q in cls.KNOWN_FOLDERS:
+            path = cls.KNOWN_FOLDERS[q]
+            if os.path.exists(path):
+                return (path, 1)
+        
+        # Fuzzy match on folder names
+        for folder_name, folder_path in cls.KNOWN_FOLDERS.items():
+            if folder_name in q or q in folder_name:
+                if os.path.exists(folder_path):
+                    return (folder_path, 1)
+        
+        return None
+    
+    @classmethod
+    def _find_drive(cls, query: str) -> Optional[Tuple[str, int]]:
+        """Check if query is a drive letter."""
+        q = query.lower().strip()
+        
+        # Match patterns like "d drive", "e drive", "d:", "e:"
+        match = re.search(r'\b([a-z])(?:\s*drive|:)?\b', q)
+        if match:
+            drive_letter = match.group(1).upper()
+            drive_path = f"{drive_letter}:\\"
+            if os.path.exists(drive_path):
+                return (drive_path, 1)
+        
         return None
 
 
@@ -1687,21 +2189,9 @@ class SystemActions:
     def set_volume(level: int) -> bool:
         """Set system volume to specific level (0-100) using keyboard shortcuts."""
         try:
-            # Clamp level between 0 and 100
             level = max(0, min(100, level))
-            
-            # Mute first, then set to desired level
-            # Press volume mute to ensure we start from a known state
-            for _ in range(50):  # Press volume down 50 times to reach 0
-                pyautogui.press('volumedown')
-                time.sleep(0.01)
-            
-            # Now press volume up to reach desired level (each press = ~2%)
-            presses = int(level / 2)
-            for _ in range(presses):
-                pyautogui.press('volumeup')
-                time.sleep(0.01)
-            
+            _press_volume_key('volumedown', 50, delay=0.01)  # drive to 0
+            _press_volume_key('volumeup', int(level / _VOLUME_PRESS_PCT), delay=0.01)
             logging.debug(f"Volume set to approximately {level}%")
             return True
         except Exception as e:
@@ -1712,13 +2202,8 @@ class SystemActions:
     def increase_volume(percent: int = 10) -> tuple:
         """Increase system volume by percentage. Returns (success, new_level, message)."""
         try:
-            # Each volume up press is approximately 2%
-            presses = max(1, int(percent / 2))
-            
-            for _ in range(presses):
-                pyautogui.press('volumeup')
-                time.sleep(0.02)
-            
+            presses = max(1, int(percent / _VOLUME_PRESS_PCT))
+            _press_volume_key('volumeup', presses)
             logging.debug(f"Volume increased by approximately {percent}%")
             return True, -1, f"Volume increased by approximately {percent}%"
         except Exception as e:
@@ -1729,13 +2214,8 @@ class SystemActions:
     def decrease_volume(percent: int = 10) -> tuple:
         """Decrease system volume by percentage. Returns (success, new_level, message)."""
         try:
-            # Each volume down press is approximately 2%
-            presses = max(1, int(percent / 2))
-            
-            for _ in range(presses):
-                pyautogui.press('volumedown')
-                time.sleep(0.02)
-            
+            presses = max(1, int(percent / _VOLUME_PRESS_PCT))
+            _press_volume_key('volumedown', presses)
             logging.debug(f"Volume decreased by approximately {percent}%")
             return True, -1, f"Volume decreased by approximately {percent}%"
         except Exception as e:
@@ -1932,7 +2412,7 @@ class SystemActions:
     }
 
     @staticmethod
-    def open_app(target: str, force_browser: bool = False, browser_name: str = None):
+    def open_app(target: str, force_browser: bool = False, browser_name: str = None, skip_files: bool = False):
         target = target.strip()           # preserve original casing for URLs
         target_lower = target.lower()
 
@@ -1943,6 +2423,7 @@ class SystemActions:
             local_path = LocalAppCache.find(target_lower)
             if local_path:
                 logging.debug(f"LocalAppCache hit: {target_lower!r} → {local_path}")
+                jarvis_say(f"Opening {target.capitalize()} locally, Boss.", Colors.CYAN)
                 try:
                     # Use subprocess to suppress output from launched applications
                     subprocess.Popen(
@@ -1957,10 +2438,45 @@ class SystemActions:
                     logging.warning(f"Application launch failed for {local_path}: {e}")
                     # fall through to next step
 
+            # -- PRIORITY 1.5: FileOpener (files and folders) ------------------
+            # Skip if user explicitly wants app/website (e.g., "open instagram app")
+            if not skip_files:
+                file_result = FileOpener.find(target_lower)
+                if file_result:
+                    file_path, match_count = file_result
+                    
+                    # Verify file/folder exists
+                    if not os.path.exists(file_path):
+                        logging.warning(f"FileOpener found path but it doesn't exist: {file_path}")
+                    else:
+                        # Shorten path for display
+                        try:
+                            display_path = file_path.replace(os.path.expandvars(r"%USERPROFILE%"), "~")
+                        except:
+                            display_path = file_path
+                        
+                        if match_count > 1:
+                            jarvis_say(f"Found {match_count} matches. Opening the most recent one, Boss.", Colors.CYAN)
+                        
+                        # Check if it's a folder
+                        if os.path.isdir(file_path):
+                            jarvis_say(f"Opening folder: {os.path.basename(file_path)}, Boss.", Colors.GREEN)
+                        else:
+                            jarvis_say(f"Found {os.path.basename(file_path)} in {os.path.dirname(display_path)}. Opening now, Boss.", Colors.GREEN)
+                        
+                        try:
+                            os.startfile(file_path)
+                            return
+                        except Exception as e:
+                            logging.error(f"File open failed for {file_path}: {e}")
+                            jarvis_say(f"Could not open file: {str(e)}", Colors.RED)
+                            # fall through to next step
+
             # -- PRIORITY 2: Windows built-in URI / UWP / exe shortcuts ----------
             if target_lower in SystemActions.WINDOWS_APPS:
                 win_cmd = SystemActions.WINDOWS_APPS[target_lower]
                 logging.debug(f"Windows app shortcut: {target_lower!r} → {win_cmd}")
+                jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
                 try:
                     # Use 'start "" <cmd>' via cmd.exe — handles URI schemes,
                     # shell:AppsFolder paths, and plain .exe names correctly
@@ -1989,6 +2505,7 @@ class SystemActions:
             legacy_path = SystemActions._find_local_path(exec_name)
             if legacy_path:
                 logging.debug(f"Legacy path hit: {target_lower!r} → {legacy_path}")
+                jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
                 try:
                     # Use subprocess to suppress output from launched applications
                     subprocess.Popen(
@@ -2143,7 +2660,7 @@ class SystemActions:
         search_name = ALIASES.get(target_clean, target_clean)
         
         # -- Browser Detection -------------------------------------------------
-        BROWSERS = ["chrome", "brave", "msedge", "firefox", "opera"]
+        BROWSERS = SUPPORTED_BROWSERS
         is_browser = search_name in BROWSERS
         
         # ======================================================================
@@ -2389,8 +2906,8 @@ class CommandParser:
       - "open github.com" → app=github.com (preserves URLs)
     """
     
-    BROWSERS = ["chrome", "brave", "edge", "firefox"]
-    PLATFORMS = ["youtube", "spotify"]
+    BROWSERS = SUPPORTED_BROWSERS
+    PLATFORMS = SUPPORTED_PLATFORMS
     
     @staticmethod
     def parse_open(command: str) -> dict:
@@ -2400,7 +2917,8 @@ class CommandParser:
             {
                 "app": str,           # cleaned target (app name or URL)
                 "browser": str|None,  # detected browser
-                "force_browser": bool # True if "on chrome" etc. detected
+                "force_browser": bool,# True if "on chrome" etc. detected
+                "skip_files": bool    # True if user explicitly wants app/website
             }
         """
         cmd = command.strip()
@@ -2413,6 +2931,19 @@ class CommandParser:
                 cmd_lower = cmd.lower()
                 break
         
+        # Step 1.5: Detect explicit app/website keywords
+        skip_files = False
+        app_keywords = [" app", " application", " website", " site", " web app"]
+        for keyword in app_keywords:
+            if keyword in cmd_lower:
+                skip_files = True
+                # Remove the keyword from both strings
+                idx = cmd_lower.find(keyword)
+                if idx != -1:
+                    cmd_lower = cmd_lower[:idx] + cmd_lower[idx+len(keyword):]
+                    cmd = cmd[:idx] + cmd[idx+len(keyword):]
+                break
+        
         # Step 2: Detect browser modifier
         browser = None
         force_browser = False
@@ -2423,6 +2954,7 @@ class CommandParser:
                 if pattern in cmd_lower:
                     browser = b
                     force_browser = True
+                    skip_files = True  # Browser specified = wants web/app, not file
                     # Remove the pattern from command
                     cmd_lower = cmd_lower.replace(pattern, "")
                     cmd = cmd[:len(cmd_lower)]  # preserve original casing
@@ -2446,7 +2978,8 @@ class CommandParser:
         return {
             "app": app,
             "browser": browser,
-            "force_browser": force_browser
+            "force_browser": force_browser,
+            "skip_files": skip_files
         }
     
     @staticmethod
@@ -2494,10 +3027,374 @@ class CommandParser:
             "browser": browser
         }
 
+    @staticmethod
+    def parse_whatsapp(command: str) -> dict:
+        """Parse WhatsApp messaging commands.
+
+        Handles patterns like:
+          "reply to hdk on whatsapp that hi i am doing good"
+          "send message to mom on whatsapp that reached home"
+          "whatsapp hdk that hello"
+          "message hdk on whatsapp hi there"
+
+        Returns:
+            {
+                "target": str,    # contact name
+                "message": str,   # message text
+                "valid": bool     # False if parsing failed
+            }
+        """
+        cmd = command.strip()
+        cmd_lower = cmd.lower()
+
+        target = ""
+        message = ""
+
+        # ── Pattern 1: "reply to <name> on whatsapp that <msg>"
+        #               "send message to <name> on whatsapp that <msg>"
+        m = re.search(
+            r'(?:reply to|send(?:\s+\w+)?\s+to|message)\s+(.+?)\s+(?:on\s+)?whatsapp\s+that\s+(.+)',
+            cmd_lower
+        )
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            # Recover original casing for message
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        # ── Pattern 2: "whatsapp <name> that <msg>"
+        m = re.search(r'whatsapp\s+(.+?)\s+that\s+(.+)', cmd_lower)
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        # ── Pattern 3: "reply to <name> that <msg>"  (whatsapp implied)
+        m = re.search(r'reply to\s+(.+?)\s+that\s+(.+)', cmd_lower)
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        return {"target": "", "message": "", "valid": False}
+
 
 # ==============================================================================
-# MEDIA CONTROLLER — State-Aware Context-Intelligent Media Control
+# WHATSAPP MESSENGER — Web-based reliable messaging via WhatsApp Web
 # ==============================================================================
+
+class WhatsAppMessenger:
+    """Sends WhatsApp messages via WhatsApp Web using coordinate-based automation.
+
+    Why coordinates:
+      WhatsApp Web's message box is a contenteditable div. Keyboard shortcuts
+      (Ctrl+Shift+M, Tab) are unreliable because Chrome's focus model does not
+      guarantee the div receives keyboard events. A direct pyautogui.click() on
+      the message box area is the only method that reliably activates it.
+
+    Architecture:
+      1. Open / focus WA Web in Chrome
+      2. Reset UI state (Escape x2)
+      3. Open search (Ctrl+Alt+/)
+      4. Paste contact name, wait for results
+      5. Down + Enter to open chat, wait for render
+      6. Verify chat header (window title fuzzy match)
+      7. Click message box at computed screen coordinates
+      8. Paste message via clipboard
+      9. Press Enter to send
+     10. Log result
+
+    Failure policy: abort and report -- never send to wrong contact.
+    """
+
+    WHATSAPP_URL = "https://web.whatsapp.com"
+
+    # Timing (seconds) -- increase on slow connections / machines
+    T_PAGE_LOAD    = 10   # fresh WA Web load
+    T_SEARCH_LOAD  = 3.0  # search results populate
+    T_CHAT_OPEN    = 3.5  # chat panel renders
+    T_AFTER_CLICK  = 0.5  # settle after clicking message box
+    T_PASTE_SETTLE = 0.4  # settle after Ctrl+V
+    T_SEND_CONFIRM = 1.5  # settle after Enter
+
+    @staticmethod
+    def _fuzzy_match(a: str, b: str) -> float:
+        return difflib.SequenceMatcher(None, a.lower().strip(), b.lower().strip()).ratio()
+
+    @staticmethod
+    def _get_chat_header() -> str:
+        """Read contact name from Chrome window title ("<contact> - WhatsApp")."""
+        try:
+            import subprocess
+            ps = (
+                "Get-Process | Where-Object {$_.MainWindowTitle -like '*WhatsApp*'} "
+                "| Select-Object -ExpandProperty MainWindowTitle"
+            )
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True, text=True,
+                creationflags=subprocess.CREATE_NO_WINDOW, timeout=5
+            )
+            for line in result.stdout.strip().splitlines():
+                line = line.strip()
+                if " - WhatsApp" in line:
+                    return line.replace(" - WhatsApp", "").strip()
+        except Exception as e:
+            logging.debug(f"WhatsApp header read failed: {e}")
+        return ""
+
+    @staticmethod
+    def _get_chrome_wa_rect() -> tuple:
+        """Return (left, top, width, height) of the Chrome window showing WA Web.
+        Returns None if not found.
+        """
+        try:
+            import win32gui
+            result = []
+            def cb(hwnd, _):
+                if win32gui.IsWindowVisible(hwnd):
+                    title = win32gui.GetWindowText(hwnd)
+                    if "WhatsApp" in title and "Chrome" not in title:
+                        # Chrome sets title to "<contact> - WhatsApp" or "WhatsApp"
+                        rect = win32gui.GetWindowRect(hwnd)
+                        result.append(rect)  # (left, top, right, bottom)
+            win32gui.EnumWindows(cb, None)
+            if result:
+                l, t, r, b = result[0]
+                return (l, t, r - l, b - t)
+        except Exception as e:
+            logging.debug(f"WhatsApp rect failed: {e}")
+        return None
+
+    @staticmethod
+    def _click_message_box() -> bool:
+        """Click the WA Web message input box using screen coordinates.
+
+        WA Web layout (approximate, works across common screen sizes):
+          - Message box is at the BOTTOM of the chat panel
+          - Horizontally: right 60% of the screen (chat panel side)
+          - Vertically: bottom 8-10% of the window height
+
+        We compute the click point relative to the Chrome window rect so it
+        works regardless of window size or position.
+        Returns True if click was attempted.
+        """
+
+        rect = WhatsAppMessenger._get_chrome_wa_rect()
+
+        if rect:
+            win_left, win_top, win_w, win_h = rect
+            # Message box: horizontally centered in right 60% of window,
+            # vertically at ~92% of window height (near bottom)
+            click_x = win_left + int(win_w * 0.70)
+            click_y = win_top  + int(win_h * 0.92)
+        else:
+            # Fallback: use screen center-right, near bottom
+            sw, sh = pyautogui.size()
+            click_x = int(sw * 0.70)
+            click_y = int(sh * 0.92)
+
+        logging.debug(f"WhatsApp: clicking message box at ({click_x}, {click_y})")
+        pyautogui.click(click_x, click_y)
+        time.sleep(WhatsAppMessenger.T_AFTER_CLICK)
+        return True
+
+    @staticmethod
+    def send(target: str, message: str) -> tuple:
+        """Send a WhatsApp message to target contact.
+
+        Returns:
+            (success: bool, feedback: str)
+        """
+
+        pyautogui.FAILSAFE = True
+        pyautogui.PAUSE = 0.04
+
+        # -- Step 1: Open / focus WhatsApp Web in Chrome ----------------------
+        # Strategy:
+        #   1. Find the Chrome window via win32gui + psutil (process name check)
+        #   2. Bring it to foreground
+        #   3. Cycle through tabs with Ctrl+Tab, reading the window title after
+        #      each switch — stop when title contains "WhatsApp"
+        #   4. If WhatsApp tab not found after cycling all tabs → open new tab
+        #   5. If Chrome not open at all → launch it fresh
+        jarvis_say(f"Opening WhatsApp Web for {target.title()}, Boss.", Colors.CYAN)
+
+        def _get_chrome_hwnd():
+            """Return hwnd of the first visible Chrome window, or None."""
+            try:
+                import win32gui, win32con, win32process
+                found = []
+                def cb(hwnd, _):
+                    if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd):
+                        try:
+                            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                            name = psutil.Process(pid).name().lower()
+                            if "chrome" in name:
+                                found.append(hwnd)
+                        except Exception:
+                            pass
+                win32gui.EnumWindows(cb, None)
+                return found[0] if found else None
+            except Exception as e:
+                logging.debug(f"Chrome hwnd lookup failed: {e}")
+            return None
+
+        def _chrome_title(hwnd) -> str:
+            try:
+                return win32gui.GetWindowText(hwnd)
+            except Exception:
+                return ""
+
+        def _focus_hwnd(hwnd):
+            try:
+                import win32con
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception as e:
+                logging.debug(f"SetForegroundWindow failed: {e}")
+
+        chrome_hwnd = _get_chrome_hwnd()
+
+        if chrome_hwnd:
+            _focus_hwnd(chrome_hwnd)
+            time.sleep(0.8)
+
+            # Check if the currently active tab is already WhatsApp
+            if "WhatsApp" in _chrome_title(chrome_hwnd):
+                logging.debug("WhatsApp tab already active.")
+                time.sleep(0.5)
+            else:
+                # Cycle through tabs until we find WhatsApp or exhaust all tabs
+                # Chrome shows up to ~20 tabs; we try up to 25 Ctrl+Tab presses
+                MAX_TABS = 25
+                found_wa = False
+                for i in range(MAX_TABS):
+                    pyautogui.hotkey("ctrl", "tab")
+                    time.sleep(0.35)   # wait for title to update
+                    title = _chrome_title(chrome_hwnd)
+                    logging.debug(f"Tab {i+1}: {title!r}")
+                    if "WhatsApp" in title:
+                        found_wa = True
+                        logging.debug("WhatsApp tab found and activated.")
+                        break
+
+                if not found_wa:
+                    # WhatsApp not open in any tab — open new tab
+                    logging.debug("WhatsApp tab not found — opening new tab.")
+                    pyautogui.hotkey("ctrl", "t")
+                    time.sleep(0.4)
+                    pyperclip.copy(WhatsAppMessenger.WHATSAPP_URL)
+                    pyautogui.hotkey("ctrl", "l")
+                    time.sleep(0.2)
+                    pyautogui.hotkey("ctrl", "v")
+                    time.sleep(0.2)
+                    pyautogui.press("enter")
+                    jarvis_say("Loading WhatsApp Web...", Colors.YELLOW)
+                    time.sleep(WhatsAppMessenger.T_PAGE_LOAD)
+                else:
+                    time.sleep(1.0)  # let the tab settle after switching
+        else:
+            # Chrome not open at all — launch fresh
+            SystemActions.open_url(WhatsAppMessenger.WHATSAPP_URL, browser_name="chrome")
+            jarvis_say("Waiting for WhatsApp Web to load...", Colors.YELLOW)
+            time.sleep(WhatsAppMessenger.T_PAGE_LOAD)
+
+        # -- Step 2: Reset UI state -------------------------------------------
+        pyautogui.press("escape")
+        time.sleep(0.3)
+        pyautogui.press("escape")
+        time.sleep(0.2)
+
+        # -- Step 3: Open search (Ctrl+Alt+/) ---------------------------------
+        pyautogui.hotkey("ctrl", "alt", "/")
+        time.sleep(0.8)
+        pyautogui.hotkey("ctrl", "a")
+        time.sleep(0.15)
+        pyautogui.press("delete")
+        time.sleep(0.15)
+
+        # -- Step 4: Paste contact name ---------------------------------------
+        pyperclip.copy(target)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(WhatsAppMessenger.T_SEARCH_LOAD)
+
+        # -- Step 5: Open first result ----------------------------------------
+        pyautogui.press("down")
+        time.sleep(0.5)
+        pyautogui.press("enter")
+        time.sleep(WhatsAppMessenger.T_CHAT_OPEN)
+
+        # -- Step 6: Verify chat header ---------------------------------------
+        header = WhatsAppMessenger._get_chat_header()
+        logging.debug(f"WhatsApp header: '{header}' | target: '{target}'")
+
+        if header:
+            similarity = WhatsAppMessenger._fuzzy_match(target, header)
+            logging.debug(f"WhatsApp similarity: {similarity:.2f}")
+            if similarity < 0.55:
+                jarvis_say(
+                    f"Chat opened is '{header}', not '{target}'. Aborting to avoid misfire, Boss.",
+                    Colors.RED
+                )
+                JarvisLogger.log_action({
+                    "intent": "whatsapp_send",
+                    "target": target,
+                    "success": False,
+                    "error": f"header_mismatch: expected={target}, got={header}"
+                })
+                return False, f"Contact mismatch -- opened '{header}' instead of '{target}'."
+        else:
+            logging.debug("WhatsApp: could not read chat header, proceeding cautiously")
+
+        # -- Step 7: Click the message input box (coordinate-based) ----------
+        # This is the ONLY reliable way to focus a contenteditable div in Chrome.
+        # Keyboard shortcuts (Ctrl+Shift+M, Tab) do not guarantee DOM focus.
+        WhatsAppMessenger._click_message_box()
+
+        # -- Step 8: Paste message --------------------------------------------
+        pyperclip.copy(message)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(WhatsAppMessenger.T_PASTE_SETTLE)
+
+        # Sanity check: if clipboard was overwritten by WA Web, retry
+        try:
+            if pyperclip.paste() != message:
+                pyautogui.hotkey("ctrl", "a")
+                time.sleep(0.1)
+                pyautogui.press("delete")
+                time.sleep(0.1)
+                pyperclip.copy(message)
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.4)
+        except Exception:
+            pass
+
+        # -- Step 9: Send -----------------------------------------------------
+        pyautogui.press("enter")
+        time.sleep(WhatsAppMessenger.T_SEND_CONFIRM)
+
+        # -- Step 10: Confirm -------------------------------------------------
+        jarvis_say(f"Message sent to {target.title()}, Boss.", Colors.GREEN)
+        JarvisLogger.log_action({
+            "intent": "whatsapp_send",
+            "target": target,
+            "message_length": len(message),
+            "header_verified": bool(header),
+            "success": True
+        })
+        return True, f"Message sent to {target.title()}."
+
+
 
 class MediaController:
     """State-aware media control system that tracks context and applies platform-specific controls.
@@ -2694,7 +3591,7 @@ class ActionExecutor:
     }
     
     # Shared keywords for UI highlighting
-    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "mute", "unmute", "silence", "volume", "increase volume", "decrease volume", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings")
+    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "mute", "unmute", "silence", "volume", "increase volume", "decrease volume", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings", "reply", "send message", "whatsapp")
 
     # # NEW: Central Response Map
     COMMAND_FEEDBACK = {
@@ -2729,6 +3626,31 @@ class ActionExecutor:
                 jarvis_say("No previous app found in memory.", Colors.RED)
             return
 
+        # # NEW: WhatsApp Messaging
+        # Triggers on: "reply to X on whatsapp that ...", "send message to X on whatsapp that ...",
+        #              "whatsapp X that ...", "reply to X that ..."
+        # IMPORTANT: "open whatsapp" / "open whatsapp app" must NOT match here —
+        # those are open commands and must fall through to the open handler below.
+        is_whatsapp_cmd = (
+            (cmd_lower.startswith("reply to") and "that" in cmd_lower) or
+            (cmd_lower.startswith("send") and "whatsapp" in cmd_lower and "that" in cmd_lower) or
+            (cmd_lower.startswith("whatsapp") and "that" in cmd_lower)
+        )
+        if is_whatsapp_cmd:
+            parsed = CommandParser.parse_whatsapp(command)
+            if not parsed["valid"]:
+                jarvis_say(
+                    "Couldn't parse that. Try: 'reply to [name] on whatsapp that [message]', Boss.",
+                    Colors.YELLOW
+                )
+                return
+            target  = parsed["target"]
+            message = parsed["message"]
+            success, feedback = WhatsAppMessenger.send(target, message)
+            if not success:
+                jarvis_say(f"I couldn't confirm the contact — {feedback}", Colors.RED)
+            return
+
         # # NEW: Voice Control — Mute/Unmute
         if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet"):
             mute_voice()
@@ -2744,50 +3666,38 @@ class ActionExecutor:
 
         # # NEW: Volume Control — Increase/Decrease
         if cmd_lower.startswith(("increase volume", "volume up", "raise volume")):
-            # Extract percentage if specified
-            import re
-            match = re.search(r'(\d+)\s*%?', cmd_lower)
-            percent = int(match.group(1)) if match else 10
-            
+            percent = _extract_percent(cmd_lower)
             success, _, message = SystemActions.increase_volume(percent)
             if success:
-                jarvis_say(f"Volume increased, Boss.", Colors.GREEN)
+                jarvis_say("Volume increased, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"command": command, "intent": "increase_volume", "percent": percent, "success": True})
             else:
-                jarvis_say(f"Could not increase volume, Boss.", Colors.RED)
+                jarvis_say("Could not increase volume, Boss.", Colors.RED)
                 JarvisLogger.log_action({"command": command, "intent": "increase_volume", "success": False, "error": message})
             return
-        
+
         if cmd_lower.startswith(("decrease volume", "volume down", "lower volume", "reduce volume")):
-            # Extract percentage if specified
-            import re
-            match = re.search(r'(\d+)\s*%?', cmd_lower)
-            percent = int(match.group(1)) if match else 10
-            
+            percent = _extract_percent(cmd_lower)
             success, _, message = SystemActions.decrease_volume(percent)
             if success:
-                jarvis_say(f"Volume decreased, Boss.", Colors.GREEN)
+                jarvis_say("Volume decreased, Boss.", Colors.GREEN)
                 JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "percent": percent, "success": True})
             else:
-                jarvis_say(f"Could not decrease volume, Boss.", Colors.RED)
+                jarvis_say("Could not decrease volume, Boss.", Colors.RED)
                 JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "success": False, "error": message})
             return
-        
+
         if cmd_lower.startswith(("set volume", "volume")):
-            # Extract percentage
-            import re
-            match = re.search(r'(\d+)\s*%?', cmd_lower)
-            if match:
-                level = int(match.group(1))
+            level = _extract_percent(cmd_lower, default=0)
+            if level:
                 success = SystemActions.set_volume(level)
                 if success:
-                    jarvis_say(f"Volume adjusted, Boss.", Colors.GREEN)
+                    jarvis_say("Volume adjusted, Boss.", Colors.GREEN)
                     JarvisLogger.log_action({"command": command, "intent": "set_volume", "level": level, "success": True})
                 else:
                     jarvis_say("Could not set volume, Boss.", Colors.RED)
                     JarvisLogger.log_action({"command": command, "intent": "set_volume", "success": False})
             else:
-                # No number provided - just acknowledge
                 jarvis_say("Please specify a volume level, Boss.", Colors.YELLOW)
             return
 
@@ -2843,22 +3753,25 @@ class ActionExecutor:
             target = parsed["app"]
             browser = parsed["browser"]
             is_browser = parsed["force_browser"]
+            skip_files = parsed["skip_files"]
 
             # # NEW: Debug log
             logging.debug(f"CommandParser: {parsed}")
 
-            # # UPDATED: URL-aware feedback; local-app-aware feedback
+            # # UPDATED: Only show feedback for URLs or forced browser opens
+            # Let SystemActions.open_app() handle feedback for files/apps
             if SystemActions.is_url(target.lower()):
                 display = SystemActions.normalize_url(target)
                 feedback = f"Opening {display}, Boss."
-            elif not is_browser and LocalAppCache.find(target.lower()):
-                feedback = f"Opening {target.capitalize()} locally, Boss."
-            else:
+                jarvis_say(feedback, Colors.CYAN)
+            elif is_browser:
+                # User explicitly wants browser
                 feedback = ActionExecutor.COMMAND_FEEDBACK["open"].format(
                     app=target.capitalize()) if target else "Opening your request, Boss."
-            jarvis_say(feedback, Colors.CYAN)
+                jarvis_say(feedback, Colors.CYAN)
+            # Otherwise, let open_app() provide feedback
 
-            SystemActions.open_app(target, force_browser=is_browser, browser_name=browser)
+            SystemActions.open_app(target, force_browser=is_browser, browser_name=browser, skip_files=skip_files)
 
             # # NEW: Track browser and app usage (behavior tracking)
             if memory:
@@ -2961,7 +3874,6 @@ class ActionExecutor:
                 success, message = MediaController.execute_control(action, memory=memory)
                 
                 if success:
-                    # Generate feedback
                     feedback_map = {
                         "pause": "Pausing playback, Boss.",
                         "resume": "Resuming playback, Boss.",
@@ -2972,22 +3884,21 @@ class ActionExecutor:
                         "prev": "Going back to previous track, Boss."
                     }
                     jarvis_say(feedback_map.get(action, f"{action.capitalize()} executed, Boss."), Colors.GREEN)
-                    
                     JarvisLogger.log_action({
                         "command": command,
                         "intent": "media_control",
                         "action": action,
                         "success": True
                     })
+                    # Minimize the media window so it plays in the background
+                    MediaSearcher._minimize_media_window()
                 else:
-                    # Handle specific error messages
                     if "already" in message.lower():
                         jarvis_say(message, Colors.YELLOW)
                     elif "no active media" in message.lower():
                         jarvis_say("No active media detected, Boss.", Colors.YELLOW)
                     else:
                         jarvis_say(f"Could not {action}: {message}", Colors.RED)
-                    
                     JarvisLogger.log_action({
                         "command": command,
                         "intent": "media_control",
@@ -3607,7 +4518,6 @@ class SchedulerEngine:
         Returns:
             (task_command, days_csv, day_keyword, time_str, cleaned_text)
         """
-        import re as _re
         
         # Step 1: Extract time (most specific pattern)
         time_patterns = [
@@ -3618,7 +4528,7 @@ class SchedulerEngine:
         time_str = None
         time_match = None
         for pattern in time_patterns:
-            match = _re.search(pattern, text)
+            match = re.search(pattern, text)
             if match:
                 time_str = match.group(1).strip()
                 time_match = match
@@ -3643,7 +4553,7 @@ class SchedulerEngine:
                 days_csv = SchedulerEngine.SPECIAL_DAYS[key]
                 day_keyword = key
                 # Remove the keyword from text (case-insensitive)
-                pattern = _re.compile(_re.escape(key), _re.IGNORECASE)
+                pattern = re.compile(re.escape(key), re.IGNORECASE)
                 text_without_day = pattern.sub('', text_without_day).strip()
                 break
         
@@ -3654,7 +4564,7 @@ class SchedulerEngine:
                 if day_name in lower and code not in days_found:
                     days_found.append(code)
                     # Remove day name from text (case-insensitive)
-                    pattern = _re.compile(r'\b' + _re.escape(day_name) + r'\b', _re.IGNORECASE)
+                    pattern = re.compile(r'\b' + re.escape(day_name) + r'\b', re.IGNORECASE)
                     text_without_day = pattern.sub('', text_without_day).strip()
             
             if days_found:
@@ -3663,11 +4573,11 @@ class SchedulerEngine:
         # Step 3: Remove common prepositions/connectors
         connectors = ['at', 'on', 'for', 'every', 'the']
         for connector in connectors:
-            pattern = _re.compile(r'\b' + _re.escape(connector) + r'\b', _re.IGNORECASE)
+            pattern = re.compile(r'\b' + re.escape(connector) + r'\b', re.IGNORECASE)
             text_without_day = pattern.sub('', text_without_day).strip()
         
         # Step 4: Clean up multiple spaces
-        task_command = _re.sub(r'\s+', ' ', text_without_day).strip()
+        task_command = re.sub(r'\s+', ' ', text_without_day).strip()
         
         if not task_command:
             return None, None, None, None, text
@@ -3763,8 +4673,7 @@ class SchedulerEngine:
         """
         # Normalise: uppercase, replace dots, insert space before AM/PM if missing
         raw = raw.strip().upper().replace(".", ":")
-        import re as _re
-        raw = _re.sub(r'(\d)(AM|PM)', r'\1 \2', raw)  # "9:30PM" → "9:30 PM"
+        raw = re.sub(r'(\d)(AM|PM)', r'\1 \2', raw)  # "9:30PM" → "9:30 PM"
 
         formats = [
             "%I:%M %p",   # 9:30 PM
@@ -3799,6 +4708,9 @@ class JarvisEngine:
 
         # # NEW: Build local app cache at startup (runs once, non-blocking)
         threading.Thread(target=LocalAppCache.build, daemon=True).start()
+        
+        # # NEW: Build file opener cache at startup (runs once, non-blocking)
+        threading.Thread(target=FileOpener.build, daemon=True).start()
 
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
@@ -3912,7 +4824,6 @@ class JarvisEngine:
             return
 
         # -- Routine editing (fuzzy matching) ----------------------------------
-        import re
         remove_pattern = r'remove\s+"([^"]+)"\s+from\s+(?:routine\s+)?(.+)'
         remove_match = re.search(remove_pattern, cmd_lower)
         if remove_match:
@@ -4059,38 +4970,29 @@ class JarvisEngine:
             jarvis_say(fast_chat)
             return
 
-        # -- Search intercept --------------------------------------------------
-        if SearchManager.is_search_query(cmd_lower):
-            # Run AI routing FIRST to check if this is a query that needs URL automation
-            ai_data_pre = IntentRouter.route(command)
-            if QueryAutomation.should_automate(ai_data_pre):
-                # Let it fall through to LAYER 1 for QueryAutomation to handle
-                pass
-            else:
-                jarvis_say("Searching the web, Boss...", Colors.CYAN)
-                context = SearchManager.fetch_realtime_info(command)
-                if context:
-                    response = SearchManager.generate_search_response(command, context)
-                    jarvis_say(response, Colors.MAGENTA)
-                else:
-                    jarvis_say("No recent data found, Boss. Here's what I know...", Colors.YELLOW)
-                    response = ChatManager.generate_ai_response(command)
-                    jarvis_say(response, Colors.MAGENTA)
-                JarvisLogger.log_action({"command": command, "intent": "web_search", "success": bool(context)})
-                return
-
         # =======================================================================
-        # LAYER 1: INTENT-FIRST ROUTING (AI → Confidence Check → Rule Fallback)
+        # LAYER 1: MANUAL COMMAND DETECTION (HIGHEST PRIORITY - BEFORE AI & SEARCH)
         # =======================================================================
+        # IMPORTANT: This MUST come before the search intercept.
+        # Words like "latest", "video", "song" appear in both media commands
+        # AND search keywords — media commands must win.
+        # e.g. "play pahul walia latest video" contains "latest" (search keyword)
+        #      but it's a media command and must execute directly, not web search.
         
-        # Check if it's a manual keyword command (instant execution path)
+        # Media commands: detected by starting keyword (deterministic)
+        media_keywords = ("play", "song", "video", "music")
+        is_media_command = any(cmd_lower.startswith(kw) for kw in media_keywords)
+        
+        # Full manual keyword check (apps, system, routines, etc.)
         manual_keywords = ActionExecutor.MANUAL_KEYWORDS
         is_manual_command = (cmd_lower.startswith(manual_keywords) or 
                             cmd_lower in manual_keywords or 
-                            "open it again" in cmd_lower)
+                            "open it again" in cmd_lower or
+                            is_media_command or
+                            "whatsapp" in cmd_lower)  # WhatsApp commands always manual
         
         if is_manual_command:
-            # Direct execution for known manual commands
+            # Direct execution — NO search, NO AI
             ActionExecutor.execute_manual(self.current_context, command, memory=self.memory)
             
             import random
@@ -4098,6 +5000,24 @@ class JarvisEngine:
                 JarvisLearner.update_preferences_from_logs(self.memory)
             return
 
+        # -- Search intercept (only reached if NOT a manual/media command) -----
+        if SearchManager.is_search_query(cmd_lower):
+            # Run AI routing FIRST to check if this is a query that needs URL automation
+            ai_data_pre = IntentRouter.route(command)
+            if QueryAutomation.should_automate(ai_data_pre):
+                # Let it fall through to LAYER 2 for QueryAutomation to handle
+                pass
+            else:
+                jarvis_say("Searching the web, Boss...", Colors.CYAN)
+                response = SearchManager.answer_with_realtime(command)
+                jarvis_say(response, Colors.MAGENTA)
+                JarvisLogger.log_action({"command": command, "intent": "web_search", "success": True})
+                return
+
+        # =======================================================================
+        # LAYER 2: AI ROUTING (ONLY IF NOT A MANUAL COMMAND)
+        # =======================================================================
+        
         # For everything else: AI Intent Router
         response = None
         action_to_take = None
@@ -4118,16 +5038,18 @@ class JarvisEngine:
         
         # # NEW: Execute query automation (opens relevant platforms)
         if query_to_automate:
-            # First, provide AI answer
-            jarvis_say("Let me answer that for you, Boss...", Colors.CYAN)
-            ai_answer = ChatManager.generate_ai_response(command)
+            # Answer first with live data, then open platforms
+            entities = query_to_automate.get("entities", {})
+            query_text = entities.get("query_text", command)
+            jarvis_say("Let me get that for you, Boss...", Colors.CYAN)
+            ai_answer = SearchManager.answer_with_realtime(query_text)
             jarvis_say(ai_answer, Colors.MAGENTA)
             
-            # Then, open relevant platforms for further exploration
-            time.sleep(1)  # Brief pause between answer and opening
-            QueryAutomation.execute_automation(query_to_automate, memory=self.memory)
+            # Open platforms only if open_platforms flag is set
+            if query_to_automate.get("open_platforms", True):
+                time.sleep(1)
+                QueryAutomation.execute_automation(query_to_automate, memory=self.memory)
             
-            # Log the action
             JarvisLogger.log_action({
                 "command": command,
                 "intent": "query_automation_with_answer",
@@ -4139,7 +5061,19 @@ class JarvisEngine:
             jarvis_say(response)
             if ai_data.get("type") == "chat":
                 JarvisLogger.log_action({"command": command, "intent": "chat", "success": True})
-            
+        else:
+            # Final fallback — check if this needs real-time data even though
+            # it didn't hit the search intercept (e.g. "bitcoin price", "ipl score")
+            if SearchManager.needs_realtime(command):
+                jarvis_say("Fetching that for you, Boss...", Colors.CYAN)
+                rt_response = SearchManager.answer_with_realtime(command)
+                jarvis_say(rt_response, Colors.MAGENTA)
+                JarvisLogger.log_action({"command": command, "intent": "realtime_answer", "success": True})
+            else:
+                fallback = ChatManager.generate_ai_response(command)
+                jarvis_say(fallback)
+                JarvisLogger.log_action({"command": command, "intent": "chat_fallback", "success": True})
+
         JarvisLearner.update_preferences_from_logs(self.memory)
 
     def start(self):
@@ -4288,6 +5222,12 @@ if __name__ == "__main__":
                 # Wait for farewell to finish speaking before exit
                 time.sleep(4)
                 break
-            if user_input: jarvis.handle_command(user_input)
+            if user_input: 
+                jarvis.handle_command(user_input)
+                # Check if logout command was issued (e.g., "goodnight jarvis")
+                if not jarvis.running:
+                    # Logout command already displayed its message, just exit
+                    time.sleep(2)  # Brief pause for voice to finish
+                    break
     except KeyboardInterrupt:
         jarvis.stop()

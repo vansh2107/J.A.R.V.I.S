@@ -33,6 +33,13 @@ JARVIS: [AI provides summary]
 > pause
 ```
 
+### 📁 [File & Folder Opening](docs/FILE_OPENER.md)
+```bash
+> open jarvis.py
+> open downloads
+> open d drive
+```
+
 ### 🔄 [Routines](docs/ROUTINES.md)
 ```bash
 > set routine work mode
@@ -83,6 +90,7 @@ ollama run tinyllama  # Offline fallback
 
 - **[Query Automation](docs/QUERY_AUTOMATION.md)** — Automatic platform opening
 - **[Media Controls](docs/MEDIA_CONTROLS.md)** — Play music, open apps
+- **[File Opener](docs/FILE_OPENER.md)** — Open files and folders
 - **[Routines](docs/ROUTINES.md)** — Automate command sequences
 - **[Scheduling](docs/SCHEDULING.md)** — Schedule commands
 - **[Behavior Tracking](docs/BEHAVIOR_TRACKING.md)** — Habit learning
@@ -99,8 +107,10 @@ ollama run tinyllama  # Offline fallback
 play <song>                    # Play on YouTube/Spotify
 pause / resume                 # Control playback
 
-# Apps
+# Apps & Files
 open <app/url>                 # Launch app or website
+open <file>                    # Open file or folder
+open <name> app                # Force app (skip file search)
 close <app>                    # Terminate app
 
 # Routines
