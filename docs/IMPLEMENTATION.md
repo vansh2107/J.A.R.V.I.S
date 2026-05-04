@@ -1,391 +1,349 @@
-# Query Automation System: Implementation Summary
+# Implementation Reference
 
-## ✅ Mission Accomplished
-
-Successfully built an **intent-aware automation system** that automatically opens relevant platforms for information queries while completely ignoring command-based inputs.
+Technical implementation details for all JARVIS systems.
 
 ---
 
-## 🎯 What Was Built
+## Command Execution Pipeline
 
-### 1. Enhanced Intent Classification
-- **Before:** Only "command" and "chat" types
-- **After:** Added "query" type with category detection
-- **Categories:** news, social, local, general
-
-### 2. Query Automation Engine
-- **New Class:** `QueryAutomation`
-- **Methods:** `should_automate()`, `execute_automation()`
-- **Logic:** Confidence-based decision making (≥85%)
-
-### 3. Platform Routing System
-- **News queries** → Google News + YouTube
-- **Social queries** → Instagram
-- **Local queries** → Google Maps
-- **General queries** → Google Search
-
-### 4. Seamless Integration
-- **Zero conflicts** with existing commands
-- **Commands take precedence** over automation
-- **Backward compatible** — all old features work
-
----
-
-## 📊 Test Results
-
-### Intent Classification Tests
-✅ **9/9 tests passing**
-- Commands correctly identified (no automation)
-- Queries correctly identified (automation triggered)
-- Low confidence queries skipped
-
-### Confidence Threshold Tests
-✅ **7/7 tests passing**
-- ≥85% confidence → automate
-- <85% confidence → skip
-
-### Platform Mapping Tests
-✅ **4/4 categories validated**
-- News → Google News + YouTube
-- Social → Instagram
-- Local → Google Maps
-- General → Google Search
-
-**Overall:** ✅ 20/20 tests passing (100%)
-
----
-
-## 🔧 Technical Changes
-
-### Files Modified
-
-#### 1. jarvis.py
-**Lines Added:** ~200
-
-**Changes:**
-- Enhanced `IntentRouter.route()` with query detection
-- Added `QueryAutomation` class (2 methods)
-- Integrated automation into `JarvisEngine.process_command()`
-- Updated AI prompt with command vs query examples
-
-**Key Code:**
 ```python
-# Enhanced classification
-if QueryAutomation.should_automate(ai_data):
-    query_to_automate = ai_data
-elif ai_data.get("type") == "command":
-    action_to_take = ai_data
+# JarvisEngine.handle_command(command)
 
-# Execute automation
-if query_to_automate:
-    QueryAutomation.execute_automation(query_to_automate, memory=self.memory)
+# Layer 0: Special commands (no AI)
+if BehaviorTracker.is_logout_command(cmd_lower): ...
+BehaviorTracker.track_command(memory, command)
+memory.last_command = command
+
+# Routine management
+if cmd_lower.startswith("set routine"): ...
+if cmd_lower.startswith("activate"): ...
+if cmd_lower.startswith("list routines"): ...
+if cmd_lower.startswith("delete routine"): ...
+# Routine editing (remove/update/add step)
+# Scheduler (schedule/list scheduled/delete scheduled)
+
+# Fast chat (greetings)
+fast_chat = ChatManager.get_fast_response(cmd_lower)
+
+# Layer 1: Manual detection (deterministic, no AI)
+media_keywords = ("play", "song", "video", "music")
+is_media_command = any(cmd_lower.startswith(kw) for kw in media_keywords)
+is_manual_command = cmd_lower.startswith(MANUAL_KEYWORDS) or is_media_command
+
+if is_manual_command:
+    ActionExecutor.execute_manual(context, command, memory)
+    # Post-execution suggestion
+    _suggestion = SuggestionEngine.generate(memory, intent, {})
+    if _suggestion: jarvis_say(format_suggestion(_suggestion), Colors.MAGENTA)
+    JarvisLearner.update_preferences_from_logs(memory)  # 1-in-3
+    return
+
+# Layer 1.5: Search intercept
+if SearchManager.is_search_query(cmd_lower):
+    ai_data_pre = IntentRouter.route(command)
+    if not QueryAutomation.should_automate(ai_data_pre):
+        response = SearchManager.answer_with_realtime(command)
+        jarvis_say(response, Colors.MAGENTA)
+        return
+
+# Layer 2: AI routing
+with LoadingAnimation():
+    ai_data = IntentRouter.route(command)
+    if QueryAutomation.should_automate(ai_data): query_to_automate = ai_data
+    elif ai_data["type"] == "command" and confidence > 60: action_to_take = ai_data
+    elif ai_data["type"] == "chat": response = ChatManager.generate_ai_response(command)
+    else: response = ChatManager.get_response(command, context)
+
+# Execute
+if query_to_automate: ...  # AI answer + platform opening
+elif action_to_take: ActionExecutor.execute(context, command, ai_data, memory)
+elif response: jarvis_say(response)
+else: # realtime fallback or chat fallback
+
+# Post-execution suggestion (AI path)
+if action_to_take or query_to_automate:
+    _suggestion = SuggestionEngine.generate(memory, ai_intent, ai_entities)
+    if _suggestion: jarvis_say(format_suggestion(_suggestion), Colors.MAGENTA)
+
+JarvisLearner.update_preferences_from_logs(memory)
 ```
 
 ---
 
-#### 2. README.md
-**Section Added:** Query Automation
+## Intent Router
 
-**Content:**
-- Feature overview
-- Example queries
-- Platform mapping table
-- Link to full documentation
+### AI Prompt Structure
 
----
-
-#### 3. test_query_automation.py (NEW)
-**Lines:** 400+
-
-**Coverage:**
-- Intent classification tests
-- Confidence threshold tests
-- Platform mapping validation
-- Command vs query distinction
-
----
-
-#### 4. QUERY_AUTOMATION_SYSTEM.md (NEW)
-**Lines:** 600+
-
-**Content:**
-- Complete technical documentation
-- Architecture details
-- Usage examples
-- Design principles
-
----
-
-#### 5. QUERY_AUTOMATION_EXAMPLES.md (NEW)
-**Lines:** 500+
-
-**Content:**
-- Real-world scenarios
-- Before/after comparisons
-- Performance metrics
-- User stories
-
----
-
-## 🧠 Design Decisions
-
-### 1. Why 85% Confidence Threshold?
-**Rationale:**
-- High precision over recall
-- Avoid false positives
-- Build user trust
-- Better to skip than act incorrectly
-
-**Alternative Considered:** 75% threshold
-**Rejected Because:** Too many false positives in testing
-
----
-
-### 2. Why Category-Based Routing?
-**Rationale:**
-- Different query types need different platforms
-- News benefits from multiple sources (News + YouTube)
-- Local queries need maps
-- Social queries need native platforms
-
-**Alternative Considered:** Always open Google
-**Rejected Because:** Not optimal for all query types
-
----
-
-### 3. Why Maximum 2 Tabs?
-**Rationale:**
-- Avoid tab explosion
-- Focus on quality over quantity
-- Reduce cognitive load
-- Faster loading
-
-**Alternative Considered:** Open 5+ tabs
-**Rejected Because:** Overwhelming, slow, unnecessary
-
----
-
-### 4. Why No User Confirmation?
-**Rationale:**
-- High confidence (≥85%) means low error rate
-- Confirmation adds friction
-- Goal is seamless automation
-- User can always close tabs
-
-**Alternative Considered:** Ask before opening
-**Rejected Because:** Defeats purpose of automation
-
----
-
-## 📈 Performance Impact
-
-### Speed Improvements
-- **News queries:** 15x faster (30s → 2s)
-- **Local queries:** 10x faster (20s → 2s)
-- **Social queries:** 7x faster (15s → 2s)
-- **General queries:** 5x faster (10s → 2s)
-
-**Average:** 10x faster across all query types
-
----
-
-### Step Reduction
-- **Before:** 3-6 manual steps per query
-- **After:** 1 step (just ask JARVIS)
-- **Reduction:** 67-83% fewer steps
-
----
-
-### User Experience
-- **Friction:** ↓ 80%
-- **Convenience:** ↑ 100%
-- **Accuracy:** ↑ 95% (automated platform selection)
-
----
-
-## 🎯 Success Criteria (All Met)
-
-✅ **Clearly distinguishes between commands and queries**
-- Commands: type="command" → execute internally
-- Queries: type="query" → trigger automation
-
-✅ **Triggers external platform actions only for query-type inputs**
-- Commands never trigger automation
-- Only queries with intent="information_query" automate
-
-✅ **Selects appropriate platforms based on query category**
-- News → Google News + YouTube
-- Social → Instagram
-- Local → Google Maps
-- General → Google Search
-
-✅ **Limits actions to relevant, minimal output**
-- Maximum 1-2 tabs per query
-- Category-specific platform selection
-
-✅ **Ensures high confidence before execution**
-- 85% threshold enforced
-- Low confidence queries skipped
-
-✅ **Integrates seamlessly with existing command logic**
-- Zero conflicts
-- Commands take precedence
-- Backward compatible
-
----
-
-## 🔄 Integration Flow
+The prompt instructs the AI to return **only** a JSON object with these fields:
 
 ```
-User Input
-    ↓
-Manual Command Check (play, open, close, etc.)
-    ↓ [if not manual]
-AI Intent Router
-    ↓
-Intent Classification
-    ├─ command → Execute internally
-    ├─ query → Check confidence
-    │           ├─ ≥85% → Trigger automation
-    │           └─ <85% → Skip
-    └─ chat → Generate response
+type: "command" | "query" | "chat"
+intent: "open_app" | "play_song" | "media_control" | "system_action" |
+        "get_system_info" | "get_weather" | "information_query" |
+        "translate" | "analyze_data" | "none"
+intent_type: "real_time" | "factual" | "explanation" | "entertainment"  (query only)
+open_platforms: true | false  (query only)
+entities: { app, song, platform, browser, info_type, location,
+            query_text, query_category, text, target_language, file }
+confidence: 0-100
+```
+
+### Provider Auto-Detection
+
+```python
+api_key = os.getenv("XAI_API_KEY")
+if api_key.startswith("gsk_"):
+    endpoint = "https://api.groq.com/openai/v1/chat/completions"
+    model = "llama-3.3-70b-versatile"
+else:
+    endpoint = "https://api.x.ai/v1/chat/completions"
+    model = "grok-beta"
+```
+
+### Fallback Chain
+
+```
+Primary AI (Groq/Grok)
+    ↓ [429 or failure]
+Ollama TinyLlama (localhost:11434)
+    ↓ [unavailable]
+{"type": "fallback", "confidence": 0}
 ```
 
 ---
 
-## 🧪 Testing Strategy
+## ActionExecutor.execute() — Intent Handlers
 
-### Unit Tests
-- Intent classification logic
-- Confidence threshold enforcement
-- Platform category mapping
-
-### Integration Tests
-- End-to-end automation flow
-- Command vs query distinction
-- Memory integration
-
-### Manual Tests
-- Real-world query examples
-- Edge cases (ambiguous inputs)
-- Performance validation
-
-**Result:** All tests passing, ready for production
+```python
+if intent == "open_app":      SystemActions.open_app(app, browser)
+if intent == "play_song":     MediaSearcher.play_song(song, platform, browser)
+if intent == "get_system_info": SystemActions.get_time_info(info_type)
+if intent == "get_weather":   SystemActions.get_weather_info(location)
+if intent == "translate":     TranslationEngine.translate(text, target)
+if intent == "analyze_data":  DataAnalyzer.load_file() → analyze() → chart() → predict()
+# Fallback: ActionExecutor.execute_manual() rule-based path
+```
 
 ---
 
-## 📚 Documentation
+## resolve_browser() Rule
 
-### User Documentation
-- **README.md** — Quick start guide
-- **QUERY_AUTOMATION_EXAMPLES.md** — Real-world examples
+```python
+def resolve_browser(intent: str, entities: dict) -> str:
+    if entities.get("browser"):   return entities["browser"]
+    if intent == "play_song":     return "brave"
+    return "chrome"
+```
 
-### Technical Documentation
-- **QUERY_AUTOMATION_SYSTEM.md** — Complete architecture
-- **IMPLEMENTATION_SUMMARY.md** — This file
-
-### Test Documentation
-- **test_query_automation.py** — Automated test suite
-
-**Total:** 2000+ lines of documentation
-
----
-
-## 🚀 Deployment Checklist
-
-✅ Code implemented and tested  
-✅ All tests passing (20/20)  
-✅ Documentation complete  
-✅ Backward compatibility verified  
-✅ No breaking changes  
-✅ Performance validated  
-✅ Edge cases handled  
-✅ Error handling in place  
-✅ Logging integrated  
-✅ Ready for production
+Applied in:
+- Manual `play` handler
+- AI `play_song` handler
+- `QueryAutomation.execute_automation()`
 
 ---
 
-## 🎓 Lessons Learned
+## TranslationEngine
 
-### 1. Intent Understanding > Keyword Matching
-Don't rely on "what", "how", "where" keywords. Analyze full context.
+```python
+# Endpoint: translate.googleapis.com/translate_a/single
+# No API key required (gtx client)
+# sl=auto → source language auto-detected
+# Returns: (translated_text, detected_lang_code)
 
-### 2. Confidence Matters
-High threshold (85%) prevents false positives and builds trust.
-
-### 3. Less is More
-1-2 relevant tabs > 10 random tabs.
-
-### 4. Context is King
-Same words, different intent: "open maps" vs "maps of india"
-
-### 5. Seamless Integration
-New features should enhance, not disrupt, existing functionality.
+TranslationEngine.LANG_CODES  # 60+ language name → BCP-47 code mappings
+TranslationEngine._resolve_lang_code("hindi") → "hi"
+TranslationEngine.translate("hello", "hindi") → ("नमस्ते", "en")
+```
 
 ---
 
-## 🔮 Future Enhancements
+## DataAnalyzer
 
-### Potential Improvements
-1. **Multi-language support** — Detect query language
-2. **Personalized platforms** — Learn user preferences
-3. **Smart tab reuse** — Reuse existing tabs when possible
-4. **Result preview** — Show snippet before opening
-5. **Voice confirmation** — Optional announcement
-6. **Custom categories** — User-defined query types
-7. **Platform preferences** — User can set preferred platforms
+```python
+# Guards
+_DATA_LIBS_AVAILABLE = True  # False if pandas/matplotlib/sklearn missing
 
-### Not Planned (By Design)
-- ❌ Lower confidence threshold (precision > recall)
-- ❌ More than 2 tabs (avoid tab explosion)
-- ❌ User confirmation (defeats automation purpose)
+# Methods
+DataAnalyzer.load_file(path)          # pd.read_csv() or pd.read_excel()
+DataAnalyzer.analyze(df)              # insights list + numeric_cols list
+DataAnalyzer.generate_chart(df, cols) # matplotlib Agg → chart.png
+DataAnalyzer.predict(df, cols)        # LinearRegression, min 5 rows
+```
 
 ---
 
-## 📊 Code Metrics
+## SuggestionEngine
 
-### Lines of Code
-- **jarvis.py:** +200 lines
-- **Tests:** +400 lines
-- **Documentation:** +2000 lines
-- **Total:** +2600 lines
+```python
+# Class-level state
+SuggestionEngine.last_suggestion = None  # prevents back-to-back repeats
 
-### Complexity
-- **Cyclomatic Complexity:** Low (simple decision trees)
-- **Maintainability:** High (clear separation of concerns)
-- **Testability:** High (100% test coverage)
+# Suggestion sources (priority order)
+# 1. App chaining: open whatsapp → suggest open instagram (if freq > 3)
+# 2. Music preference: not play_song → suggest fav song
+# 3. Top command: most frequent command in history
+# 4. Time-based: 22:00–02:00 → suggest "play music"
 
-### Performance
-- **Latency:** <2s (AI classification + browser open)
-- **Memory:** Minimal (no caching, stateless)
-- **CPU:** Low (only during classification)
+SuggestionEngine.generate(memory, last_intent, entities) → str | None
+format_suggestion(text) → str  # random JARVIS-tone phrase
+```
 
 ---
 
-## ✅ Final Status
+## daily_briefing()
 
-**Status:** ✅ Complete and Production-Ready  
-**Test Coverage:** ✅ 100% (20/20 tests pass)  
-**Documentation:** ✅ Complete (2000+ lines)  
-**Backward Compatible:** ✅ Yes  
-**Breaking Changes:** ❌ None  
-**Performance:** ✅ 10x faster than manual  
-**User Experience:** ✅ Seamless and intuitive  
+```python
+def daily_briefing(memory):
+    # Called from BehaviorTracker.handle_daily_start()
+    # Runs only on first launch of the day (gated by last_active_date)
+    
+    # Section 1: Weather (capped 400 chars)
+    SearchManager.answer_with_realtime("weather today Ahmedabad")
+    
+    # Section 2: News (capped 500 chars)
+    SearchManager.answer_with_realtime("latest news India today")
+    
+    # Section 3: Trending (capped 300 chars)
+    SearchManager.answer_with_realtime("trending topics India today")
+    
+    # Each section: try/except, INSUFFICIENT_DATA check, fallback message
+```
 
 ---
 
-## 🎉 Conclusion
+## WhatsAppMessenger
 
-Successfully built an intelligent automation system that:
-- **Understands** user intent (command vs query)
-- **Decides** when to act (confidence-based)
-- **Selects** the right platform (category-based)
-- **Opens** results automatically (seamless UX)
-- **Avoids** errors (high precision)
+```python
+# Timing constants
+T_PAGE_LOAD    = 10s   # fresh WA Web load
+T_SEARCH_LOAD  = 3.0s  # search results
+T_CHAT_OPEN    = 3.5s  # chat panel render
+T_AFTER_CLICK  = 0.5s  # after message box click
+T_PASTE_SETTLE = 0.4s  # after Ctrl+V
+T_SEND_CONFIRM = 1.5s  # after Enter
 
-**The Result:** JARVIS now feels like a true AI assistant that understands what you want and acts intelligently, not just a command executor.
+# Verification
+# Chrome window title: "<contact> - WhatsApp"
+# difflib similarity ≥ 55% required
+# Abort if mismatch — never send to wrong contact
 
-**User Impact:** 10x faster information access, 73% fewer steps, zero friction.
+# Message box focus
+# Coordinate-based click (only reliable method for contenteditable div)
+# x = win_left + 70% of win_width
+# y = win_top  + 92% of win_height
+```
 
-**Mission:** ✅ Accomplished
+---
+
+## RoutineEngine Storage
+
+```json
+{
+  "work mode": {
+    "name": "work mode",
+    "display_name": "Work Mode",
+    "steps": [
+      {"cmd": "open brave", "delay": 1},
+      {"cmd": "play lofi hip hop", "delay": 1}
+    ],
+    "created": "2026-05-04T14:00:00",
+    "modified": "2026-05-04T14:00:00"
+  }
+}
+```
+
+Fuzzy matching threshold: 60% for routine names, 40% for step text.
+
+---
+
+## SchedulerEngine
+
+```python
+# Task naming: JARVIS_ + first 40 chars of command (spaces → underscores)
+# Schedule types:
+#   days=None          → /sc once
+#   day_keyword=daily  → /sc daily
+#   days=MON,TUE,...   → /sc weekly /d <days>
+
+# Execution:
+# python jarvis.py --run "<command>"
+# Voice disabled in --run mode
+```
+
+---
+
+## RateLimiter
+
+```python
+# Limits: RPM=30, TPM=12000, RPD=1000, TPD=100000
+# Token estimation: len(text.split()) * 1.5 + 300
+# Daily reset: checks last_reset_date on every call
+# Fallback: Ollama TinyLlama on limit hit
+```
+
+---
+
+## LocalAppCache
+
+```python
+# Scans at startup in background thread
+# Paths: Program Files, Program Files (x86), AppData Start Menu,
+#        ProgramData Start Menu, LocalAppData Programs, WindowsApps
+# Skips: resources, locales, assets, cache, logs, crashpad, etc.
+# Fuzzy match: cutoff=0.85 + substring guard
+# APP_ALIASES: "word" → "winword", "vs code" → "code", etc.
+```
+
+---
+
+## FileOpener
+
+```python
+# Scans at startup in background thread
+# User dirs: Desktop, Documents, Downloads, Pictures, Videos, Music, Home
+# Drives: all available (C:, D:, ...) — root level only, then user folders
+# Max depth: 5 (user dirs), 3 (drive roots)
+# Excludes: Windows, Program Files, $Recycle.Bin, hidden dirs, .exe/.dll/.sys
+# Cache: filename_lower → [(full_path, mtime), ...]
+# Fuzzy threshold: 60% similarity
+# Recency: most recently modified file wins on ties
+```
+
+---
+
+## JarvisHUD
+
+External module (`jarvis_hud.py`). Floating status overlay used during query automation.
+
+```python
+shared_hud = JarvisHUD()  # module-level singleton
+
+shared_hud.show(query, platforms)
+shared_hud.update_status("SCANNING", "#ffaa00")
+shared_hud.set_progress(50)
+shared_hud.update_platforms(["Google News", "YouTube"])
+shared_hud.update_answer(ai_answer)
+shared_hud.close(delay=3.0)
+```
+
+---
+
+## Logging (logs.json)
+
+All actions logged with timestamp. Capped at 100 entries (oldest removed).
+
+```json
+{
+  "command": "play halka halka",
+  "intent": "play_song",
+  "song": "halka halka",
+  "platform": "youtube",
+  "browser": "brave",
+  "success": true,
+  "timestamp": "2026-05-04 14:32:11"
+}
+```
+
+---
+
+**Last updated:** 2026-05-04

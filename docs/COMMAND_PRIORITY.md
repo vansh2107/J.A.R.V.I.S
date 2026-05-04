@@ -12,6 +12,14 @@ Force media and manual commands to ALWAYS override AI/query routing.
 USER INPUT
     ↓
 ┌─────────────────────────────────────────┐
+│ LAYER -1: WHATSAPP REPLY CONFIRMATION   │
+│ • "send it" / "send reply" / "yes send" │
+│ • "cancel" / "don't send" / "discard"   │
+│ • Expiry check (60s)                    │
+│ • Intercepts BEFORE everything else     │
+└─────────────────────────────────────────┘
+    ↓ [only if not a confirmation command]
+┌─────────────────────────────────────────┐
 │ LAYER 0: SPECIAL COMMANDS               │
 │ • Logout phrases                        │
 │ • System commands                       │
@@ -145,10 +153,25 @@ MANUAL_KEYWORDS = (
     # Scheduling
     "schedule", "delete scheduled", "list scheduled",
     
+    # Messaging
+    "reply", "send message", "whatsapp",
+    
     # Misc
     "voice", "hi", "hello", "hey", "greetings"
 )
 ```
+
+### AI-Routed Intents (NOT manual)
+
+These go through the AI router and are handled in `ActionExecutor.execute()`:
+
+| Intent | Trigger example | Handler |
+|--------|----------------|---------|
+| `translate` | "translate hello to hindi" | `TranslationEngine.translate()` |
+| `analyze_data` | "analyze sales.csv" | `DataAnalyzer` pipeline |
+| `get_weather` | "weather in mumbai" | `SystemActions.get_weather_info()` |
+| `get_system_info` | "what time is it" | `SystemActions.get_time_info()` |
+| `information_query` | "ipl score today" | `QueryAutomation` + `SearchManager` |
 
 ---
 

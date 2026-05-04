@@ -2,7 +2,7 @@
 
 ## Overview
 
-Intent-type classification system that selects platforms based on **what kind of answer the query needs**, not just what topic it's about. Zero unnecessary tabs. Domain-specific sources when applicable.
+Intent-type classification system that selects platforms based on **what kind of answer the query needs**. For real-time queries (sports, weather, news, finance, politics), JARVIS always fetches live data via Serper API and always opens a trusted source — it never relies on AI guessing for live information.
 
 ---
 
@@ -10,7 +10,7 @@ Intent-type classification system that selects platforms based on **what kind of
 
 | Type | Definition | Examples |
 |------|-----------|---------|
-| `real_time` | Needs live/current data | scores, prices, elections, breaking news |
+| `real_time` | Needs live/current data | scores, prices, elections, weather, breaking news |
 | `factual` | Stable correct answer | capital of France, definitions, history |
 | `explanation` | Conceptual understanding | how does X work, what is black hole |
 | `entertainment` | Content consumption | funny reels, lofi music, movie trailer |
@@ -26,16 +26,35 @@ IntentRouter.route() → adds intent_type + open_platforms
     ↓
 QueryAutomation.should_automate() → confidence gate (≥85%)
     ↓
-_detect_domain(query_text) → domain string
+handle_command():
+  SearchManager.answer_with_realtime(query)
+    → Serper API → live data → AI summary
     ↓
-INTENT_PLATFORM_MAP[intent_type][domain] → platform list (max 2)
+  Validate response:
+    ├─ Live data confirmed → jarvis_say(response, GREEN)
+    └─ INSUFFICIENT_DATA  → jarvis_say("Couldn't verify...", YELLOW)
     ↓
-if open_platforms == false → AI answer only, skip browser
+  Force open_platforms = True for ALL real_time queries
     ↓
-AI answer first → then open platforms
+QueryAutomation.execute_automation()
+  → _detect_domain(query_text) → domain string
+  → INTENT_PLATFORM_MAP[intent_type][domain] → platform list (max 2)
+  → open platforms in Chrome
     ↓
-JarvisLogger with intent_type + platforms_opened
+JarvisLogger with intent_type + domain + live_data_ok
 ```
+
+---
+
+## Real-Time Data Rule
+
+For any query with `intent_type == "real_time"`, JARVIS:
+
+1. **Always** calls `SearchManager.answer_with_realtime()` — never uses AI training data
+2. **Always** opens at least one trusted source — `open_platforms` is forced to `True` regardless of what the AI returned
+3. **Validates** the response — if Serper returns no usable data, shows a yellow warning instead of silently displaying stale or hallucinated information
+
+This prevents JARVIS from confidently stating wrong scores, outdated prices, or incorrect weather.
 
 ---
 
@@ -45,13 +64,13 @@ JarvisLogger with intent_type + platforms_opened
 INTENT_PLATFORM_MAP = {
     "real_time": {
         "default":  ["google_news", "google"],
-        "sports":   ["google_search_sports", "espn"],
-        "finance":  ["google_finance"],
-        "weather":  [],           # answered inline — no browser
-        "politics": ["google_news"],
+        "sports":   ["google_search_sports", "crex"],   # CREX for live scores
+        "finance":  ["google_finance", "google"],
+        "weather":  ["google"],          # Google shows live weather card
+        "politics": ["google_news", "google"],
     },
     "factual": {
-        "default":  [],           # answered inline — no browser
+        "default":  [],                  # answered inline — no browser
         "medical":  ["webmd"],
         "coding":   ["stackoverflow"],
         "legal":    ["google"],
@@ -69,6 +88,11 @@ INTENT_PLATFORM_MAP = {
     },
 }
 ```
+
+Key changes from previous version:
+- **Weather** now opens `["google"]` — Google's search result page shows a live weather card. Previously `[]` (no browser), which left users with no source when AI data was insufficient.
+- **Finance** now opens `["google_finance", "google"]` — two sources for better coverage.
+- **Politics** now opens `["google_news", "google"]` — broader than just Google News.
 
 ---
 
@@ -92,7 +116,27 @@ INTENT_PLATFORM_MAP = {
 
 ---
 
-## AI Output Fields (additive — no breaking changes)
+## Response Validation
+
+```python
+live_response = SearchManager.answer_with_realtime(query_text)
+
+if live_response and "INSUFFICIENT_DATA" not in live_response:
+    jarvis_say(live_response, Colors.GREEN)      # confirmed live data
+else:
+    jarvis_say(
+        "Couldn't verify live data right now, Boss. Opening sources for you.",
+        Colors.YELLOW
+    )
+```
+
+`INSUFFICIENT_DATA` is returned by the AI when Serper results don't contain enough verified information to answer the query. In that case JARVIS:
+- Shows a yellow warning (never silently displays bad data)
+- Still opens the trusted platforms so the user can check directly
+
+---
+
+## AI Output Fields
 
 ```json
 {
@@ -108,28 +152,26 @@ INTENT_PLATFORM_MAP = {
 }
 ```
 
-- `intent_type` — one of the 4 types above
-- `open_platforms` — `false` means AI answer only, no browser tabs
-- `query_category` — unchanged (backward compat)
+Note: `open_platforms` from the AI is **overridden to `True`** for all `real_time` queries. The field is still used for `factual` queries where inline answers are appropriate.
 
 ---
 
-## Test Cases (12/12 passing)
+## Test Cases
 
-| Input | Intent Type | Domain | Platforms | Open? |
-|-------|------------|--------|-----------|-------|
-| capital of france | factual | general | none | No — inline |
-| ipl score today | real_time | sports | Google Sports + ESPN | Yes |
-| how does black hole work | explanation | general | Google + YouTube | Yes |
-| best funny reels | entertainment | social | Instagram + YouTube | Yes |
-| python list comprehension error | factual | coding | Stack Overflow | Yes |
-| weather in ahmedabad | real_time | weather | none | No — inline |
-| bitcoin price today | real_time | finance | Google Finance | Yes |
-| symptoms of dengue | factual | medical | WebMD | Yes |
-| lofi music playlist | entertainment | music | YouTube + Spotify | Yes |
-| modi election 2024 | real_time | politics | Google News | Yes |
-| what is recursion | explanation | coding | Stack Overflow + YouTube | Yes |
-| best action movies 2025 | entertainment | movies | YouTube | Yes |
+| Input | Intent Type | Domain | Platforms | Live Data Forced? |
+|-------|------------|--------|-----------|-------------------|
+| ipl score today | real_time | sports | Google Sports + CREX | ✅ Yes |
+| which ipl match today | real_time | sports | Google Sports + CREX | ✅ Yes |
+| weather in ahmedabad | real_time | weather | Google | ✅ Yes |
+| bitcoin price today | real_time | finance | Google Finance + Google | ✅ Yes |
+| bengal elections 2026 | real_time | politics | Google News + Google | ✅ Yes |
+| latest news india | real_time | general | Google News + Google | ✅ Yes |
+| capital of france | factual | general | none (inline) | — |
+| how does black hole work | explanation | general | Google + YouTube | — |
+| best funny reels | entertainment | social | Instagram + YouTube | — |
+| python list comprehension error | factual | coding | Stack Overflow | — |
+| symptoms of dengue | factual | medical | WebMD | — |
+| lofi music playlist | entertainment | music | YouTube + Spotify | — |
 
 ---
 
@@ -139,12 +181,12 @@ INTENT_PLATFORM_MAP = {
 |-----|-----|
 | `google` | google.com/search |
 | `google_news` | news.google.com/search |
+| `google_search_sports` | google.com/search?sports=1 |
+| `google_finance` | google.com/search?tbm=fin |
+| `crex` | crex.live (homepage) |
 | `youtube` | youtube.com/results |
 | `instagram_search` | instagram.com/explore/search |
 | `maps` | google.com/maps/search |
-| `espn` | espn.com/search |
-| `google_search_sports` | google.com/search?sports=1 |
-| `google_finance` | google.com/search?tbm=fin |
 | `webmd` | webmd.com/search |
 | `stackoverflow` | stackoverflow.com/search |
 | `spotify_search` | open.spotify.com/search |
@@ -154,9 +196,10 @@ INTENT_PLATFORM_MAP = {
 ## Key Rules
 
 - Max **2 platforms** per query — never more
-- **0 platforms** for high-confidence factual queries (`open_platforms: false`)
-- **Weather** answered inline — no browser needed
-- YouTube only opened for `explanation` or `entertainment` — never for `real_time`/`factual`
+- **`real_time` queries always open platforms** — `open_platforms` override is unconditional
+- **`factual` queries answered inline** — no browser for high-confidence stable answers
+- **Response validated** — `INSUFFICIENT_DATA` triggers yellow warning, never silent bad output
+- YouTube only for `explanation` or `entertainment` — never for `real_time`/`factual`
 - Instagram only for `social` domain entertainment queries
 - Confidence threshold **85%** unchanged
 
@@ -164,26 +207,33 @@ INTENT_PLATFORM_MAP = {
 
 ## JARVIS Feedback
 
-Feedback reflects the actual platform chosen:
-
 ```
-"Opening ESPN and Google Sports for that, Boss."   ← sports query
+"Opening Google Sports and CREX for that, Boss."   ← sports query
+"Opening Google for that, Boss."                   ← weather query
+"Opening Google Finance and Google for that, Boss." ← finance query
+"Opening Google News and Google for that, Boss."   ← politics/news query
 "Opening WebMD for that, Boss."                    ← medical query
 "Opening Stack Overflow and YouTube for that, Boss." ← coding explanation
 ```
 
-Not the old generic: `"Opened Google News and YouTube, Boss."`
+---
+
+## Logging
+
+Every query automation logs `live_data_ok` so you can track Serper reliability:
+
+```json
+{
+  "command": "ipl score today",
+  "intent": "query_automation_with_answer",
+  "intent_type": "real_time",
+  "domain": "sports",
+  "live_data_ok": true,
+  "success": true,
+  "timestamp": "2026-05-04 15:32:11"
+}
+```
 
 ---
 
-## Backward Compatibility
-
-- `should_automate()` — unchanged
-- `query_category` field — still present in all AI output
-- All command handling (open_app, play_song, media_control) — untouched
-- `ChatManager`, `SearchManager` — untouched
-- `intent_type` and `open_platforms` are **additive** new fields
-
----
-
-**Last updated:** 2026-05-02
+**Last updated:** 2026-05-04

@@ -6,7 +6,7 @@ JARVIS learns your patterns and provides contextual, personalized responses base
 
 ## Overview
 
-The **Behavior Tracker** monitors your daily patterns and adapts JARVIS responses to be more contextual and helpful. It's like having an assistant that actually knows your habits.
+The **Behavior Tracker** monitors your daily patterns and adapts JARVIS responses to be more contextual and helpful.
 
 **What it tracks:**
 - Daily start/end times
@@ -16,17 +16,18 @@ The **Behavior Tracker** monitors your daily patterns and adapts JARVIS response
 
 **What it does:**
 - Compares your times to baselines
+- Delivers a daily briefing on first launch
 - Provides contextual feedback
 - Remembers your favorites
 - Adapts to your preferences
 
 ---
 
-## Daily Time Tracking
+## First Launch of the Day
 
-### Start Time Analysis
+When you start JARVIS for the first time on a given day, the following sequence runs automatically:
 
-**When you first launch JARVIS each day:**
+### 1. Start Time Analysis
 
 ```bash
 [14:12] python jarvis.py
@@ -36,44 +37,81 @@ JARVIS: You are 12 minutes late today, Boss. Noted.
 
 **Baseline:** `base_start_time` in `memory.json` (default: 14:00)
 
-**Feedback types:**
-- **Early** (>1 hour before): "Boss, you're too early. The system wasn't expecting you yet."
-- **On time** (±1 hour): "You are X minutes early/late today, Boss."
-- **Late** (>1 hour after): "Boss, you're too late. Quite a delayed entrance."
-- **Exact**: "Right on time, Boss. That's new."
+| Scenario | Message |
+|----------|---------|
+| >1 hour early | "Boss, you're too early. The system wasn't expecting you yet." |
+| 1–60 min early | "You are X minutes early today, Boss. Punctual, almost." |
+| Exact | "Right on time, Boss. That's new." |
+| 1–60 min late | "You are X minutes late today, Boss. Noted." |
+| >1 hour late | "Boss, you're too late. Quite a delayed entrance." |
+
+### 2. Daily Insight
+
+```
+JARVIS: For context, Sir — you primarily use Brave,
+        you've played 47 songs in total,
+        'halka halka' is your most played track.
+```
+
+### 3. Daily Briefing
+
+A concise morning briefing with weather, news, and trending topics. See [Daily Briefing](DAILY_BRIEFING.md) for full details.
+
+```
+JARVIS: Good to see you, Sir. Here's your daily briefing.
+JARVIS: Hot and sunny in Ahmedabad, 38°C...
+JARVIS: Here are the latest updates: ...
+JARVIS: Trending right now: ...
+```
+
+### 4. YouTube Subscription Updates
+
+New videos from subscribed channels announced after the briefing. See [YouTube Subscriptions](YOUTUBE_SUBSCRIPTIONS.md) for setup.
+
+```
+JARVIS: Checking your YouTube subscriptions...
+JARVIS: You have 2 new videos from your subscriptions.
+JARVIS: TechBurner uploaded: iPhone 16 Pro Max Review!
+JARVIS: Say 'play it' to watch the first one, Boss.
+```
+
+**All four steps run only once per day.** On subsequent launches, `memory.last_active_date` matches today and the entire sequence is skipped.
 
 ---
 
-### End Time Analysis
+## End of Day
 
-**When you log out:**
+### Logout Phrases
+
+Any of these trigger end-of-day tracking:
+
+```
+goodnight jarvis
+good night jarvis
+logging out for the day
+log out for the day
+shutting down for the day
+goodbye for the day
+see you tomorrow
+```
+
+### Sleep Time Analysis
 
 ```bash
 > goodnight jarvis
 
 JARVIS: You are 47 minutes late for sleep, Boss. Don't make a habit of it.
+JARVIS: System going offline, good night Boss.
 ```
 
 **Baseline:** `base_sleep_time` in `memory.json` (default: 00:00)
 
-**Feedback types:**
-- **Early**: "You are X minutes early for sleep, Boss. Unusual."
-- **On time**: "Right on schedule for sleep, Boss."
-- **Late** (<30 min): "You are X minutes late for sleep, Boss."
-- **Very late** (>30 min): "Boss, it is very late. You are X minutes past your sleep time. You should rest now."
-
----
-
-### Logout Phrases
-
-**Any of these trigger end-of-day tracking:**
-- `goodnight jarvis`
-- `good night jarvis`
-- `logging out for the day`
-- `log out for the day`
-- `shutting down for the day`
-- `goodbye for the day`
-- `see you tomorrow`
+| Scenario | Message |
+|----------|---------|
+| Early | "You are X minutes early for sleep, Boss. Unusual." |
+| On time | "Right on schedule for sleep, Boss." |
+| <30 min late | "You are X minutes late for sleep, Boss." |
+| ≥30 min late | "Boss, it is very late. You are X minutes past your sleep time. You should rest now." |
 
 ---
 
@@ -81,138 +119,65 @@ JARVIS: You are 47 minutes late for sleep, Boss. Don't make a habit of it.
 
 ### Music Preferences
 
-**JARVIS tracks what you play:**
-
 ```bash
-> play blinding lights
-JARVIS: Playing your favourite, 'Blinding Lights'. Good choice, Boss.
+> play halka halka
+JARVIS: Playing your favourite, 'halka halka'. Good choice, Boss.
 
-> play lofi
-JARVIS: Playing 'lofi', Boss.
+> play sawaal
+JARVIS: Playing 'sawaal', Boss.
 ```
-
-**How it works:**
-- Increments play count for each song
-- Identifies most-played song
-- Provides contextual response for favorites
 
 **Storage:** `memory.json` → `music_preferences`
 ```json
 {
   "music_preferences": {
-    "blinding lights": 15,
-    "lofi hip hop": 8,
-    "jazz": 3
+    "halka halka": 4,
+    "sawaal": 3,
+    "moves": 2
   }
 }
 ```
 
----
-
 ### Browser Preferences
-
-**JARVIS remembers your preferred browser:**
 
 ```bash
 > open github on chrome
 JARVIS: Opening Chrome — your preferred browser, Boss.
-
-> open youtube on brave
-JARVIS: Opening Brave, Boss.
 ```
-
-**How it works:**
-- Tracks browser usage frequency
-- Identifies most-used browser
-- Uses as default for future commands
 
 **Storage:** `memory.json` → `browser_usage`
 ```json
 {
   "browser_usage": {
-    "chrome": 45,
-    "brave": 12,
-    "edge": 3
+    "chrome": 7,
+    "brave": 3
   }
 }
 ```
-
----
 
 ### App Usage
 
-**JARVIS tracks which apps you open most:**
-
-```bash
-> open vscode
-JARVIS: Opening VS Code, Boss.
-```
+Tracks every app opened via `open` commands.
 
 **Storage:** `memory.json` → `app_usage`
-```json
-{
-  "app_usage": {
-    "vscode": 67,
-    "notion": 34,
-    "discord": 12
-  }
-}
-```
-
-**Future use:** Could suggest frequently-used apps or create auto-routines.
-
----
 
 ### Command Frequency
 
-**JARVIS tracks which commands you use most:**
+Tracks every command typed, used by `SuggestionEngine` to suggest likely next actions.
 
 **Storage:** `memory.json` → `command_frequency`
-```json
-{
-  "command_frequency": {
-    "play": 89,
-    "open": 56,
-    "close": 23
-  }
-}
-```
-
-**Future use:** Could optimize command parsing or suggest shortcuts.
-
----
-
-## Daily Insights
-
-**On first launch each day, JARVIS shows insights:**
-
-```bash
-[14:00] python jarvis.py
-
-JARVIS: You are 12 minutes late today, Boss. Noted.
-        For context, Sir — you primarily use Chrome, 
-        you've played 89 songs in total, 
-        'Blinding Lights' is your most played track.
-```
-
-**Insights include:**
-- Preferred browser
-- Total songs played
-- Most played track
 
 ---
 
 ## Late Night Check
 
-**If you're still active past midnight:**
+If you're still active past 00:30 without logging out:
 
-```bash
-[00:45] > play music
-
+```
 JARVIS: Boss, it's past midnight and you're still here. You should sleep.
 ```
 
-**Trigger:** Active between 00:30 and 06:00 without logging out
+**Trigger:** Active between 00:30 and 06:00 with no `day_end_time` logged.
 
 ---
 
@@ -224,93 +189,33 @@ Edit `memory.json`:
 
 ```json
 {
-  "base_start_time": "14:00",    // Expected start time (24h format)
-  "base_sleep_time": "00:00",    // Expected sleep time (24h format)
-  "day_start_time": "",          // Auto-filled on first launch
-  "day_end_time": "",            // Auto-filled on logout
-  "last_active_date": ""         // Auto-filled (YYYY-MM-DD)
+  "base_start_time": "14:00",
+  "base_sleep_time": "00:00"
 }
 ```
 
-**Customize for your schedule:**
+**Examples:**
 - Morning person: `"base_start_time": "08:00"`
 - Night owl: `"base_sleep_time": "02:00"`
-- Flexible: Adjust anytime
-
----
 
 ### Tolerance Windows
 
 Edit `jarvis.py` → `BehaviorTracker`:
 
 ```python
-# Start time tolerance
-lower_bound = base - 60  # 1 hour early
-upper_bound = base + 60  # 1 hour late
-
-# Sleep time tolerance
-late_threshold = 30  # 30+ minutes = "very late"
+lower_bound = base - 60  # 1 hour early tolerance
+upper_bound = base + 60  # 1 hour late tolerance
+late_threshold = 30      # 30+ minutes = "very late" for sleep
 ```
 
 ---
 
 ## Privacy
 
-**All data stored locally:**
-- File: `memory.json`
-- Location: Project root
-- Format: JSON
-- Never transmitted externally
+All data stored locally in `memory.json`. Never transmitted externally.
 
-**What's tracked:**
-- ✅ Song names (local)
-- ✅ App names (local)
-- ✅ Browser names (local)
-- ✅ Command types (local)
-- ✅ Timestamps (local)
-
-**What's NOT tracked:**
-- ❌ File contents
-- ❌ Browsing history
-- ❌ Personal data
-- ❌ Passwords
-- ❌ Anything outside JARVIS commands
-
----
-
-## Use Cases
-
-### 1. Accountability
-Track your work hours and sleep schedule:
-```
-[09:15] Late start → "You are 15 minutes late"
-[01:30] Late sleep → "You are 90 minutes past sleep time"
-```
-
-### 2. Personalization
-Get contextual responses:
-```
-> play blinding lights
-JARVIS: "Playing your favourite..."
-```
-
-### 3. Habit Formation
-See patterns over time:
-```
-Daily insights show:
-- Consistent late starts
-- Preferred tools
-- Music patterns
-```
-
-### 4. Productivity Insights
-Understand your tool usage:
-```
-Most used apps:
-1. VS Code (67 times)
-2. Notion (34 times)
-3. Discord (12 times)
-```
+**Tracked:** song names, app names, browser names, command text, timestamps  
+**Not tracked:** file contents, browsing history, passwords, personal data
 
 ---
 
@@ -319,9 +224,9 @@ Most used apps:
 ### BehaviorTracker Methods
 
 ```python
-# Daily tracking
-BehaviorTracker.handle_daily_start(memory)
-BehaviorTracker.handle_daily_end(memory)
+# Daily lifecycle
+BehaviorTracker.handle_daily_start(memory)   # First-launch sequence
+BehaviorTracker.handle_daily_end(memory)     # Logout sequence
 
 # Time analysis
 BehaviorTracker.start_time_analysis(memory)
@@ -341,7 +246,7 @@ BehaviorTracker.late_night_check(memory)
 BehaviorTracker.get_favourite_song(memory) -> Optional[str]
 BehaviorTracker.get_preferred_browser(memory) -> Optional[str]
 
-# Responses
+# Contextual responses
 BehaviorTracker.music_response(memory, song_name) -> str
 BehaviorTracker.browser_response(memory, browser) -> str
 ```
@@ -350,53 +255,16 @@ BehaviorTracker.browser_response(memory, browser) -> str
 
 ## Troubleshooting
 
-### Insights not showing?
-**Cause:** First launch of the day already happened  
-**Solution:** Insights only show on first launch each day
-
-### Wrong baseline times?
-**Cause:** Default values don't match your schedule  
-**Solution:** Edit `memory.json` → `base_start_time`, `base_sleep_time`
-
-### Logout not detected?
-**Cause:** Didn't use logout phrase  
-**Solution:** Say one of the logout phrases (e.g., "goodnight jarvis")
-
-### Favorite song wrong?
-**Cause:** Play counts not updated  
-**Solution:** Play counts update automatically; most-played = favorite
-
----
-
-## Best Practices
-
-### 1. Set Accurate Baselines
-Match your actual schedule:
-```json
-{
-  "base_start_time": "09:00",  // When you usually start
-  "base_sleep_time": "23:00"   // When you usually sleep
-}
-```
-
-### 2. Use Logout Phrases
-Always log out properly:
-```bash
-> goodnight jarvis
-```
-
-### 3. Review Insights
-Check daily insights to understand patterns.
-
-### 4. Adjust Baselines
-Update as your schedule changes:
-- New job hours
-- Seasonal changes
-- Lifestyle adjustments
+| Problem | Cause | Solution |
+|---------|-------|----------|
+| Briefing not showing | Already ran today | Runs once per day only |
+| Wrong baseline times | Default values | Edit `memory.json` → `base_start_time` |
+| Logout not detected | Wrong phrase | Use one of the logout phrases above |
+| Favourite song wrong | Low play count | Play counts update automatically |
 
 ---
 
 **See also:**
+- [Daily Briefing](DAILY_BRIEFING.md) — First-launch briefing details
+- [Suggestion Engine](SUGGESTION_ENGINE.md) — How command_frequency drives suggestions
 - [Media Controls](MEDIA_CONTROLS.md) — Commands that get tracked
-- [Routines](ROUTINES.md) — Automate based on your patterns
-- [Scheduling](SCHEDULING.md) — Schedule around your habits

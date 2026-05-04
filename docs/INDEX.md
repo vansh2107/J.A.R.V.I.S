@@ -4,200 +4,274 @@ Complete guide to all JARVIS features and technical documentation.
 
 ---
 
-## 📚 User Guides
+## User Guides
 
 ### Core Features
 
-#### [Query Automation](QUERY_AUTOMATION.md)
-Automatic platform opening for information queries.
-- Opens Google News, YouTube, Instagram, Maps automatically
-- 10x faster than manual search
-
 #### [Media & App Controls](MEDIA_CONTROLS.md)
-Play music, open apps, control playback.
+Play music, open/close apps, control playback.
 - Natural language commands
-- Smart tab reuse
+- Smart tab reuse, auto-minimize
+- 55+ pre-mapped web apps
+- Intent-aware close (tab vs app vs process)
 
 #### [File & Folder Opening](FILE_OPENER.md)
 Open any file or folder on your PC.
 - Fuzzy filename matching
-- Extension hints support
+- Extension hints, recency priority
 - Folder and drive opening
+
+#### [Query Automation](QUERY_AUTOMATION.md)
+Automatic platform opening for information queries.
+- 4 intent types × 10 domains
+- Domain-specific sources (CREX for sports, WebMD for medical, etc.)
+- Max 2 platforms, 0 for factual answers
 
 #### [Routines](ROUTINES.md)
 Automate command sequences.
-- One command = multiple actions
-- Perfect for repetitive workflows
+- Interactive creation, fuzzy step editing
+- Recursive call protection
 
 #### [Scheduling](SCHEDULING.md)
 Schedule commands to run automatically.
-- Flexible natural language
-- No need to keep JARVIS running
+- Flexible natural language (any word order)
+- Windows Task Scheduler — JARVIS doesn't need to stay running
 
 #### [Behavior Tracking](BEHAVIOR_TRACKING.md)
 Learn patterns and provide contextual responses.
-- Tracks usage habits
-- Personalized assistant
+- Daily start/end time analysis
+- Music, browser, app, command tracking
+- First-launch sequence
+
+#### [Daily Briefing](DAILY_BRIEFING.md)
+Automatic morning briefing on first launch of the day.
+- Weather summary
+- Latest news headlines
+- Trending topic
+- YouTube subscription updates
+- Runs once per day, terminal + voice only
+
+#### [YouTube Subscriptions](YOUTUBE_SUBSCRIPTIONS.md)
+New video alerts from subscribed YouTube channels on first launch.
+- Announces up to 3 unseen videos
+- Say `play it` to open the first one
+- Requires YouTube Data API v3 key
+
+#### [Translation](TRANSLATION.md)
+Translate text between 60+ languages.
+- Auto-detect source language
+- Default target: English
+- No API key required
+
+#### [Data Analysis](DATA_ANALYSIS.md)
+Analyze CSV and Excel files.
+- Statistical insights (avg, max, min per column)
+- Trend chart (PNG, auto-opened)
+- Linear regression prediction
+
+#### [Reply System](REPLY_SYSTEM.md)
+Send WhatsApp messages and receive intelligent reply suggestions.
+- Manual send via natural language command
+- Background message detection (polls every 10s)
+- AI-generated reply suggestions
+- Confirmation required before any send — never auto-sends
+
+#### [Suggestion Engine](SUGGESTION_ENGINE.md)
+Smart post-execution suggestions based on behavior.
+- 1 suggestion after every command
+- App chaining, music preference, top command, time-based
+- Never repeats the same suggestion twice in a row
 
 ---
 
-## 🔧 Technical Documentation
+## Technical Documentation
 
 #### [Architecture](ARCHITECTURE.md)
-Complete system architecture and data flow.
+Complete system architecture, data flows, and component map.
 
 #### [Implementation](IMPLEMENTATION.md)
-Technical implementation details.
+Technical implementation details for all systems.
 
 #### [Command Priority](COMMAND_PRIORITY.md)
 Priority system for command routing and execution.
 
-#### [Media Priority Implementation](MEDIA_PRIORITY_IMPLEMENTATION.md)
-Complete implementation summary of media command priority system. ✅ VERIFIED
-
-#### [Reply System](REPLY_SYSTEM.md)
-WhatsApp, Gmail, and other platform messaging integrations.
-
-#### [File Opener Implementation](FILE_OPENER.md)
-File and folder opening system details.
+#### [Voice & Rate Limiting](VOICE_AND_RATE_LIMITING.md)
+Voice output/input, mute/unmute, rate limiting, adaptive learning.
 
 ---
 
-## 📖 Examples & Tutorials
+## Examples & Tutorials
 
 #### [Real-World Examples](EXAMPLES.md)
-Practical usage scenarios and comparisons.
+Practical usage scenarios for every feature.
 
 ---
 
-## 🚀 Quick Reference
+## Quick Reference
 
 ### By Use Case
 
-**Search for information**
-→ [Query Automation](QUERY_AUTOMATION.md)
-```bash
-> bengal elections 2026
-> petrol pumps near gota
-```
-
-**Play music or videos**
+**Play music**
 → [Media Controls](MEDIA_CONTROLS.md)
-```bash
-> play lofi hip hop
-> pause
+```
+> play halka halka
+> play lofi on brave
+> pause / next / previous
 ```
 
 **Open apps or websites**
 → [Media Controls](MEDIA_CONTROLS.md)
-```bash
-> open vscode
-> close chrome
+```
+> open kiro
+> open instagram
+> open github.com/user/repo
 ```
 
 **Open files or folders**
 → [File Opener](FILE_OPENER.md)
-```bash
+```
 > open jarvis.py
 > open downloads
 > open d drive
 ```
 
+**Search for information**
+→ [Query Automation](QUERY_AUTOMATION.md)
+```
+> ipl score today
+> petrol pumps near gota
+> what is black hole
+```
+
+**Translate text**
+→ [Translation](TRANSLATION.md)
+```
+> translate hello to hindi
+> translate hola
+> translate नमस्ते to french
+```
+
+**Analyze a data file**
+→ [Data Analysis](DATA_ANALYSIS.md)
+```
+> analyze sales.csv
+> analyze report.xlsx
+```
+
+**Send a WhatsApp message**
+→ [Reply System](REPLY_SYSTEM.md)
+```
+> reply to adish on whatsapp that hello
+> reply to mishwa that hi
+```
+
+**Respond to an incoming WhatsApp message**
+→ [Reply System](REPLY_SYSTEM.md)
+```
+[JARVIS detects message automatically]
+JARVIS: Adish sent you a message.
+JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
+> send it
+```
+
 **Automate repetitive tasks**
 → [Routines](ROUTINES.md)
-```bash
+```
 > set routine work mode
 > activate work mode
 ```
 
 **Schedule commands**
 → [Scheduling](SCHEDULING.md)
-```bash
+```
 > schedule play lofi everyday at 21:00
+> schedule activate work mode weekdays at 9:00
+```
+
+**Control voice output**
+→ [Voice & Rate Limiting](VOICE_AND_RATE_LIMITING.md)
+```
+> mute
+> unmute
+> voice  (speak a command)
 ```
 
 ---
 
-### By Feature Type
+## Feature Matrix
 
-**Automation**
-- [Query Automation](QUERY_AUTOMATION.md) — Automatic platform opening
-- [Routines](ROUTINES.md) — Command sequences
-- [Scheduling](SCHEDULING.md) — Time-based execution
-
-**Control**
-- [Media Controls](MEDIA_CONTROLS.md) — Media playback & app management
-- [File Opener](FILE_OPENER.md) — File and folder opening
-
-**Intelligence**
-- [Query Automation](QUERY_AUTOMATION.md) — Intent classification
-- [Behavior Tracking](BEHAVIOR_TRACKING.md) — Pattern learning
-
-**System**
-- [Architecture](ARCHITECTURE.md) — System design
-- [Implementation](IMPLEMENTATION.md) — Technical details
-- [Command Priority](COMMAND_PRIORITY.md) — Command routing priority
-- [Media Priority Implementation](MEDIA_PRIORITY_IMPLEMENTATION.md) — Media command implementation ✅
-- [File Opener](FILE_OPENER.md) — File system integration
+| Feature | Command | AI Needed | API Key |
+|---------|---------|-----------|---------|
+| Play music | `play <song>` | No | No |
+| Open app | `open <app>` | No | No |
+| Close app/tab | `close <app>` | No | No |
+| Media controls | `pause / next / previous` | No | No |
+| Volume | `increase/decrease volume` | No | No |
+| File open | `open <filename>` | No | No |
+| WhatsApp send | `reply to <name> that <msg>` | No | No |
+| WhatsApp intelligence | Auto (background) + `send it` | Yes | Yes |
+| Translation | `translate <text> to <lang>` | Yes | Yes |
+| Data analysis | `analyze <file.csv>` | Yes | Yes |
+| Info query | `ipl score today` | Yes | Yes |
+| Daily briefing | Auto on first launch | Yes | Yes |
+| Routines | `set/activate routine` | No | No |
+| Scheduling | `schedule <cmd> <day> <time>` | No | No |
+| Suggestions | Auto after every command | No | No |
 
 ---
 
-## 🎯 Learning Paths
+## Learning Paths
 
-### For New Users
-1. [README](../README.md) — Overview
+### New Users
+1. [README](../README.md) — Overview and setup
 2. [Media Controls](MEDIA_CONTROLS.md) — Basic commands
 3. [File Opener](FILE_OPENER.md) — Opening files
 4. [Routines](ROUTINES.md) — Create first routine
-5. [Scheduling](SCHEDULING.md) — Schedule routine
-6. [Query Automation](QUERY_AUTOMATION.md) — Advanced features
+5. [Scheduling](SCHEDULING.md) — Schedule a routine
+6. [Examples](EXAMPLES.md) — See everything in action
 
-### For Power Users
-1. [Routines](ROUTINES.md) — Advanced editing
-2. [Scheduling](SCHEDULING.md) — Complex schedules
-3. [Behavior](BEHAVIOR_TRACKING.md) — Customize baselines
-4. [Examples](EXAMPLES.md) — Real-world scenarios
-5. [File Opener](FILE_OPENER.md) — Advanced file operations
+### Power Users
+1. [Query Automation](QUERY_AUTOMATION.md) — Smart search
+2. [Translation](TRANSLATION.md) — Multi-language
+3. [Data Analysis](DATA_ANALYSIS.md) — File insights
+4. [Suggestion Engine](SUGGESTION_ENGINE.md) — Behavior-driven suggestions
+5. [Daily Briefing](DAILY_BRIEFING.md) — Morning briefing
+6. [Behavior Tracking](BEHAVIOR_TRACKING.md) — Customize baselines
 
-### For Developers
+### Developers
 1. [Architecture](ARCHITECTURE.md) — System design
 2. [Implementation](IMPLEMENTATION.md) — Code details
 3. [Command Priority](COMMAND_PRIORITY.md) — Priority system
-4. [Media Priority Implementation](MEDIA_PRIORITY_IMPLEMENTATION.md) — Media command implementation
-5. [File Opener](FILE_OPENER.md) — FileOpener class details
-6. [README](../README.md#-extending-jarvis) — Add features
+4. [Voice & Rate Limiting](VOICE_AND_RATE_LIMITING.md) — AI limits and voice
+5. [Reply System](REPLY_SYSTEM.md) — Adding new platforms
 
 ---
 
-## 🔍 Search by Topic
+## All Documents
 
-### Commands
-- **Media:** [Media Controls](MEDIA_CONTROLS.md)
-- **Files:** [File Opener](FILE_OPENER.md)
-- **Routines:** [Routines](ROUTINES.md)
-- **Scheduling:** [Scheduling](SCHEDULING.md)
-
-### Automation
-- **Query:** [Query Automation](QUERY_AUTOMATION.md)
-- **Routines:** [Routines](ROUTINES.md)
-- **Scheduling:** [Scheduling](SCHEDULING.md)
-
-### Intelligence
-- **Intent:** [Query Automation](QUERY_AUTOMATION.md)
-- **Learning:** [Behavior Tracking](BEHAVIOR_TRACKING.md)
-
-### Configuration
-- **API Keys:** [README](../README.md#️-configuration)
-- **Baselines:** [Behavior Tracking](BEHAVIOR_TRACKING.md#configuration)
-
-### Troubleshooting
-- **Media:** [Media Controls](MEDIA_CONTROLS.md#troubleshooting)
-- **Files:** [File Opener](FILE_OPENER.md#troubleshooting)
-- **Routines:** [Routines](ROUTINES.md#troubleshooting)
-- **Scheduling:** [Scheduling](SCHEDULING.md#troubleshooting)
+| File | Topic |
+|------|-------|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data flows, component map |
+| [BEHAVIOR_TRACKING.md](BEHAVIOR_TRACKING.md) | Daily tracking, usage patterns |
+| [COMMAND_PRIORITY.md](COMMAND_PRIORITY.md) | Command routing priority |
+| [DAILY_BRIEFING.md](DAILY_BRIEFING.md) | Morning briefing system |
+| [DATA_ANALYSIS.md](DATA_ANALYSIS.md) | CSV/Excel analysis, charts, prediction |
+| [EXAMPLES.md](EXAMPLES.md) | Real-world usage examples |
+| [FILE_OPENER.md](FILE_OPENER.md) | File and folder opening |
+| [IMPLEMENTATION.md](IMPLEMENTATION.md) | Technical implementation details |
+| [INDEX.md](INDEX.md) | This file |
+| [MEDIA_CONTROLS.md](MEDIA_CONTROLS.md) | Media playback and app management |
+| [QUERY_AUTOMATION.md](QUERY_AUTOMATION.md) | Intent-based platform automation |
+| [REPLY_SYSTEM.md](REPLY_SYSTEM.md) | WhatsApp and messaging |
+| [ROUTINES.md](ROUTINES.md) | Named command sequences |
+| [SCHEDULING.md](SCHEDULING.md) | Windows Task Scheduler integration |
+| [SUGGESTION_ENGINE.md](SUGGESTION_ENGINE.md) | Post-execution behavior suggestions |
+| [TRANSLATION.md](TRANSLATION.md) | Multi-language translation |
+| [VOICE_AND_RATE_LIMITING.md](VOICE_AND_RATE_LIMITING.md) | Voice I/O, mute, rate limits |
+| [YOUTUBE_SUBSCRIPTIONS.md](YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription video updates |
 
 ---
 
-**Last updated:** 2026-05-02  
-**Total docs:** 12 files  
+**Last updated:** 2026-05-04
+**Total docs:** 18 files
 **Coverage:** All features documented

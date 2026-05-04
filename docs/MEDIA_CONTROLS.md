@@ -188,6 +188,21 @@ JARVIS remembers your preferred browser and uses it automatically.
 
 ---
 
+## Browser Selection Rule
+
+All browser selection goes through `resolve_browser()`:
+
+```python
+resolve_browser(intent, entities) → str
+# entities["browser"] set → use it
+# intent == "play_song"   → Brave (music-only rule)
+# everything else         → Chrome (default)
+```
+
+This applies to manual play commands, AI play_song, and query automation.
+
+---
+
 ## Tab Reuse
 
 JARVIS intelligently reuses existing tabs instead of creating duplicates.

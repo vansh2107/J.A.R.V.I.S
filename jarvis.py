@@ -2,6 +2,7 @@ import win32gui
 import win32process
 import psutil
 import pyautogui
+import pyperclip
 import time
 import logging
 import os
@@ -15,18 +16,47 @@ import subprocess
 import requests
 import json
 import msvcrt
+import random
 import sys
 import warnings
+
+# Force UTF-8 output so Unicode text (Chinese, Japanese, Hindi, etc.)
+# prints correctly in Windows CMD / PowerShell.
+# reconfigure() is Python 3.7+ — safe on all supported versions.
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except AttributeError:
+    # Fallback for environments where reconfigure is unavailable
+    import io
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 from collections import Counter
 from datetime import datetime
 from typing import Optional, Tuple, Dict, List
 from dotenv import load_dotenv
+
+from jarvis_hud import JarvisHUD
+shared_hud = JarvisHUD()
 
 # Suppress all Python warnings
 warnings.filterwarnings("ignore")
 
 # Load environment variables
 load_dotenv()
+
+# Set Windows CMD codepage to UTF-8 (65001) so Unicode characters render
+# correctly. Runs silently — no visible output, no error if it fails.
+try:
+    subprocess.run(
+        ["chcp", "65001"],
+        shell=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+except Exception:
+    pass
 
 # ==============================================================================
 # MODULE-LEVEL CONSTANTS
@@ -192,9 +222,14 @@ def unmute_voice():
 def jarvis_say(text: str, color: str = ""):
     """Single entry-point for all JARVIS user-facing responses.
     Prints the coloured line to the terminal AND speaks the plain text.
+    Unicode text (Chinese, Japanese, Hindi, etc.) is preserved as-is;
+    any character the terminal truly cannot render is replaced with '?'
+    rather than raising an exception.
     """
-    print(f"JARVIS: {color}{text}{Colors.END if color else ''}")
-    speak(text)
+    # Normalise to str — guard against accidental non-str input
+    safe_text = str(text)
+    print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
+    speak(safe_text)
 
 
 # # NEW: Loading Animation System
@@ -255,6 +290,9 @@ class JarvisMemory:
         self.browser_usage = {}
         self.app_usage = {}
         self.command_frequency = {}
+        # YouTube subscription tracking
+        self.youtube_seen_videos: list = []   # video IDs already shown
+        self.youtube_channels: list = []      # channel IDs to monitor
         self.load_memory()
 
     def load_memory(self):
@@ -282,6 +320,9 @@ class JarvisMemory:
                     self.browser_usage = data.get("browser_usage", {})
                     self.app_usage = data.get("app_usage", {})
                     self.command_frequency = data.get("command_frequency", {})
+                    # YouTube subscription tracking
+                    self.youtube_seen_videos = data.get("youtube_seen_videos", [])
+                    self.youtube_channels    = data.get("youtube_channels", [])
             else:
                 self.save_memory() 
         except Exception as e:
@@ -309,7 +350,10 @@ class JarvisMemory:
                 "music_preferences": self.music_preferences,
                 "browser_usage": self.browser_usage,
                 "app_usage": self.app_usage,
-                "command_frequency": self.command_frequency
+                "command_frequency": self.command_frequency,
+                # YouTube subscription tracking
+                "youtube_seen_videos": self.youtube_seen_videos,
+                "youtube_channels":    self.youtube_channels,
             }
             with open(self.MEMORY_FILE, 'w') as f:
                 json.dump(data, f, indent=4)
@@ -460,6 +504,9 @@ class BehaviorTracker:
         
         # Show daily insight
         BehaviorTracker.daily_insight(memory)
+
+        # Daily briefing — weather, news, trending (first launch only)
+        daily_briefing(memory)
     
     @staticmethod
     def start_time_analysis(memory: JarvisMemory):
@@ -612,6 +659,414 @@ class BehaviorTracker:
 
 
 # Context classes removed per user request
+
+# ==============================================================================
+# POST-EXECUTION SUGGESTION ENGINE
+# ==============================================================================
+
+class SuggestionEngine:
+    """Analyzes user behavior from memory and generates 1 smart suggestion
+    after every command execution.
+
+    Suggestions are context-aware — only intents that make sense as a
+    follow-up to the last command are considered. For information_query
+    intents, domain-specific suggestions take priority over generic ones.
+    Avoids repeating the last suggestion.
+    """
+
+    last_suggestion = None  # class-level state to prevent repetition
+
+    # Maps last_intent → which intent categories are valid follow-ups.
+    VALID_FOLLOWUPS: dict = {
+        "open_app":         ["open", "play"],
+        "play_song":        ["play"],
+        "media_control":    ["play"],
+        "system_action":    ["open", "play"],
+        "translate":        ["translate"],
+        "analyze_data":     ["analyze"],
+        "information_query":["open", "search", "domain"],  # domain = query follow-ups
+        "get_weather":      ["open", "domain"],
+        "get_system_info":  [],
+        "none":             [],
+    }
+
+    # Intent keywords used to classify a suggestion string
+    _INTENT_KEYWORDS: dict = {
+        "open":     ("open ", "go to ", "launch "),
+        "play":     ("play ",),
+        "analyze":  ("analyze ",),
+        "translate":("translate ",),
+        "search":   ("search ", "what ", "how ", "why "),
+        "domain":   ("check ", "view ", "read ", "watch "),  # domain follow-ups
+    }
+
+    # Domain keyword → suggestion text
+    # Ordered: more specific domains first
+    _DOMAIN_RULES: list = [
+        # Sports
+        (["ipl", "match", "score", "cricket", "football", "nba", "goal",
+          "winner", "league", "player", "wicket", "over", "innings"],
+         "check live score"),
+        # Weather
+        (["weather", "temperature", "rain", "forecast", "humidity",
+          "climate", "wind", "storm", "sunny"],
+         "check weekly forecast"),
+        # Finance
+        (["stock", "market", "crypto", "bitcoin", "nifty", "sensex",
+          "share", "invest", "price", "rate"],
+         "view detailed chart"),
+        # News / headlines
+        (["news", "headline", "latest", "breaking", "update", "election",
+          "vote", "government", "minister"],
+         "read full article"),
+        # Movies / entertainment
+        (["movie", "film", "trailer", "series", "episode", "cast",
+          "release", "watch"],
+         "watch trailer"),
+    ]
+
+    @classmethod
+    def _domain_suggestion(cls, query_text: str) -> str:
+        """Return a domain-specific suggestion for an information query, or None."""
+        q = query_text.lower()
+        for keywords, suggestion in cls._DOMAIN_RULES:
+            if any(kw in q for kw in keywords):
+                return suggestion
+        return None
+
+    @classmethod
+    def _suggestion_category(cls, text: str) -> str:
+        """Return the intent category a suggestion string belongs to."""
+        t = text.lower()
+        for category, prefixes in cls._INTENT_KEYWORDS.items():
+            if any(t.startswith(p) for p in prefixes):
+                return category
+        return "other"
+
+    @classmethod
+    def _is_allowed(cls, suggestion: str, allowed_categories: list) -> bool:
+        """Return True if the suggestion belongs to one of the allowed categories."""
+        if not allowed_categories:
+            return False
+        return cls._suggestion_category(suggestion) in allowed_categories
+
+    @staticmethod
+    def generate(memory, last_intent: str, entities: dict):
+
+        # Resolve allowed follow-up categories for this intent.
+        allowed = SuggestionEngine.VALID_FOLLOWUPS.get(
+            last_intent,
+            ["open", "play"]   # permissive default for unrecognised intents
+        )
+
+        # ── Priority 0: Domain-specific suggestion ────────────────────────────
+        # For information queries and weather, check the query text for domain
+        # keywords and return a targeted follow-up immediately.
+        # This runs before all other sources and short-circuits if matched.
+        if last_intent in ("information_query", "get_weather"):
+            query_text = (
+                entities.get("query_text", "") or
+                entities.get("query", "")
+            )
+            if query_text:
+                domain_sug = SuggestionEngine._domain_suggestion(query_text)
+                if domain_sug and domain_sug != SuggestionEngine.last_suggestion:
+                    SuggestionEngine.last_suggestion = domain_sug
+                    return domain_sug
+            # No domain match → no suggestion for pure query intents
+            # (avoids irrelevant music/app suggestions after a news query)
+            return None
+
+        suggestions = []
+
+        # ── Source 1: App chaining ────────────────────────────────────────────
+        if last_intent == "open_app":
+            if entities.get("app") == "whatsapp":
+                if memory.command_frequency.get("open instagram", 0) > 3:
+                    suggestions.append("open instagram")
+
+        # ── Source 2: Music preference ────────────────────────────────────────
+        if "play" in allowed:
+            fav_song = None
+            if memory.music_preferences:
+                fav_song = max(memory.music_preferences, key=memory.music_preferences.get)
+            if last_intent != "play_song" and fav_song:
+                suggestions.append(f"play {fav_song}")
+
+        # ── Source 3: Top command (restricted) ────────────────────────────────
+        # Only if it belongs to an allowed category AND used >10 times.
+        if memory.command_frequency:
+            top = sorted(
+                memory.command_frequency.items(),
+                key=lambda x: x[1],
+                reverse=True
+            )
+            top_cmd, top_count = top[0]
+            if (top_count > 10 and
+                    SuggestionEngine._is_allowed(top_cmd, allowed)):
+                suggestions.append(top_cmd)
+
+        # ── Source 4: Time-based ──────────────────────────────────────────────
+        if "play" in allowed:
+            hour = datetime.now().hour
+            if 22 <= hour or hour <= 2:
+                suggestions.append("play music")
+
+        # ── Filter: keep only context-appropriate suggestions ─────────────────
+        suggestions = [s for s in suggestions if SuggestionEngine._is_allowed(s, allowed)]
+
+        # ── Deduplicate (preserve order) ──────────────────────────────────────
+        suggestions = list(dict.fromkeys(suggestions))
+
+        # ── Anti-repetition ───────────────────────────────────────────────────
+        suggestions = [s for s in suggestions if s != SuggestionEngine.last_suggestion]
+
+        if not suggestions:
+            return None
+
+        chosen = suggestions[0]
+        SuggestionEngine.last_suggestion = chosen
+        return chosen
+
+
+def format_suggestion(text: str) -> str:
+    """Format a suggestion in JARVIS tone with natural variety."""
+    phrases = [
+        f"You usually follow this with '{text}'.",
+        f"Might I suggest {text}?",
+        f"Based on your pattern, {text} seems likely.",
+        f"You may want to {text}.",
+    ]
+    return random.choice(phrases)
+
+
+def resolve_browser(intent: str, entities: dict) -> str:
+    """Resolve the correct browser for a given intent and entities.
+    
+    Rules:
+      - If entities explicitly name a browser, use it.
+      - play_song intent → Brave (music-only rule).
+      - Everything else → Chrome (default).
+    """
+    if entities.get("browser"):
+        return entities["browser"]
+
+    if intent == "play_song":
+        return "brave"
+
+    return "chrome"
+
+
+# ==============================================================================
+# TRANSLATION ENGINE
+# ==============================================================================
+
+class TranslationEngine:
+    """Translates text between any languages using Google Translate (no API key needed).
+    
+    Auto-detects source language. Defaults target to English if not specified.
+    Uses the free gtx endpoint — no quota, no key, works offline-tolerant.
+    """
+
+    # Map common language names to BCP-47 codes accepted by the gtx endpoint
+    LANG_CODES = {
+        "english": "en", "hindi": "hi", "french": "fr", "spanish": "es",
+        "german": "de", "italian": "it", "portuguese": "pt", "russian": "ru",
+        "japanese": "ja", "chinese": "zh-CN", "arabic": "ar", "korean": "ko",
+        "dutch": "nl", "turkish": "tr", "polish": "pl", "swedish": "sv",
+        "danish": "da", "norwegian": "no", "finnish": "fi", "greek": "el",
+        "hebrew": "iw", "thai": "th", "vietnamese": "vi", "indonesian": "id",
+        "malay": "ms", "bengali": "bn", "urdu": "ur", "punjabi": "pa",
+        "gujarati": "gu", "marathi": "mr", "tamil": "ta", "telugu": "te",
+        "kannada": "kn", "malayalam": "ml", "nepali": "ne", "sinhala": "si",
+        "burmese": "my", "khmer": "km", "lao": "lo", "mongolian": "mn",
+        "ukrainian": "uk", "czech": "cs", "slovak": "sk", "hungarian": "hu",
+        "romanian": "ro", "bulgarian": "bg", "croatian": "hr", "serbian": "sr",
+        "catalan": "ca", "latvian": "lv", "lithuanian": "lt", "estonian": "et",
+        "slovenian": "sl", "albanian": "sq", "macedonian": "mk", "icelandic": "is",
+        "afrikaans": "af", "swahili": "sw", "zulu": "zu", "yoruba": "yo",
+        "igbo": "ig", "hausa": "ha", "amharic": "am", "somali": "so",
+        "persian": "fa", "farsi": "fa", "pashto": "ps", "azerbaijani": "az",
+        "georgian": "ka", "armenian": "hy", "kazakh": "kk", "uzbek": "uz",
+    }
+
+    @staticmethod
+    def _resolve_lang_code(lang_name: str) -> str:
+        """Convert a language name to its BCP-47 code. Falls back to the raw value."""
+        return TranslationEngine.LANG_CODES.get(lang_name.lower().strip(), lang_name.lower().strip())
+
+    @staticmethod
+    def translate(text: str, target: str = "english") -> tuple:
+        """Translate text to the target language.
+        
+        Returns:
+            (translated_text, detected_lang_code)
+            On failure: (error_message, None)
+        """
+        try:
+            tl = TranslationEngine._resolve_lang_code(target)
+            url = "https://translate.googleapis.com/translate_a/single"
+            params = {
+                "client": "gtx",
+                "sl": "auto",   # auto-detect source language
+                "tl": tl,
+                "dt": "t",
+                "q": text,
+            }
+            response = requests.get(url, params=params, timeout=5)
+
+            if response.status_code != 200:
+                return "Translation failed, Boss.", None
+
+            data = response.json()
+            translated = "".join(item[0] for item in data[0] if item[0])
+
+            # data[2] holds the detected source language code when available
+            detected = data[2] if len(data) > 2 and data[2] else None
+
+            return translated, detected
+
+        except Exception:
+            return "Translation system is currently unavailable, Boss.", None
+
+
+# ==============================================================================
+# DATA ANALYSIS ENGINE
+# ==============================================================================
+
+try:
+    import pandas as pd
+    import matplotlib
+    matplotlib.use("Agg")   # non-interactive backend — no GUI window needed
+    import matplotlib.pyplot as plt
+    from sklearn.linear_model import LinearRegression
+    import numpy as np
+    _DATA_LIBS_AVAILABLE = True
+except ImportError:
+    _DATA_LIBS_AVAILABLE = False
+
+
+class DataAnalyzer:
+    """Loads CSV/Excel files, generates insights, charts, and linear predictions.
+    
+    All methods are static and return clean data — no side effects except
+    writing the chart PNG to disk.
+    """
+
+    # ── File loading ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def load_file(file_path: str):
+        """Load a CSV or Excel file into a DataFrame.
+        
+        Returns:
+            (DataFrame, None)  on success
+            (None, error_str)  on failure
+        """
+        if not _DATA_LIBS_AVAILABLE:
+            return None, "Data analysis libraries not installed. Run: pip install pandas matplotlib scikit-learn openpyxl"
+
+        if not os.path.exists(file_path):
+            return None, f"File not found: {file_path}"
+
+        ext = os.path.splitext(file_path)[1].lower()
+        try:
+            if ext == ".csv":
+                df = pd.read_csv(file_path)
+            elif ext in (".xlsx", ".xls"):
+                df = pd.read_excel(file_path)
+            else:
+                return None, f"Unsupported format '{ext}'. Use .csv or .xlsx"
+
+            if df.empty:
+                return None, "File loaded but contains no data."
+
+            return df, None
+        except Exception as e:
+            return None, f"Could not read file: {e}"
+
+    # ── Insights ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def analyze(df):
+        """Generate summary insights from a DataFrame.
+        
+        Returns:
+            (insights_list, numeric_cols_list)
+        """
+        rows, cols = df.shape
+        numeric_cols = df.select_dtypes(include=np.number).columns.tolist()
+
+        insights = []
+        insights.append(f"Dataset: {rows} rows, {cols} columns.")
+
+        missing = df.isnull().sum().sum()
+        if missing:
+            insights.append(f"Missing values: {missing} cells across the dataset.")
+
+        if numeric_cols:
+            for col in numeric_cols:
+                avg     = round(df[col].mean(), 2)
+                max_val = df[col].max()
+                min_val = df[col].min()
+                insights.append(f"{col}: avg={avg}, max={max_val}, min={min_val}")
+        else:
+            insights.append("No numeric columns found for statistical analysis.")
+
+        return insights, numeric_cols
+
+    # ── Chart generation ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def generate_chart(df, numeric_cols: list, filename: str = "chart.png") -> str:
+        """Plot the first numeric column as a line chart and save to PNG.
+        
+        Returns:
+            filename on success, None if no numeric data.
+        """
+        if not numeric_cols:
+            return None
+
+        col = numeric_cols[0]
+        try:
+            plt.figure(figsize=(10, 4))
+            df[col].plot(color="#00bfff", linewidth=1.5)
+            plt.title(f"{col} — Trend", fontsize=13)
+            plt.xlabel("Index")
+            plt.ylabel(col)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100)
+            plt.close()
+            return filename
+        except Exception as e:
+            logging.debug(f"DataAnalyzer chart error: {e}")
+            return None
+
+    # ── Linear prediction ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def predict(df, numeric_cols: list):
+        """Fit a simple linear regression on the first numeric column and
+        predict the next value (index = len(series)).
+        
+        Returns:
+            Predicted float rounded to 2 dp, or None if insufficient data.
+        """
+        if not numeric_cols:
+            return None
+
+        col = numeric_cols[0]
+        y = df[col].dropna().values
+
+        if len(y) < 5:
+            return None
+
+        X = np.arange(len(y)).reshape(-1, 1)
+        model = LinearRegression()
+        model.fit(X, y)
+        next_val = model.predict([[len(y)]])[0]
+        return round(float(next_val), 2)
+
 
 # # NEW: Rate Limiting System
 class RateLimiter:
@@ -794,6 +1249,29 @@ class IntentRouter:
         Input: "best phone under 20k"
         Output: {{"type": "query", "intent": "information_query", "intent_type": "factual", "open_platforms": true, "entities": {{"query_text": "best phone under 20k", "query_category": "general"}}, "confidence": 92}}
 
+        DATA ANALYSIS Examples:
+        Input: "analyze sales.csv"
+        Output: {{"type": "command", "intent": "analyze_data", "entities": {{"file": "sales.csv"}}, "confidence": 95}}
+
+        Input: "analyze report.xlsx"
+        Output: {{"type": "command", "intent": "analyze_data", "entities": {{"file": "report.xlsx"}}, "confidence": 95}}
+
+        Input: "analyze data.csv"
+        Output: {{"type": "command", "intent": "analyze_data", "entities": {{"file": "data.csv"}}, "confidence": 95}}
+
+        TRANSLATION Examples:
+        Input: "translate hello to hindi"
+        Output: {{"type": "command", "intent": "translate", "entities": {{"text": "hello", "target_language": "hindi"}}, "confidence": 95}}
+
+        Input: "translate hola to english"
+        Output: {{"type": "command", "intent": "translate", "entities": {{"text": "hola", "target_language": "english"}}, "confidence": 95}}
+
+        Input: "translate bonjour"
+        Output: {{"type": "command", "intent": "translate", "entities": {{"text": "bonjour"}}, "confidence": 90}}
+
+        Input: "translate नमस्ते to french"
+        Output: {{"type": "command", "intent": "translate", "entities": {{"text": "नमस्ते", "target_language": "french"}}, "confidence": 95}}
+
         Input: "{text}"
         Output:
         """
@@ -860,7 +1338,7 @@ class QueryAutomation:
         "instagram_search":     "https://www.instagram.com/explore/search/keyword/?q={}",
         "maps":                 "https://www.google.com/maps/search/{}",
         # Domain-specific
-        "espn":                 "https://www.espn.com/search/_/q/{}",
+        "crex":                 "https://crex.live",
         "google_search_sports": "https://www.google.com/search?q={}&sports=1",
         "google_finance":       "https://www.google.com/search?q={}&tbm=fin",
         "webmd":                "https://www.webmd.com/search/search_results/default.aspx?query={}",
@@ -872,10 +1350,10 @@ class QueryAutomation:
     INTENT_PLATFORM_MAP = {
         "real_time": {
             "default":  ["google_news", "google"],
-            "sports":   ["google_search_sports", "espn"],
-            "finance":  ["google_finance"],
-            "weather":  [],                     # answered inline — no browser
-            "politics": ["google_news"],
+            "sports":   ["google_search_sports", "crex"],
+            "finance":  ["google_finance", "google"],
+            "weather":  ["google"],             # Google shows live weather card
+            "politics": ["google_news", "google"],
         },
         "factual": {
             "default":  [],                     # answered inline — no browser
@@ -956,6 +1434,10 @@ class QueryAutomation:
         if not query_text:
             return
 
+        shared_hud.show(query=query_text, platforms=[])
+        shared_hud.update_status("SCANNING", "#ffaa00")
+        shared_hud.set_progress(10)
+
         # ── 1. Resolve intent_type ─────────────────────────────────────────────
         intent_type = ai_data.get("intent_type", "").lower()
         if intent_type not in QueryAutomation.INTENT_PLATFORM_MAP:
@@ -974,6 +1456,16 @@ class QueryAutomation:
         # ── 3. Detect domain ───────────────────────────────────────────────────
         domain = QueryAutomation._detect_domain(query_text)
 
+        # ── FORCE real-time domains to always open platforms ───────────────────
+        # AI sometimes sets open_platforms=False for real-time queries when it
+        # thinks it can answer inline. For live data (scores, weather, news,
+        # prices) we must always open a trusted source — never rely on AI alone.
+        FORCE_OPEN_DOMAINS = {"sports", "weather", "finance", "politics", "general"}
+        if intent_type == "real_time":
+            open_platforms = True   # always open for any real_time query
+        elif intent_type == "real_time" and domain in FORCE_OPEN_DOMAINS:
+            open_platforms = True
+
         # ── 4. Resolve platform list ───────────────────────────────────────────
         intent_map  = QueryAutomation.INTENT_PLATFORM_MAP.get(intent_type, {})
         platform_keys = intent_map.get(domain, intent_map.get("default", []))
@@ -988,12 +1480,10 @@ class QueryAutomation:
             open_platforms = True
 
         # ── 6. Browser selection ───────────────────────────────────────────────
-        # Always Chrome for query automation unless user explicitly names a browser in the query
-        browser = "chrome"
-        for b in ("brave", "edge", "firefox"):
-            if b in query_text.lower():
-                browser = b
-                break
+        # Use resolve_browser: queries always use chrome unless user names a browser
+        browser = resolve_browser("information_query", {"browser": next(
+            (b for b in ("brave", "edge", "firefox") if b in query_text.lower()), ""
+        )})
 
         # ── 7. Encode query ────────────────────────────────────────────────────
         search_text = query_text
@@ -1005,31 +1495,37 @@ class QueryAutomation:
 
         # ── 8. Open platforms (if allowed) ────────────────────────────────────
         platforms_opened = []
-        if open_platforms and platform_keys:
-            for i, key in enumerate(platform_keys):
-                url_template = QueryAutomation.PLATFORMS.get(key)
-                if not url_template:
-                    continue
-                url = url_template.format(encoded)
-                SystemActions.open_url(url, browser_name=browser)
-                platforms_opened.append(key)
-                if i < len(platform_keys) - 1:
-                    time.sleep(0.5)  # brief delay between tabs
-
-        # ── 9. Contextual JARVIS feedback ─────────────────────────────────────
         PLATFORM_LABELS = {
             "google":               "Google Search",
             "google_news":          "Google News",
             "youtube":              "YouTube",
             "instagram_search":     "Instagram",
             "maps":                 "Google Maps",
-            "espn":                 "ESPN",
+            "crex":                 "CREX",
             "google_search_sports": "Google Sports",
             "google_finance":       "Google Finance",
             "webmd":                "WebMD",
             "stackoverflow":        "Stack Overflow",
             "spotify_search":       "Spotify",
         }
+        
+        if open_platforms and platform_keys:
+            shared_hud.update_platforms([PLATFORM_LABELS.get(k, k) for k in platform_keys])
+            shared_hud.set_progress(50)
+            shared_hud.update_status("OPENING PLATFORMS", "#ffaa00")
+
+            for i, key in enumerate(platform_keys):
+                url_template = QueryAutomation.PLATFORMS.get(key)
+                if not url_template:
+                    continue
+                # Static URLs (no {} placeholder) are used as-is
+                url = url_template.format(encoded) if "{}" in url_template else url_template
+                SystemActions.open_url(url, browser_name=browser)
+                platforms_opened.append(key)
+                if i < len(platform_keys) - 1:
+                    time.sleep(0.5)  # brief delay between tabs
+
+        # ── 9. Contextual JARVIS feedback ─────────────────────────────────────
         if platforms_opened:
             labels = " and ".join(PLATFORM_LABELS.get(k, k) for k in platforms_opened)
             jarvis_say(f"Opening {labels} for that, Boss.", Colors.GREEN)
@@ -1048,6 +1544,10 @@ class QueryAutomation:
             "browser":          browser,
             "success":          True,
         })
+
+        shared_hud.set_progress(100)
+        shared_hud.update_status("COMPLETE", "#00ff99")
+        shared_hud.close(delay=3.0)
 
 # # NEW: Real-Time Search & News System
 class SearchManager:
@@ -1100,70 +1600,32 @@ class SearchManager:
 
     @staticmethod
     def answer_with_realtime(query: str) -> str:
-        """Fetch live data and generate a grounded AI answer.
+        """Fetch live data, validate, and generate a grounded AI answer."""
+        data = SearchManager.search_google(query)
+        if data:
+            context = SearchManager.build_search_context(data)
+            if context:
+                response = SearchManager.generate_search_response(query, context)
+                if "INSUFFICIENT_DATA" not in response:
+                    return response
         
-        This is the single entry-point for all real-time queries.
-        Never returns "I don't know" — always fetches first, then summarises.
-        Falls back to AI-only if search APIs are unavailable.
-        """
-        context = SearchManager.fetch_realtime_info(query)
-        if context:
-            return SearchManager.generate_search_response(query, context)
-        # Search APIs unavailable — use AI but instruct it to answer confidently
-        return SearchManager._ai_answer_no_context(query)
-
-    @staticmethod
-    def _ai_answer_no_context(query: str) -> str:
-        """AI answer when search APIs are down. Instructs model to answer from
-        training data without hedging or saying 'I don't know'."""
-        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
-        if global_limiter:
-            estimated = int(len(query.split()) * 1.5) + 150
-            allowed, _ = global_limiter.check_limit(estimated)
-            if not allowed:
-                return IntentRouter._ollama_fallback(query, is_intent=False)
-
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key:
-            return "My apologies, Boss, but the AI API key is missing."
-
-        try:
-            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-            payload = {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": (
-                        "You are JARVIS, a highly capable AI assistant with broad knowledge. "
-                        "Answer every question directly and confidently using your training data. "
-                        "NEVER say 'I don't know', 'I'm not aware', or 'I can't access real-time data'. "
-                        "If you are uncertain about exact current figures, give your best estimate "
-                        "and note it may have changed. Always provide a useful, complete answer."
-                    )},
-                    {"role": "user", "content": query}
-                ],
-                "temperature": 0.4
-            }
-            response = requests.post(endpoint, headers=headers, json=payload, timeout=15)
-            if response.status_code == 200:
-                res_json = response.json()
-                if global_limiter:
-                    global_limiter.record_usage(res_json.get("usage", {}).get("total_tokens", 100))
-                result = res_json['choices'][0]['message']['content'].strip()
-                return result.replace("JARVIS:", "", 1).strip() if result.startswith("JARVIS:") else result
-            elif response.status_code == 429:
-                return IntentRouter._ollama_fallback(query, is_intent=False)
-        except Exception as e:
-            logging.debug(f"AI answer failed: {e}")
-        return "I'm having trouble connecting right now, Boss. Please try again."
+        # Fallback to NewsAPI if Google lacked strict data
+        news_context = SearchManager.fetch_news(query)
+        if news_context:
+            response = SearchManager.generate_search_response(query, news_context)
+            if "INSUFFICIENT_DATA" not in response:
+                return response
+        
+        return "I couldn't find verified live data for that right now, Boss."
     
     @staticmethod
-    def search_google(query: str, num_results: int = 5) -> list:
-        """Search Google using Serper API."""
+    def search_google(query: str, num_results: int = 5) -> dict:
+        """Search Google using Serper API. Returns full JSON response."""
         try:
             api_key = os.getenv("SERPER_API_KEY")
             if not api_key:
                 logging.warning("SERPER_API_KEY not found in .env file")
-                return []
+                return {}
             
             url = "https://google.serper.dev/search"
             payload = {
@@ -1179,16 +1641,13 @@ class SearchManager:
             
             if response.status_code != 200:
                 logging.error(f"Serper API error ({response.status_code}): {response.text}")
-                return []
+                return {}
             
-            data = response.json()
-            results = data.get("organic", [])
-            
-            return results
+            return response.json()
             
         except Exception as e:
             logging.error(f"Google search failed: {e}")
-            return []
+            return {}
     
     @staticmethod
     def extract_content(url: str, max_paragraphs: int = 5) -> str:
@@ -1226,29 +1685,36 @@ class SearchManager:
             return ""
     
     @staticmethod
-    def build_search_context(results: list, extract_content: bool = True) -> str:
-        """Build context from search results."""
-        if not results:
+    def build_search_context(data: dict, extract_content: bool = False) -> str:
+        """Build context from search results, prioritizing live boxes."""
+        if not data:
             return None
         
-        context = "Real-time web search results:\n\n"
+        context = "Live Real-Time Search Results:\n\n"
         
-        for i, result in enumerate(results[:3], 1):  # Top 3 results
-            title = result.get("title", "No title")
-            snippet = result.get("snippet", "")
-            link = result.get("link", "")
+        if "sports" in data:
+            context += f"[LIVE SPORTS DATA]: {json.dumps(data['sports'])}\n\n"
             
-            context += f"{i}. {title}\n"
-            if snippet:
-                context += f"   Summary: {snippet}\n"
+        if "answerBox" in data:
+            context += f"[DIRECT ANSWER BOX]: {json.dumps(data['answerBox'])}\n\n"
             
-            # Extract content from page (optional, can be slow)
-            if extract_content and link:
-                content = SearchManager.extract_content(link)
-                if content:
-                    context += f"   Content: {content}\n"
+        if "knowledgeGraph" in data:
+            context += f"[KNOWLEDGE GRAPH]: {json.dumps(data['knowledgeGraph'])}\n\n"
             
+        if "topStories" in data:
+            context += "[TOP STORIES]:\n"
+            for story in data["topStories"][:3]:
+                context += f"- {story.get('title')} ({story.get('date', '')})\n"
             context += "\n"
+            
+        results = data.get("organic", [])
+        if results:
+            context += "[ORGANIC SEARCH RESULTS]:\n"
+            for i, result in enumerate(results[:4], 1):
+                title = result.get("title", "No title")
+                snippet = result.get("snippet", "")
+                date = result.get("date", "")
+                context += f"{i}. {title} (Date: {date})\n   Summary: {snippet}\n"
         
         return context
     
@@ -1310,10 +1776,9 @@ class SearchManager:
     @staticmethod
     def fetch_realtime_info(query: str) -> str:
         """Fetch real-time information using Serper (primary) and NewsAPI (fallback)."""
-        # Try Serper first (Google search)
-        search_results = SearchManager.search_google(query)
-        if search_results:
-            context = SearchManager.build_search_context(search_results, extract_content=False)
+        data = SearchManager.search_google(query)
+        if data:
+            context = SearchManager.build_search_context(data, extract_content=False)
             if context:
                 return context
         
@@ -1339,21 +1804,17 @@ class SearchManager:
             return "My apologies, Boss, but the AI API key is missing."
 
         try:
-            system_prompt = """You are JARVIS, a helpful, professional AI assistant.
-You have access to real-time web search data. Use the provided information to answer the user's question.
-Be conversational and natural. Do not mention knowledge cutoffs or limitations.
-Summarize the information clearly and provide intelligent insights.
-Answer as if you have direct access to current information."""
+            system_prompt = """You are JARVIS, a strict, factual AI assistant.
+Your ONLY source of truth is the provided real-time search data.
+CRITICAL RULES:
+1. NEVER guess or use internal knowledge. NEVER use past match data.
+2. If asked for a live score, verify the data contains BOTH teams, match status (live/completed), and current score.
+3. If the context lacks exact, up-to-date data matching the query, you MUST reply EXACTLY with: INSUFFICIENT_DATA
+4. Keep the answer concise, factual, and professional. Do NOT hallucinate.
+Example: 'PBKS are currently 145/3 in 16 overs against GT.'
+Do NOT add assumptions. Do NOT say 'Based on the search results...'."""
 
-            user_prompt = f"""{context}
-
-User question: {query}
-
-Instructions:
-- Answer clearly using the real-time data above
-- Summarize intelligently
-- Be conversational and natural
-- Do NOT mention knowledge cutoffs or data limitations"""
+            user_prompt = f"""Search Context:\n{context}\n\nUser Question: {query}\n\nOutput only the answer or INSUFFICIENT_DATA."""
 
             headers = {
                 "Authorization": f"Bearer {api_key}",
@@ -3832,9 +4293,11 @@ class ActionExecutor:
             platform = parsed["platform"] or (memory.last_platform if memory else "youtube")
             browser = parsed["browser"]
             
-            if not browser and memory:
-                browser = memory.last_browser
-                if browser: logging.debug(f"Using previous browser: {browser}")
+            if not browser:
+                # Use resolve_browser: play_song → brave, else → chrome
+                browser = resolve_browser("play_song", {"browser": parsed["browser"] or ""})
+                if browser not in SystemActions.BROWSERS:
+                    browser = memory.last_browser if memory else "brave"
 
             # # NEW: Track song and generate contextual response (behavior tracking)
             song_name = song_query.strip()
@@ -3955,8 +4418,8 @@ class ActionExecutor:
                 if not platform or platform not in ["youtube", "spotify"]:
                     platform = memory.last_platform if memory else "youtube"
                 
-                if browser not in SystemActions.BROWSERS:
-                    browser = memory.last_browser if memory else None
+                # Use resolve_browser: play_song always uses brave unless explicitly overridden
+                browser = resolve_browser("play_song", {"browser": browser if browser in SystemActions.BROWSERS else ""})
 
                 if song:
                     # # UPDATED: Feedback before execution
@@ -3992,6 +4455,141 @@ class ActionExecutor:
                 location = entities.get("location") or "Ahmedabad"
                 response = SystemActions.get_weather_info(location)
                 jarvis_say(response)
+                return
+
+            if intent == "translate":
+                text = entities.get("text", "").strip()
+                target = entities.get("target_language", "english").strip() or "english"
+
+                if not text:
+                    jarvis_say("What exactly do you want me to translate, Boss?", Colors.RED)
+                    return
+
+                translated, detected = TranslationEngine.translate(text, target)
+
+                # Check if translation itself is an error message
+                if translated in ("Translation failed, Boss.", "Translation system is currently unavailable, Boss."):
+                    jarvis_say(translated, Colors.RED)
+                    return
+
+                # Build response: include detected language if it differs from target
+                target_display = target.capitalize()
+                if detected and detected != TranslationEngine._resolve_lang_code(target):
+                    jarvis_say(f'"{text}" in {target_display} is "{translated}"', Colors.GREEN)
+                else:
+                    jarvis_say(f'"{text}" in {target_display} is "{translated}"', Colors.GREEN)
+
+                JarvisLogger.log_action({
+                    "command": command,
+                    "intent": "translate",
+                    "text": text,
+                    "target": target,
+                    "detected_lang": detected,
+                    "success": True,
+                })
+                return
+
+            if intent == "analyze_data":
+                file = entities.get("file", "").strip()
+
+                if not file:
+                    jarvis_say("Please specify a file to analyze, Boss. Example: analyze sales.csv", Colors.RED)
+                    return
+
+                # ── Path resolution (widest-first search) ─────────────────
+                resolved = None
+
+                # 1. Absolute path or already exists as-is
+                if os.path.isabs(file) and os.path.exists(file):
+                    resolved = file
+
+                # 2. Exists relative to current working directory
+                if not resolved:
+                    cwd_path = os.path.join(os.getcwd(), file)
+                    if os.path.exists(cwd_path):
+                        resolved = cwd_path
+
+                # 3. Exists in the JARVIS script directory
+                if not resolved:
+                    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), file)
+                    if os.path.exists(script_path):
+                        resolved = script_path
+
+                # 4. Use FileOpener to search the whole system (Desktop,
+                #    Documents, Downloads, drives, etc.)
+                if not resolved:
+                    result = FileOpener.find(file)
+                    if result:
+                        candidate, _ = result
+                        # Only accept data files, not folders
+                        if os.path.isfile(candidate):
+                            resolved = candidate
+
+                # 5. Manual scan of common user directories as last resort
+                if not resolved:
+                    search_dirs = [
+                        os.path.expandvars(r"%USERPROFILE%\Desktop"),
+                        os.path.expandvars(r"%USERPROFILE%\Documents"),
+                        os.path.expandvars(r"%USERPROFILE%\Downloads"),
+                        os.path.expandvars(r"%USERPROFILE%"),
+                    ]
+                    for base in search_dirs:
+                        candidate = os.path.join(base, file)
+                        if os.path.exists(candidate):
+                            resolved = candidate
+                            break
+
+                if not resolved:
+                    jarvis_say(
+                        f"Could not find '{file}' anywhere on your system, Boss. "
+                        f"Try providing the full path.",
+                        Colors.RED
+                    )
+                    JarvisLogger.log_action({"command": command, "intent": "analyze_data",
+                                             "file": file, "success": False,
+                                             "error": "file not found"})
+                    return
+
+                file = resolved
+                df, error = DataAnalyzer.load_file(file)
+
+                if error:
+                    jarvis_say(error, Colors.RED)
+                    JarvisLogger.log_action({"command": command, "intent": "analyze_data",
+                                             "file": file, "success": False, "error": error})
+                    return
+
+                # ── Insights ──────────────────────────────────────────────
+                insights, numeric_cols = DataAnalyzer.analyze(df)
+                for line in insights:
+                    jarvis_say(line, Colors.GREEN)
+
+                # ── Chart ─────────────────────────────────────────────────
+                chart_path = os.path.join(os.path.dirname(file), "chart.png")
+                chart = DataAnalyzer.generate_chart(df, numeric_cols, filename=chart_path)
+                if chart:
+                    jarvis_say(f"Chart saved: {chart}", Colors.CYAN)
+                    try:
+                        os.startfile(chart)   # auto-open on Windows
+                    except Exception:
+                        pass
+                else:
+                    jarvis_say("No numeric data available for chart generation.", Colors.YELLOW)
+
+                # ── Prediction ────────────────────────────────────────────
+                prediction = DataAnalyzer.predict(df, numeric_cols)
+                if prediction is not None:
+                    col_name = numeric_cols[0] if numeric_cols else "value"
+                    jarvis_say(f"Predicted next {col_name}: {prediction}", Colors.YELLOW)
+
+                JarvisLogger.log_action({
+                    "command": command,
+                    "intent": "analyze_data",
+                    "file": file,
+                    "rows": df.shape[0],
+                    "cols": df.shape[1],
+                    "success": True,
+                })
                 return
 
         # Scenario B: Rule-based Fallback (Legacy Logic)
@@ -4690,6 +5288,524 @@ class SchedulerEngine:
         return None
 
 
+# ==============================================================================
+# DAILY BRIEFING — runs once per day on first launch
+# ==============================================================================
+
+# ==============================================================================
+# YOUTUBE SUBSCRIPTION UPDATES
+# ==============================================================================
+
+class YouTubeSubscriptions:
+    """Fetches latest videos from subscribed YouTube channels and shows
+    only unseen ones on the first launch of each day.
+
+    Requires YOUTUBE_API_KEY in .env.
+    Channel IDs are stored in memory.json → youtube_channels.
+    Seen video IDs are stored in memory.json → youtube_seen_videos.
+
+    Design rules:
+    - Never crashes JARVIS if the API is unavailable or key is missing.
+    - Shows at most 3 new videos per session.
+    - Stores a pending video so "play it" opens the correct URL.
+    - Caps youtube_seen_videos at 500 entries to prevent unbounded growth.
+    """
+
+    MAX_SHOW       = 3      # max videos announced per session
+    MAX_SEEN_STORE = 500    # max video IDs kept in memory
+    MAX_PER_CHANNEL = 3     # YouTube API maxResults per channel
+
+    # Holds the last announced video list so "play it" works
+    _pending_videos: list = []
+
+    # ── Core API call ─────────────────────────────────────────────────────────
+
+    @staticmethod
+    def fetch_latest_videos(channel_ids: list) -> list:
+        """Fetch the latest videos from each channel via YouTube Data API v3.
+
+        Returns a list of dicts:
+            {"video_id": str, "title": str, "channel": str}
+        Returns [] silently on any error.
+        """
+        api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+        if not api_key:
+            logging.debug("YouTubeSubscriptions: YOUTUBE_API_KEY not set.")
+            return []
+
+        videos = []
+        for channel_id in channel_ids:
+            try:
+                params = {
+                    "key":       api_key,
+                    "channelId": channel_id,
+                    "part":      "snippet",
+                    "order":     "date",
+                    "maxResults": YouTubeSubscriptions.MAX_PER_CHANNEL,
+                    "type":      "video",
+                }
+                res = requests.get(
+                    "https://www.googleapis.com/youtube/v3/search",
+                    params=params,
+                    timeout=8
+                )
+                if res.status_code != 200:
+                    logging.debug(
+                        f"YouTubeSubscriptions: API error {res.status_code} "
+                        f"for channel {channel_id}"
+                    )
+                    continue
+
+                data = res.json()
+                for item in data.get("items", []):
+                    if item.get("id", {}).get("kind") != "youtube#video":
+                        continue
+                    video_id = item["id"].get("videoId", "")
+                    title    = item["snippet"].get("title", "Untitled")
+                    channel  = item["snippet"].get("channelTitle", "Unknown")
+                    if video_id:
+                        videos.append({
+                            "video_id": video_id,
+                            "title":    title,
+                            "channel":  channel,
+                        })
+            except Exception as e:
+                logging.debug(f"YouTubeSubscriptions: fetch error for {channel_id}: {e}")
+                continue
+
+        return videos
+
+    # ── Filter ────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def get_new_videos(memory, videos: list) -> list:
+        """Return only videos whose IDs are not in memory.youtube_seen_videos."""
+        seen = set(memory.youtube_seen_videos)
+        return [v for v in videos if v["video_id"] not in seen]
+
+    # ── Memory update ─────────────────────────────────────────────────────────
+
+    @staticmethod
+    def mark_seen(memory, videos: list):
+        """Add video IDs to memory.youtube_seen_videos and persist.
+        Caps the list at MAX_SEEN_STORE to prevent unbounded growth.
+        """
+        for v in videos:
+            if v["video_id"] not in memory.youtube_seen_videos:
+                memory.youtube_seen_videos.append(v["video_id"])
+
+        # Trim oldest entries if over the cap
+        if len(memory.youtube_seen_videos) > YouTubeSubscriptions.MAX_SEEN_STORE:
+            memory.youtube_seen_videos = (
+                memory.youtube_seen_videos[-YouTubeSubscriptions.MAX_SEEN_STORE:]
+            )
+        memory.save_memory()
+
+    # ── "play it" handler ─────────────────────────────────────────────────────
+
+    @classmethod
+    def handle_play_it(cls, cmd_lower: str) -> bool:
+        """Intercept 'play it' / 'play first' / 'play the first one' etc.
+
+        Opens the first pending video on YouTube in the default browser.
+        Returns True if the command was consumed, False otherwise.
+        """
+        PLAY_PHRASES = {
+            "play it", "play the video", "play first",
+            "play the first one", "yes play it", "open it",
+        }
+        if cmd_lower not in PLAY_PHRASES:
+            return False
+
+        if not cls._pending_videos:
+            jarvis_say("No video queued right now, Boss.", Colors.YELLOW)
+            return True
+
+        video = cls._pending_videos[0]
+        url   = f"https://www.youtube.com/watch?v={video['video_id']}"
+        jarvis_say(f"Opening '{video['title']}' by {video['channel']}, Boss.", Colors.CYAN)
+        SystemActions.open_url(url)
+        cls._pending_videos = []   # clear after playing
+        return True
+
+    # ── Main entry point ──────────────────────────────────────────────────────
+
+    @classmethod
+    def show_updates(cls, memory) -> bool:
+        """Fetch, filter, announce, and store new subscription videos.
+
+        Called from daily_briefing() — runs only on first launch of the day.
+        Returns True if any new videos were found, False otherwise.
+        """
+        channel_ids = memory.youtube_channels
+        if not channel_ids:
+            logging.debug("YouTubeSubscriptions: no channels configured.")
+            return False
+
+        try:
+            jarvis_say("Checking your YouTube subscriptions...", Colors.YELLOW)
+            all_videos  = cls.fetch_latest_videos(channel_ids)
+            new_videos  = cls.get_new_videos(memory, all_videos)
+
+            if not new_videos:
+                jarvis_say("No new videos from your subscriptions, Boss.", Colors.CYAN)
+                return False
+
+            # Mark ALL fetched videos as seen (not just the 3 we announce)
+            # so they don't reappear on the next launch.
+            cls.mark_seen(memory, all_videos)
+
+            # Announce up to MAX_SHOW
+            show = new_videos[:cls.MAX_SHOW]
+            cls._pending_videos = show   # store for "play it"
+
+            jarvis_say(
+                f"You have {len(new_videos)} new video"
+                f"{'s' if len(new_videos) != 1 else ''} from your subscriptions.",
+                Colors.CYAN
+            )
+            for v in show:
+                jarvis_say(
+                    f"{v['channel']} uploaded: {v['title']}",
+                    Colors.GREEN
+                )
+
+            jarvis_say(
+                "Say 'play it' to watch the first one, Boss.",
+                Colors.MAGENTA
+            )
+            return True
+
+        except Exception as e:
+            logging.debug(f"YouTubeSubscriptions.show_updates error: {e}")
+            return False
+
+
+def daily_briefing(memory: "JarvisMemory"):
+    """Deliver a concise morning briefing: weather, news, trending topic.
+    
+    Called exclusively from BehaviorTracker.handle_daily_start(), which already
+    guards the once-per-day gate via memory.last_active_date.  No extra date
+    check is needed here.
+    
+    All output is terminal + voice only — no browser is opened.
+    Each section is capped to keep total runtime under ~20 seconds.
+    """
+    print()  # blank line for visual separation
+    jarvis_say("Good to see you, Sir. Here's your daily briefing.", Colors.CYAN)
+    print()
+
+    # ── 1. Weather ────────────────────────────────────────────────────────────
+    try:
+        jarvis_say("Checking today's weather...", Colors.YELLOW)
+        weather = SearchManager.answer_with_realtime(
+            f"weather today {memory.last_app or 'Ahmedabad'}"
+            if False else "weather today Ahmedabad"   # always Ahmedabad for now
+        )
+        if weather and "INSUFFICIENT_DATA" not in weather:
+            jarvis_say(weather[:400], Colors.GREEN)
+        else:
+            jarvis_say("Weather data unavailable right now, Sir.", Colors.YELLOW)
+    except Exception as e:
+        logging.debug(f"daily_briefing weather error: {e}")
+        jarvis_say("Could not fetch weather, Sir.", Colors.YELLOW)
+
+    print()
+
+    # ── 2. Latest news ────────────────────────────────────────────────────────
+    try:
+        jarvis_say("Fetching latest headlines...", Colors.YELLOW)
+        news = SearchManager.answer_with_realtime("latest news India today")
+        if news and "INSUFFICIENT_DATA" not in news:
+            jarvis_say("Here are the latest updates:", Colors.CYAN)
+            jarvis_say(news[:500], Colors.GREEN)
+        else:
+            jarvis_say("No news data available right now, Sir.", Colors.YELLOW)
+    except Exception as e:
+        logging.debug(f"daily_briefing news error: {e}")
+        jarvis_say("Could not fetch news, Sir.", Colors.YELLOW)
+
+    print()
+
+    # ── 3. Trending topic ─────────────────────────────────────────────────────
+    try:
+        jarvis_say("Looking up what's trending...", Colors.YELLOW)
+        trends = SearchManager.answer_with_realtime("trending topics India today")
+        if trends and "INSUFFICIENT_DATA" not in trends:
+            jarvis_say("Trending right now:", Colors.CYAN)
+            jarvis_say(trends[:300], Colors.GREEN)
+        else:
+            jarvis_say("Trending data unavailable right now, Sir.", Colors.YELLOW)
+    except Exception as e:
+        logging.debug(f"daily_briefing trends error: {e}")
+        jarvis_say("Could not fetch trending topics, Sir.", Colors.YELLOW)
+
+    print()
+    jarvis_say("That's your briefing for today, Sir. Ready when you are.", Colors.CYAN)
+    print()
+
+    # ── 4. YouTube subscription updates ──────────────────────────────────────
+    try:
+        print()
+        YouTubeSubscriptions.show_updates(memory)
+    except Exception as e:
+        logging.debug(f"daily_briefing youtube error: {e}")
+
+
+# ==============================================================================
+# WHATSAPP MESSAGE INTELLIGENCE
+# ==============================================================================
+
+class WhatsAppIntelligence:
+    """Background WhatsApp message monitor with AI-suggested replies.
+
+    Design rules (strictly enforced):
+    - NEVER auto-send. Every reply requires explicit "send it" confirmation.
+    - Only 1 pending reply at a time. New messages ignored until resolved.
+    - Suggestions expire after 60 seconds.
+    - Privacy mode suppresses reading the message aloud.
+    - Monitor polls every 10 seconds; silently skips if WA Web is not open.
+    """
+
+    # ── Global state ──────────────────────────────────────────────────────────
+    _pending_reply: dict = None        # {"name": str, "message": str}
+    _pending_timestamp: float = 0.0
+    _seen: set = set()                 # "name:message" keys already notified
+    _lock = threading.Lock()           # protects _pending_reply / _pending_timestamp
+
+    PRIVACY_MODE: bool = False         # True → don't read message text aloud
+    REPLY_EXPIRY_SECS: int = 60
+    POLL_INTERVAL_SECS: int = 10
+
+    # Personalised quick replies — checked before AI generation
+    _PERSONAL_REPLIES: dict = {
+        "mishwa":  "hey 😄 what's up?",
+        "adish":   "bhai aa ja 😂",
+    }
+
+    # ── Window title detection ────────────────────────────────────────────────
+
+    @staticmethod
+    def _get_wa_window_title() -> str:
+        """Return the Chrome window title that contains 'WhatsApp', or ''."""
+        try:
+            titles = []
+            def cb(hwnd, _):
+                if win32gui.IsWindowVisible(hwnd):
+                    t = win32gui.GetWindowText(hwnd)
+                    if "WhatsApp" in t:
+                        titles.append(t)
+            win32gui.EnumWindows(cb, None)
+            return titles[0] if titles else ""
+        except Exception as e:
+            logging.debug(f"WhatsAppIntelligence: window scan failed: {e}")
+            return ""
+
+    @staticmethod
+    def _parse_unread_title(title: str):
+        """Parse Chrome WA Web title for unread badge.
+
+        WhatsApp Web sets the tab title to:
+          "(3) WhatsApp"  — 3 unread messages
+          "WhatsApp"      — no unread
+          "Adish - WhatsApp" — chat open (no badge)
+
+        Returns (unread_count: int, contact: str | None).
+        """
+        # Pattern: "(N) WhatsApp" or "(N) <contact> - WhatsApp"
+        m = re.match(r'^\((\d+)\)\s*(.*?)(?:\s*-\s*WhatsApp)?$', title)
+        if m:
+            count = int(m.group(1))
+            contact = m.group(2).strip() or None
+            return count, contact
+        return 0, None
+
+    # ── Unread chat scraping ──────────────────────────────────────────────────
+
+    @staticmethod
+    def get_unread_chats() -> list:
+        """Detect unread WhatsApp messages from the browser window title.
+
+        WhatsApp Web encodes the unread count in the tab title as "(N) WhatsApp".
+        We use PowerShell to read all Chrome tab titles via the window title API,
+        then parse the badge number.
+
+        Returns a list of dicts: [{"name": str, "message": str}]
+        The message text is not available from the title alone — we use a
+        placeholder that triggers the user to check manually, while still
+        giving the contact name when the chat is active.
+        """
+        chats = []
+        try:
+            title = WhatsAppIntelligence._get_wa_window_title()
+            if not title:
+                return []
+
+            count, contact = WhatsAppIntelligence._parse_unread_title(title)
+
+            if count > 0:
+                # We know there are unread messages.
+                # If a contact name is embedded in the title, use it.
+                # Otherwise use a generic sender label.
+                sender = contact if contact else "Someone"
+                chats.append({
+                    "name": sender,
+                    "message": f"[{count} unread message(s)]",
+                    "count": count,
+                })
+
+        except Exception as e:
+            logging.debug(f"WhatsAppIntelligence.get_unread_chats: {e}")
+
+        return chats
+
+    # ── Reply generation ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def generate_reply(name: str, msg: str) -> str:
+        """Generate a short, casual AI reply suggestion (≤15 words).
+
+        Checks personalised quick-reply map first.
+        Falls back to ChatManager AI generation.
+        Returns None if generation fails.
+        """
+        # 1. Personalised quick reply
+        quick = WhatsAppIntelligence._PERSONAL_REPLIES.get(name.lower().strip())
+        if quick:
+            return quick
+
+        # 2. AI generation
+        prompt = (
+            f"Generate a short WhatsApp reply. "
+            f"Keep it casual, human, and under 15 words. "
+            f"Message: {msg}"
+        )
+        try:
+            reply = ChatManager.generate_ai_response(prompt)
+            if reply and len(reply.split()) <= 20:   # small buffer over 15
+                return reply.strip()
+            # Trim if too long
+            words = reply.split()[:15]
+            return " ".join(words)
+        except Exception as e:
+            logging.debug(f"WhatsAppIntelligence.generate_reply: {e}")
+            return None
+
+    # ── New message handler ───────────────────────────────────────────────────
+
+    @classmethod
+    def handle_new_message(cls, chat: dict):
+        """Notify user of a new message and set a pending reply suggestion."""
+        with cls._lock:
+            # Only 1 pending reply at a time
+            if cls._pending_reply is not None:
+                logging.debug("WhatsAppIntelligence: pending reply exists, skipping new message.")
+                return
+
+        name = chat.get("name", "Unknown")
+        msg  = chat.get("message", "")
+        count = chat.get("count", 1)
+
+        # Notify
+        if count > 1:
+            jarvis_say(f"{name} sent {count} new messages.", Colors.GREEN)
+        else:
+            jarvis_say(f"{name} sent you a message.", Colors.GREEN)
+
+        if not cls.PRIVACY_MODE and "[" not in msg:
+            # Only read aloud if it's actual text, not our placeholder
+            jarvis_say(f"They said: {msg}", Colors.CYAN)
+
+        # Generate suggestion
+        suggestion = cls.generate_reply(name, msg)
+
+        if suggestion:
+            with cls._lock:
+                cls._pending_reply = {"name": name, "message": suggestion}
+                cls._pending_timestamp = time.time()
+
+            jarvis_say(
+                f"Suggested reply to {name}: \"{suggestion}\"  —  say 'send it' to confirm.",
+                Colors.MAGENTA
+            )
+        else:
+            jarvis_say(
+                f"No reply suggestion available. Open WhatsApp to respond, Boss.",
+                Colors.YELLOW
+            )
+
+    # ── Confirmation handler ──────────────────────────────────────────────────
+
+    @classmethod
+    def handle_confirmation(cls, cmd_lower: str) -> bool:
+        """Intercept send/cancel commands for the pending reply.
+
+        Returns True if the command was consumed (caller should return early).
+        Returns False if the command is unrelated and should proceed normally.
+        """
+        SEND_PHRASES   = {"send it", "send reply", "yes send", "confirm send", "send now"}
+        CANCEL_PHRASES = {"cancel", "don't send", "discard", "no don't send", "cancel reply"}
+
+        # Check expiry first
+        with cls._lock:
+            if cls._pending_reply is not None:
+                age = time.time() - cls._pending_timestamp
+                if age > cls.REPLY_EXPIRY_SECS:
+                    cls._pending_reply = None
+                    jarvis_say(
+                        "The reply suggestion expired. Ask me again if you want to respond.",
+                        Colors.YELLOW
+                    )
+                    # Don't consume the command — let it route normally
+                    # (expiry message is just a side-effect)
+
+        if cmd_lower in SEND_PHRASES:
+            with cls._lock:
+                reply = cls._pending_reply
+                cls._pending_reply = None
+
+            if reply:
+                success, feedback = WhatsAppMessenger.send(reply["name"], reply["message"])
+                if success:
+                    jarvis_say("Message sent, Boss.", Colors.GREEN)
+                else:
+                    jarvis_say(f"Could not send — {feedback}", Colors.RED)
+            else:
+                jarvis_say("No pending reply to send, Boss.", Colors.YELLOW)
+            return True  # command consumed
+
+        if cmd_lower in CANCEL_PHRASES:
+            with cls._lock:
+                had_reply = cls._pending_reply is not None
+                cls._pending_reply = None
+
+            if had_reply:
+                jarvis_say("Reply cancelled, Boss.", Colors.YELLOW)
+            else:
+                jarvis_say("No pending reply to cancel, Boss.", Colors.YELLOW)
+            return True  # command consumed
+
+        return False  # not a confirmation command
+
+    # ── Background monitor ────────────────────────────────────────────────────
+
+    @classmethod
+    def monitor_loop(cls):
+        """Background thread: polls WhatsApp Web every 10 seconds for new messages."""
+        logging.debug("WhatsAppIntelligence: monitor started.")
+        while True:
+            try:
+                chats = cls.get_unread_chats()
+                for chat in chats:
+                    key = f"{chat['name']}:{chat['message']}"
+                    if key not in cls._seen:
+                        cls._seen.add(key)
+                        cls.handle_new_message(chat)
+            except Exception as e:
+                logging.debug(f"WhatsAppIntelligence monitor error: {e}")
+            time.sleep(cls.POLL_INTERVAL_SECS)
+
+
 class JarvisEngine:
     """# UPDATED: Coordinating engine with Hybrid AI Routing (Screen Tracking Disabled)."""
 
@@ -4712,9 +5828,27 @@ class JarvisEngine:
         # # NEW: Build file opener cache at startup (runs once, non-blocking)
         threading.Thread(target=FileOpener.build, daemon=True).start()
 
+        # WhatsApp Message Intelligence — background monitor
+        threading.Thread(
+            target=WhatsAppIntelligence.monitor_loop,
+            daemon=True
+        ).start()
+
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         cmd_lower = command.lower().strip()
+
+        # =======================================================================
+        # LAYER -1: WHATSAPP REPLY CONFIRMATION (must intercept before everything)
+        # =======================================================================
+        if WhatsAppIntelligence.handle_confirmation(cmd_lower):
+            return
+
+        # =======================================================================
+        # LAYER -1b: YOUTUBE "PLAY IT" (intercept before everything)
+        # =======================================================================
+        if YouTubeSubscriptions.handle_play_it(cmd_lower):
+            return
         
         # =======================================================================
         # LAYER 0: SPECIAL COMMANDS (Immediate intercept — no AI needed)
@@ -4994,8 +6128,17 @@ class JarvisEngine:
         if is_manual_command:
             # Direct execution — NO search, NO AI
             ActionExecutor.execute_manual(self.current_context, command, memory=self.memory)
-            
-            import random
+
+            # Post-execution suggestion (behavior-based)
+            _manual_intent = (
+                "play_song" if cmd_lower.startswith("play") else
+                "open_app"  if cmd_lower.startswith(("open", "launch", "start")) else
+                "media_control"
+            )
+            _suggestion = SuggestionEngine.generate(self.memory, _manual_intent, {})
+            if _suggestion:
+                jarvis_say(format_suggestion(_suggestion), Colors.MAGENTA)
+
             if random.randint(1, 3) == 1:
                 JarvisLearner.update_preferences_from_logs(self.memory)
             return
@@ -5038,22 +6181,45 @@ class JarvisEngine:
         
         # # NEW: Execute query automation (opens relevant platforms)
         if query_to_automate:
-            # Answer first with live data, then open platforms
-            entities = query_to_automate.get("entities", {})
+            entities   = query_to_automate.get("entities", {})
             query_text = entities.get("query_text", command)
+            intent_type_q = query_to_automate.get("intent_type", "").lower()
+            domain_q = QueryAutomation._detect_domain(query_text)
+
             jarvis_say("Let me get that for you, Boss...", Colors.CYAN)
-            ai_answer = SearchManager.answer_with_realtime(query_text)
-            jarvis_say(ai_answer, Colors.MAGENTA)
-            
-            # Open platforms only if open_platforms flag is set
-            if query_to_automate.get("open_platforms", True):
-                time.sleep(1)
+
+            # Always fetch live data — never fall back to AI guessing for
+            # real-time queries (sports, weather, news, finance, politics).
+            live_response = SearchManager.answer_with_realtime(query_text)
+
+            if live_response and "INSUFFICIENT_DATA" not in live_response:
+                jarvis_say(live_response, Colors.GREEN)
+                shared_hud.update_answer(live_response)
+            else:
+                # Live data unavailable — tell the user and open sources anyway
+                jarvis_say(
+                    "Couldn't verify live data right now, Boss. Opening sources for you.",
+                    Colors.YELLOW
+                )
+                shared_hud.update_answer("Live data unavailable.")
+
+            # Always open platforms for real-time domains so the user has a
+            # trusted source even when the AI answer was insufficient.
+            should_open = query_to_automate.get("open_platforms", True)
+            if intent_type_q == "real_time":
+                should_open = True   # override — real-time always opens
+
+            if should_open:
+                time.sleep(0.8)
                 QueryAutomation.execute_automation(query_to_automate, memory=self.memory)
-            
+
             JarvisLogger.log_action({
-                "command": command,
-                "intent": "query_automation_with_answer",
-                "success": True
+                "command":      command,
+                "intent":       "query_automation_with_answer",
+                "intent_type":  intent_type_q,
+                "domain":       domain_q,
+                "live_data_ok": bool(live_response and "INSUFFICIENT_DATA" not in live_response),
+                "success":      True,
             })
         elif action_to_take:
             ActionExecutor.execute(self.current_context, command, ai_data=action_to_take, memory=self.memory)
@@ -5067,12 +6233,26 @@ class JarvisEngine:
             if SearchManager.needs_realtime(command):
                 jarvis_say("Fetching that for you, Boss...", Colors.CYAN)
                 rt_response = SearchManager.answer_with_realtime(command)
-                jarvis_say(rt_response, Colors.MAGENTA)
+                if rt_response and "INSUFFICIENT_DATA" not in rt_response:
+                    jarvis_say(rt_response, Colors.GREEN)
+                else:
+                    jarvis_say(
+                        "Couldn't verify live data right now, Boss. Try searching directly.",
+                        Colors.YELLOW
+                    )
                 JarvisLogger.log_action({"command": command, "intent": "realtime_answer", "success": True})
             else:
                 fallback = ChatManager.generate_ai_response(command)
                 jarvis_say(fallback)
                 JarvisLogger.log_action({"command": command, "intent": "chat_fallback", "success": True})
+
+        # Post-execution suggestion (AI-routed commands)
+        if action_to_take or query_to_automate:
+            _ai_intent = ai_data.get("intent", "none") if ai_data else "none"
+            _ai_entities = ai_data.get("entities", {}) if ai_data else {}
+            _suggestion = SuggestionEngine.generate(self.memory, _ai_intent, _ai_entities)
+            if _suggestion:
+                jarvis_say(format_suggestion(_suggestion), Colors.MAGENTA)
 
         JarvisLearner.update_preferences_from_logs(self.memory)
 
