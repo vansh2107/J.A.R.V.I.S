@@ -1,204 +1,108 @@
 # Post-Execution Suggestion Engine
 
-After every command JARVIS executes, it analyzes your behavior history and offers **one smart suggestion** for what you might want to do next. Suggestions are domain-aware, context-filtered, short, and never repeat back-to-back.
+After every command JARVIS executes, it analyzes your behavior history and offers **one smart suggestion** for what you might want to do next. The engine has been upgraded to a **Hybrid AI + Rule-Based System** that combines strict behavior matching, session-based domain rules, and dynamic LLM prediction.
 
 ---
 
 ## How It Looks
 
-```
+```text
 > open whatsapp
 JARVIS: Opening WhatsApp, Boss.
 JARVIS: You usually follow this with 'open instagram'.
 
-> play sawaal
-JARVIS: Playing your favourite, 'sawaal'. Good choice, Boss.
-JARVIS: Might I suggest play halka halka?
-
-> which ipl match today
-JARVIS: MI vs LSG is scheduled at 7:30 PM IST today.
-JARVIS: You may want to check live score.
-
-> weather in ahmedabad
-JARVIS: Hot and sunny in Ahmedabad, 38°C.
-JARVIS: You may want to check weekly forecast.
-
-> bitcoin price today
-JARVIS: Bitcoin is currently at $62,450 USD.
-JARVIS: You may want to view detailed chart.
-
-> latest news india
-JARVIS: [AI news summary]
-JARVIS: You may want to read full article.
-
-> bengal elections 2026
-JARVIS: [AI election summary]
-JARVIS: You may want to read full article.
-
-> avengers trailer
-JARVIS: [AI answer]
-JARVIS: You may want to watch trailer.
-
-> translate hola
-JARVIS: "hola" in English is "hello"
-[no suggestion — translate has no relevant follow-up]
-
 > analyze sales.csv
 JARVIS: Dataset: 120 rows, 5 columns...
-[no suggestion — analyze has no relevant follow-up]
+JARVIS: You may want to export results.
+
+> play sawaal
+JARVIS: Playing your favourite, 'sawaal'. Good choice, Boss.
+JARVIS: Might I suggest play next song?
+
+> who won the ipl today
+JARVIS: [AI answer]
+JARVIS: You may want to check scorecard.
 ```
 
 ---
 
-## Suggestion Sources (Priority Order)
+## Suggestion Pipeline (Priority Order)
 
-| Priority | Source | Applies to | Example |
-|----------|--------|-----------|---------|
-| **0** | **Domain-specific** | `information_query`, `get_weather` | "check live score" |
-| 1 | **App chaining** | `open_app` (whatsapp) | "open instagram" |
-| 2 | **Music preference** | Any music-compatible intent | "play halka halka" |
-| 3 | **Top command** | Any intent (freq > 10, same category) | Most-used command |
-| 4 | **Time-based** | Music-compatible intents, 22:00–02:00 | "play music" |
+| Priority | Source | Description | Example |
+|----------|--------|-------------|---------|
+| **1** | **Behavior Match** | Checks `memory.patterns` for sequences you frequently perform. | You often open instagram after opening whatsapp. |
+| **2** | **Domain Rules** | Strict rules based on the active `session_mode` (work, entertainment) or query text keywords. | "export results" in work mode. |
+| **3** | **AI Suggestion** | Dynamic prediction via LLM using context of your recent actions. Filtered for bad keywords. | LLM predicts the most logical continuation. |
 
-Only **one suggestion** is ever shown. Domain suggestions short-circuit — if a domain match is found, sources 1–4 are skipped entirely.
+Only **one suggestion** is ever shown. The engine evaluates in priority order and returns the first valid suggestion.
 
 ---
 
-## Domain Rules
-
-For `information_query` and `get_weather` intents, JARVIS scans the query text for domain keywords and returns a targeted follow-up:
-
-| Domain | Keywords (sample) | Suggestion |
-|--------|------------------|------------|
-| Sports | ipl, match, score, cricket, football, nba, wicket | `check live score` |
-| Weather | weather, temperature, rain, forecast, humidity | `check weekly forecast` |
-| Finance | stock, market, crypto, bitcoin, nifty, price | `view detailed chart` |
-| News / Politics | news, headline, latest, breaking, election, vote | `read full article` |
-| Movies / Entertainment | movie, film, trailer, series, cast, release | `watch trailer` |
-
-If no domain keyword matches, `None` is returned — no irrelevant suggestion is shown.
+## 1. Input Context
+Before generation, the engine gathers the current context:
+- `last_intent`: The command you just ran.
+- `entities`: Any extracted parameters.
+- `recent_intents`: A rolling window of your last 10 commands.
+- `session_mode`: Current active mode (general, work, entertainment).
 
 ---
 
-## Context Filtering (VALID_FOLLOWUPS)
-
-Every suggestion is checked against the allowed categories for the last intent before being shown. This prevents cross-domain noise:
-
-| Last Intent | Allowed Categories | Effect |
-|-------------|-------------------|--------|
-| `open_app` | open, play | Can suggest opening another app or playing music |
-| `play_song` | play | Can only suggest playing something else |
-| `translate` | translate | Can only suggest another translation |
-| `analyze_data` | analyze | Can only suggest analyzing another file |
-| `information_query` | domain only | Domain suggestion or nothing |
-| `get_weather` | domain only | Domain suggestion or nothing |
-| `get_system_info` | *(none)* | Never suggests anything |
+## 2. Behavior Match (Priority 1)
+The engine checks the last 2 intents against `memory.patterns`. If you repeatedly execute a specific command sequence, JARVIS will suggest the learned follow-up action automatically.
 
 ---
 
-## Anti-Repetition
+## 3. Domain Rules (Priority 2)
+If your `session_mode` dictates specific workflows, JARVIS enforces them:
+- `work` → suggests "export results"
+- `entertainment` → suggests "play next song"
 
-`SuggestionEngine.last_suggestion` stores the last suggestion shown. The same suggestion is never shown twice in a row:
+**Information & Weather Queries:**
+JARVIS scans query text for domain keywords and returns targeted follow-ups:
+- Sports (ipl, score, match) → `check live score`
+- Weather (rain, forecast) → `check weekly forecast`
+- Finance (stock, bitcoin) → `view detailed chart`
+- News (election, headline) → `read full article`
 
-```
-Query 1 (ipl score) → "check live score"
-Query 2 (ipl score) → "check live score" filtered → None
-Query 3 (weather)   → "check weekly forecast"
+---
+
+## 4. AI Suggestion (Priority 3)
+If rules don't trigger, JARVIS falls back to the LLM (`call_llm`) with a strict prompt:
+```text
+User just did: {last_intent}
+Recent actions: {recent_intents}
+Domain: {session_mode}
+
+Suggest ONE useful next action.
+Rules:
+- Keep it short (max 5 words)
+- No random suggestions
+- Must be logical continuation
 ```
 
----
-
-## Suggestion Phrases
-
-Each suggestion is wrapped in a randomly chosen phrase:
-
-```
-"You usually follow this with 'check live score'."
-"Might I suggest check live score?"
-"Based on your pattern, check live score seems likely."
-"You may want to check live score."
-```
+### Filtering AI Output
+The AI output is stripped of any `bad_keywords` (e.g., "play music", "open chrome") to ensure high-quality suggestions.
 
 ---
 
-## When Suggestions Fire
-
-Suggestions appear **after** command execution, memory update, and logging — never before.
-
-| Command path | Suggestion fires? |
-|-------------|-------------------|
-| Manual commands (open, play, close, etc.) | ✅ Yes |
-| AI-routed commands (open_app, play_song via AI) | ✅ Yes |
-| Query automation (information queries) | ✅ Yes — domain-aware |
-| Chat responses | ❌ No |
-| Routine steps | ❌ No (internal execution) |
-| Scheduled tasks | ❌ No (headless mode) |
-
----
-
-## Data Sources
-
-Domain suggestions use only the query text from `entities` — no memory read, no API call, instant.
-
-Behavior-based suggestions (sources 1–4) read from `memory.json`:
-
-```json
-{
-  "command_frequency": { "open instagram": 8, "open whatsapp": 10 },
-  "music_preferences": { "halka halka": 4, "sawaal": 3 }
-}
-```
+## Anti-Spam
+`SuggestionEngine.last_suggestion` stores the last suggestion shown. The same suggestion is **never** shown twice in a row.
 
 ---
 
 ## Technical Reference
 
-### SuggestionEngine Class
+### Memory Additions
+The `JarvisMemory` dynamically tracks:
+- `memory.recent_intents`
+- `memory.patterns`
+- `memory.session_mode`
 
-```python
-SuggestionEngine.generate(memory, last_intent: str, entities: dict) -> str | None
-# entities for information_query must include "query_text" key
-# Returns suggestion string or None
-
-SuggestionEngine._domain_suggestion(query_text: str) -> str | None
-# Scans query text against _DOMAIN_RULES, returns suggestion or None
-
-SuggestionEngine.last_suggestion  # class variable — anti-repetition state
-```
-
-### Adding a Domain Rule
-
-Edit `SuggestionEngine._DOMAIN_RULES` in `jarvis.py`:
-
-```python
-_DOMAIN_RULES: list = [
-    # Add new domain before the catch-all news rule
-    (["your", "keywords", "here"], "your suggestion text"),
-    ...
-]
-```
-
-Rules are checked in order — put more specific domains first.
-
-### Adding a Behavior Rule
-
-Edit `SuggestionEngine.generate()` in `jarvis.py`, in the Sources 1–4 section:
-
-```python
-# Example: suggest "open crex" after opening a sports app
-if last_intent == "open_app":
-    if entities.get("app") in ("espn", "crex"):
-        if memory.command_frequency.get("open crex", 0) > 2:
-            suggestions.append("open crex")
-```
-
-### Disable Suggestions
-
-Comment out the suggestion blocks in `handle_command()` and `execute_manual()`.
+### Disabling Suggestions
+Comment out the suggestion blocks in `ActionExecutor.execute_action()` inside `jarvis.py`.
 
 ---
 
 **See also:**
 - [Behavior Tracking](BEHAVIOR_TRACKING.md) — How usage data is collected
-- [Query Automation](QUERY_AUTOMATION.md) — Real-time query flow
 - [Architecture](ARCHITECTURE.md) — Command execution flow

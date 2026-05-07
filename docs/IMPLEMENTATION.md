@@ -9,10 +9,24 @@ Technical implementation details for all JARVIS systems.
 ```python
 # JarvisEngine.handle_command(command)
 
+# Layer -1: WhatsApp reply confirmation (intercept)
+if WhatsAppIntelligence.handle_confirmation(cmd_lower): return
+
+# Layer -1c: Task deletion confirmation (intercept)
+if self._pending_task_delete is not None:
+    if cmd_lower in ("yes", "yeah", ...): delete task; return
+    if cmd_lower in ("no", "cancel", ...): cancel; return
+    self._pending_task_delete = None  # any other input clears state
+
 # Layer 0: Special commands (no AI)
 if BehaviorTracker.is_logout_command(cmd_lower): ...
 BehaviorTracker.track_command(memory, command)
 memory.last_command = command
+
+# Task reminder commands
+if cmd_lower.startswith(("set tasks for", "add tasks for", ...)): ...  # interactive entry
+if cmd_lower in ("show tasks", "list tasks", "my tasks", ...): ...     # list pending
+if re.match(r'(?:mark\s+)?task[\s\-](\d+)(?:\s+is)?\s+done', ...): ... # complete task
 
 # Routine management
 if cmd_lower.startswith("set routine"): ...
@@ -121,6 +135,7 @@ if intent == "get_system_info": SystemActions.get_time_info(info_type)
 if intent == "get_weather":   SystemActions.get_weather_info(location)
 if intent == "translate":     TranslationEngine.translate(text, target)
 if intent == "analyze_data":  DataAnalyzer.load_file() → analyze() → chart() → predict()
+if intent == "screenshot":    _take_screenshot(command)
 # Fallback: ActionExecutor.execute_manual() rule-based path
 ```
 
@@ -153,6 +168,39 @@ Applied in:
 TranslationEngine.LANG_CODES  # 60+ language name → BCP-47 code mappings
 TranslationEngine._resolve_lang_code("hindi") → "hi"
 TranslationEngine.translate("hello", "hindi") → ("नमस्ते", "en")
+```
+
+---
+
+## _take_screenshot()
+
+```python
+# Module-level helper in jarvis.py
+# Called from: execute_manual() (manual keywords) and execute() (AI intent)
+
+# Trigger keywords (manual path)
+_SCREENSHOT_TRIGGERS = (
+    "take screenshot", "take a screenshot", "capture screen",
+    "screenshot this", "screenshot", "capture screenshot",
+)
+
+# Execution sequence (atomic — HUD always restored)
+shared_hud.root.withdraw()          # 1. Hide HUD
+shared_hud.root.update_idletasks()  # 2. Flush Tk event queue
+time.sleep(0.15)                    # 3. Wait for compositor
+pyautogui.screenshot()              # 4. Capture full screen
+shared_hud.root.deiconify()         # 5. Restore HUD (always)
+os.makedirs("screenshots/", ...)    # 6. Ensure output dir exists
+screenshot.save(filepath)           # 7. Save PNG
+jarvis_say("Screenshot captured...") # 8. Confirm
+
+# Output path
+screenshots/screenshot_YYYY-MM-DD_HH-MM-SS.png
+
+# JarvisHUD methods used
+JarvisHUD.hide_for_screenshot()      # thread-safe withdraw via after()
+JarvisHUD.restore_after_screenshot() # thread-safe deiconify via after()
+# _take_screenshot() calls root.withdraw/deiconify directly (synchronous)
 ```
 
 ---
@@ -194,8 +242,8 @@ format_suggestion(text) → str  # random JARVIS-tone phrase
 
 ```python
 def daily_briefing(memory):
-    # Called from BehaviorTracker.handle_daily_start()
-    # Runs only on first launch of the day (gated by last_active_date)
+    # Called from run_briefing() in main()
+    # Runs only on first launch of the day (gated by last_briefing_date)
     
     # Section 1: Weather (capped 400 chars)
     SearchManager.answer_with_realtime("weather today Ahmedabad")
@@ -207,6 +255,46 @@ def daily_briefing(memory):
     SearchManager.answer_with_realtime("trending topics India today")
     
     # Each section: try/except, INSUFFICIENT_DATA check, fallback message
+
+# After daily_briefing() returns, run_briefing() calls:
+TaskReminder.announce_pending_tasks(memory)
+    # → get_pending_tasks(): completed=false AND date <= today
+    # → sorted oldest-first
+    # → silent if empty
+    # → prints numbered list, [overdue] marker in orange for past dates
+```
+
+---
+
+## TaskReminder
+
+```python
+# Storage: memory.json → "tasks" list (reuses JarvisMemory.save_memory())
+# No separate file, no separate scheduler, no background thread
+
+# Task schema
+{
+    "id": int,           # auto-increment (max existing + 1)
+    "text": str,         # task description
+    "date": "YYYY-MM-DD",
+    "completed": bool,
+    "created_at": "YYYY-MM-DD HH:MM:SS"
+}
+
+# Date parsing (no external libraries)
+TaskReminder.parse_date("today")        → BehaviorTracker.get_today_date()
+TaskReminder.parse_date("tomorrow")     → today + timedelta(days=1)
+TaskReminder.parse_date("09-05-2026")   → "2026-05-09"  (DD-MM-YYYY)
+TaskReminder.parse_date("2026-05-09")   → "2026-05-09"  (already normalized)
+
+# Rollover: implicit — no duplication, no separate job
+# get_pending_tasks() returns all tasks where:
+#   task["completed"] == False AND task["date"] <= today
+# sorted: oldest date first, then by id within same date
+
+# Confirmation state (same pattern as WhatsAppIntelligence._pending_reply)
+JarvisEngine._pending_task_delete = {"id": int, "text": str}
+# Cleared by: yes → delete, no → keep, any other input → clear without action
 ```
 
 ---
@@ -346,4 +434,4 @@ All actions logged with timestamp. Capped at 100 entries (oldest removed).
 
 ---
 
-**Last updated:** 2026-05-04
+**Last updated:** 2026-05-07

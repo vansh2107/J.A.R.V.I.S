@@ -1,7 +1,6 @@
-# J.A.R.V.I.S. — Hybrid AI Assistant
+# J.A.R.V.I.S.
 
-> **J**ust **A** **R**ather **V**ersatile **I**nterface **S**ystem  
-> Fast, intelligent Windows assistant combining instant command execution with AI-powered automation.
+> **J**ust **A** **R**ather **V**ersatile **I**nterface **S**ystem — a fast, voice-enabled Windows AI assistant that executes commands, answers questions, monitors WhatsApp, tracks habits, and automates your daily workflow.
 
 ---
 
@@ -9,382 +8,97 @@
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env   # add your API keys
+cp .env.example .env        # add your API keys
 python jarvis.py
 ```
+
+**OS:** Windows 10/11 · **Python:** 3.8+
+
+---
+
+## API Keys (`.env`)
+
+```bash
+XAI_API_KEY=your_key_here       # Required — Groq (gsk_...) or xAI (xai-...)
+SERPER_API_KEY=your_key_here    # Recommended — real-time search (serper.dev)
+NEWS_API_KEY=your_key_here      # Optional — news headlines fallback (newsapi.org)
+```
+
+> YouTube subscriptions use RSS feeds — no API key needed.
 
 ---
 
 ## Features
 
-### 🎵 Media & App Controls — [docs](docs/MEDIA_CONTROLS.md)
-
-Play music, open/close apps and websites, control playback. Smart tab reuse — music plays in the background automatically.
-
-```
-> play halka halka
-JARVIS: Playing your favourite, 'halka halka'. Good choice, Boss.
-
-> play lofi on brave
-JARVIS: Playing 'lofi', Boss.
-
-> open kiro
-JARVIS: Opening Kiro locally, Boss.
-
-> open instagram
-JARVIS: Opening Instagram, Boss.
-
-> close youtube
-JARVIS: Closing YouTube, Boss.
-
-> pause / resume / next / previous
-```
+| Feature | One-line description | Docs |
+|---------|----------------------|------|
+| 🎵 Media & App Controls | Play music, open/close apps and browser tabs, control playback | [MEDIA_CONTROLS.md](docs/MEDIA_CONTROLS.md) |
+| 📁 File & Folder Opening | Open any file or folder by name — fuzzy search across your whole system | [FILE_OPENER.md](docs/FILE_OPENER.md) |
+| 🔍 Query Automation | AI answers + auto-opens the right platform (Google, CREX, Maps, etc.) | [QUERY_AUTOMATION.md](docs/QUERY_AUTOMATION.md) |
+| 🌐 Translation | Translate between 60+ languages, auto-detects source, no API key | [TRANSLATION.md](docs/TRANSLATION.md) |
+| 📊 Data Analysis | Load CSV/Excel, get stats, generate a chart, predict next value | [DATA_ANALYSIS.md](docs/DATA_ANALYSIS.md) |
+| 💬 WhatsApp Messaging | Send messages by voice and receive AI-suggested replies for incoming ones | [REPLY_SYSTEM.md](docs/REPLY_SYSTEM.md) |
+| 🔄 Routines | Create named multi-step command sequences and run them in one word | [ROUTINES.md](docs/ROUTINES.md) |
+| ⏰ Scheduling | Schedule any command via Windows Task Scheduler — JARVIS doesn't need to stay open | [SCHEDULING.md](docs/SCHEDULING.md) |
+| 🌅 Daily Briefing | Weather, news, and trending topics spoken once on first launch of the day | [DAILY_BRIEFING.md](docs/DAILY_BRIEFING.md) |
+| 📺 YouTube Subscriptions | Detects new uploads from your channels via RSS — no API key, no quota | [YOUTUBE_SUBSCRIPTIONS.md](docs/YOUTUBE_SUBSCRIPTIONS.md) |
+| 🧠 Behavior Tracking | Tracks your start/sleep times, app habits, and gives contextual feedback | [BEHAVIOR_TRACKING.md](docs/BEHAVIOR_TRACKING.md) |
+| 💡 Suggestion Engine | One smart follow-up suggestion after every command based on your patterns | [SUGGESTION_ENGINE.md](docs/SUGGESTION_ENGINE.md) |
+| 🎤 Voice I/O | All responses spoken via Windows SAPI; say `mute`/`unmute` anytime | [VOICE_AND_RATE_LIMITING.md](docs/VOICE_AND_RATE_LIMITING.md) |
+| 📸 Screenshot | Capture the screen instantly — HUD excluded, saved with timestamp | [SCREENSHOT.md](docs/SCREENSHOT.md) |
 
 ---
 
-### 📁 File & Folder Opening — [docs](docs/FILE_OPENER.md)
+## How to Use JARVIS
 
-Open any file or folder using natural language. Searches your entire system — Desktop, Documents, Downloads, all drives. Fuzzy matching, extension hints, recency priority.
+Type any command at the `INPUT >` prompt. No special syntax — plain English.
 
 ```
-> open jarvis.py
-JARVIS: Found jarvis.py in ~/Desktop. Opening now, Boss.
-
-> open resume pdf
-JARVIS: Found resume.pdf in ~/Documents. Opening now, Boss.
-
-> open downloads
-JARVIS: Opening folder: Downloads, Boss.
-
-> open d drive
-JARVIS: Opening folder: D:\, Boss.
+INPUT > play halka halka
+INPUT > open instagram
+INPUT > close whatsapp
+INPUT > reply to adish that bhai aa ja
+INPUT > ipl score today
+INPUT > translate hola to english
+INPUT > analyze sales.csv
+INPUT > take screenshot
+INPUT > set routine work mode
+INPUT > schedule open youtube everyday at 21:00
+INPUT > mute
+INPUT > goodnight jarvis
 ```
+
+Full command reference → [docs/EXAMPLES.md](docs/EXAMPLES.md)  
+Command routing priority → [docs/COMMAND_PRIORITY.md](docs/COMMAND_PRIORITY.md)
 
 ---
 
-### 🔍 Query Automation — [docs](docs/QUERY_AUTOMATION.md)
+## Included Tools
 
-AI answers + automatic platform opening. 4 intent types × 10 domains. Live data always fetched for real-time queries — never AI guessing.
+### `jarvis_hud.py` — Heads-Up Display
+A floating always-on-top overlay window that shows the last JARVIS command and response on your screen. Starts automatically with JARVIS. You can also type commands directly into the HUD. No setup needed — it runs as part of `jarvis.py`.
 
-```
-> ipl score today
-JARVIS: GT are currently 145/3 in 16 overs against PBKS.
-[Google Sports + CREX open automatically]
+### `RSSextractor.py` — YouTube Channel ID Extractor
+A standalone utility that extracts the `UC...` channel ID from any YouTube URL (handle, video, or direct channel link). Run it once whenever you want to add new channels to JARVIS.
 
-> weather in ahmedabad
-JARVIS: Hot and sunny, 38°C. Feels like 41°C.
-[Google opens automatically]
-
-> petrol pumps near gota
-JARVIS: [nearest pumps with distances]
-[Google Maps opens automatically]
-
-> what is black hole
-JARVIS: [explanation]
-[Google + YouTube open automatically]
-
-> capital of france
-JARVIS: Paris.
-[no browser — factual answer inline]
+```bash
+# 1. Edit the channels list inside RSSextractor.py
+# 2. Run:
+python RSSextractor.py
+# 3. Copy the printed UC... IDs into memory.json → youtube_channels
 ```
 
----
+Full guide → [docs/YOUTUBE_SUBSCRIPTIONS.md](docs/YOUTUBE_SUBSCRIPTIONS.md)
 
-### 🌐 Translation — [docs](docs/TRANSLATION.md)
+### `whatsapp_listener.py` — WhatsApp Notification Listener
+Reads real Windows toast notifications from WhatsApp Desktop and Chrome (WhatsApp Web) using the Windows Runtime API (`winrt`). Runs as a background daemon thread inside JARVIS — no manual start needed. Detects incoming messages, reads sender + content, and triggers JARVIS's reply suggestion system.
 
-Translate between 60+ languages. Auto-detects source language. No API key required.
-
-```
-> translate hola
-JARVIS: "hola" in English is "hello"
-
-> translate hello to hindi
-JARVIS: "hello" in Hindi is "नमस्ते"
-
-> translate नमस्ते to french
-JARVIS: "नमस्ते" in French is "Bonjour"
-
-> translate good morning to japanese
-JARVIS: "good morning" in Japanese is "おはようございます"
-```
-
----
-
-### 📊 Data Analysis — [docs](docs/DATA_ANALYSIS.md)
-
-Load CSV or Excel files from anywhere on your system, get stats, generate a trend chart, and predict the next value using linear regression.
-
-```
-> analyze sales.csv
-JARVIS: Dataset: 120 rows, 5 columns.
-JARVIS: Revenue: avg=45000.0, max=90000, min=10000
-JARVIS: Chart saved: chart.png
-JARVIS: Predicted next Revenue: 47250.0
-[chart.png opens automatically]
-```
-
-Requires: `pip install pandas matplotlib scikit-learn openpyxl`
-
----
-
-### 💬 WhatsApp Messaging — [docs](docs/REPLY_SYSTEM.md)
-
-**Send messages** via natural language. Contact verified before sending — never misfires.
-
-```
-> reply to adish on whatsapp that laale aaja niche FF khelne
-JARVIS: Message sent to Adish, Boss.
-
-> reply to mishwa that hi this is JARVIS
-JARVIS: Message sent to Mishwa, Boss.
-```
-
-**Incoming message intelligence** — JARVIS monitors WhatsApp Web in the background every 10 seconds. When new messages arrive, it notifies you and suggests an AI-generated reply. Nothing is ever sent without your explicit confirmation.
-
-```
-[Background — JARVIS detects unread messages]
-JARVIS: Adish sent 3 new messages.
-JARVIS: Suggested reply to Adish: "bhai aa ja 😂" — say 'send it' to confirm.
-
-> send it
-JARVIS: Message sent, Boss.
-
-> cancel
-JARVIS: Reply cancelled, Boss.
-```
-
-Suggestions expire after 60 seconds. Only one pending reply at a time. Personalised quick replies for known contacts (no AI call needed).
-
----
-
-### 🔄 Routines — [docs](docs/ROUTINES.md)
-
-Named command sequences. Create, edit, and execute multi-step workflows with a single command.
-
-```
-> set routine work mode
-  Step 1 > open brave
-  Step 2 > play lofi hip hop
-  Step 3 > open kiro
-  Step 4 > done
-JARVIS: Routine 'Work Mode' created with 3 steps, Boss.
-
-> activate work mode
-JARVIS: Routine completed, Boss.
-
-> add "open discord" to routine work mode
-> remove "lofi" from routine work mode
-> delete routine work mode
-```
-
----
-
-### ⏰ Scheduling — [docs](docs/SCHEDULING.md)
-
-Schedule any command using Windows Task Scheduler. JARVIS doesn't need to stay running — Windows handles execution.
-
-```
-> schedule play lofi everyday at 21:00
-JARVIS: Scheduled daily at 21:00, Boss.
-
-> schedule activate work mode weekdays at 9:00
-JARVIS: Scheduled for weekdays at 09:00, Boss.
-
-> schedule open youtube saturday at 12:15
-> list scheduled
-> delete scheduled play lofi
-```
-
----
-
-### 🌅 Daily Briefing — [docs](docs/DAILY_BRIEFING.md)
-
-Automatic morning briefing on the first launch of each day. Skipped on subsequent launches.
-
-```
-JARVIS: Good to see you, Sir. Here's your daily briefing.
-JARVIS: Hot and sunny in Ahmedabad, 38°C. Feels like 41°C.
-JARVIS: Here are the latest updates: India's GDP growth...
-JARVIS: Trending right now: IPL 2026 playoffs, Budget 2026...
-```
-
----
-
-### 📺 YouTube Subscription Updates — [docs](docs/YOUTUBE_SUBSCRIPTIONS.md)
-
-New video alerts from your subscribed channels on first launch. Say `play it` to open the first one immediately.
-
-```
-JARVIS: Checking your YouTube subscriptions...
-JARVIS: You have 2 new videos from your subscriptions.
-JARVIS: TechBurner uploaded: iPhone 16 Pro Max Review!
-JARVIS: Technogamerz uploaded: GTA 6 Gameplay - First Look
-JARVIS: Say 'play it' to watch the first one, Boss.
-
-> play it
-JARVIS: Opening 'iPhone 16 Pro Max Review!' by TechBurner, Boss.
-```
-
-Requires `YOUTUBE_API_KEY` in `.env` and channel IDs in `memory.json → youtube_channels`.
-
----
-
-### 🧠 Behavior Tracking — [docs](docs/BEHAVIOR_TRACKING.md)
-
-Learns your patterns. Tracks start/end times, music preferences, browser and app usage. Gives contextual responses based on your habits.
-
-```
-[First launch]
-JARVIS: You are 12 minutes late today, Boss. Noted.
-JARVIS: For context — you primarily use Brave,
-        'halka halka' is your most played track.
-
-[Logout]
-> goodnight jarvis
-JARVIS: You are 47 minutes late for sleep, Boss. Don't make a habit of it.
-```
-
----
-
-### 💡 Suggestion Engine — [docs](docs/SUGGESTION_ENGINE.md)
-
-One smart, context-aware suggestion after every command. Domain-aware for queries — sports, weather, finance, news, movies.
-
-```
-> open whatsapp
-JARVIS: You usually follow this with 'open instagram'.
-
-> which ipl match today
-JARVIS: MI vs LSG at 7:30 PM IST.
-JARVIS: You may want to check live score.
-
-> weather in ahmedabad
-JARVIS: Hot and sunny, 38°C.
-JARVIS: You may want to check weekly forecast.
-
-> bitcoin price today
-JARVIS: Bitcoin at $62,450 USD.
-JARVIS: You may want to view detailed chart.
-
-> translate hola
-JARVIS: "hola" in English is "hello"
-[no suggestion — translate has no relevant follow-up]
-```
-
----
-
-### 🎤 Voice I/O — [docs](docs/VOICE_AND_RATE_LIMITING.md)
-
-Speak commands or mute/unmute voice output at any time. All responses spoken automatically via Windows SAPI.
-
-```
-> voice          # or press Ctrl+L to listen
-> mute           # stop voice output instantly
-> unmute         # restore voice output
-```
-
-Disable permanently with `--no-voice` flag.
-
----
-
-## All Commands
-
-```
-# Media
-play <song>                              Play on YouTube (default)
-play <song> on spotify                   Play on Spotify
-play <song> on brave                     Play in Brave browser
-pause / resume / next / previous / skip  Playback controls
-
-# Apps & Websites
-open <app>                         Launch local app
-open <url>                         Open URL directly
-open <app> on chrome               Force browser
-close <app>                        Terminate app
-close <website>                    Close browser tab
-close tab                          Close current tab
-go to <app>                        Focus existing window
-
-# Files & Folders
-open <filename>                    Open file (fuzzy match, searches whole system)
-open <folder>                      Open folder
-open <x> drive                     Open drive root
-
-# Translation
-translate <text>                   Translate to English
-translate <text> to <language>     Translate to any language
-
-# Data Analysis
-analyze <file.csv>                 Analyze CSV file
-analyze <file.xlsx>                Analyze Excel file
-
-# WhatsApp — Send
-reply to <name> on whatsapp that <msg>
-reply to <name> that <msg>
-send message to <name> on whatsapp that <msg>
-
-# WhatsApp — Reply confirmation (after JARVIS detects incoming message)
-send it / send reply / yes send    Confirm and send suggested reply
-cancel / don't send / discard      Discard suggested reply
-
-# Volume
-increase volume <n>                Increase by n%
-decrease volume <n>                Decrease by n%
-set volume <n>                     Set to n%
-mute / unmute                      Voice output on/off
-
-# Routines
-set routine <name>                 Create routine (interactive)
-activate <name>                    Execute routine
-list routines                      Show all routines
-delete routine <name>              Delete routine
-add "<cmd>" to routine <name>      Add step
-remove "<text>" from routine <name> Remove step (fuzzy match)
-update "<old>" to "<new>" in routine <name>
-
-# Scheduling
-schedule <cmd> [day] [time]        Schedule task (flexible word order)
-list scheduled                     Show scheduled tasks
-delete scheduled <name>            Delete task
-
-# Voice
-voice                              Speak a command (or press Ctrl+L)
-
-# YouTube subscriptions
-play it                            Open the first announced subscription video
-
-# System
-exit / quit                        Shutdown JARVIS
-goodnight jarvis                   Log out for the day
-```
+Requires Windows notification access:  
+`Settings → System → Notifications → Notification access` → enable for Python/JARVIS
 
 ---
 
 ## Configuration
-
-### API Keys (`.env`)
-
-```bash
-# Required — AI intent routing, briefing, suggestions
-XAI_API_KEY=your_key_here     # Groq key (gsk_...) or xAI key (xai-...)
-
-# Recommended — real-time search, query answers, daily briefing
-SERPER_API_KEY=your_key_here  # serper.dev — 2,500 free searches/month
-
-# Optional — news headlines fallback
-NEWS_API_KEY=your_key_here    # newsapi.org
-
-# Optional — YouTube subscription updates
-YOUTUBE_API_KEY=your_key_here # console.cloud.google.com → YouTube Data API v3
-```
-
-**Key detection is automatic.** A `gsk_` prefix uses Groq (`llama-3.3-70b-versatile`). Anything else uses xAI Grok (`grok-beta`).
-
-### Optional: Local AI Fallback
-
-```bash
-ollama run tinyllama   # used when Groq/Grok rate limit is hit
-```
 
 ### Behavior Baselines (`memory.json`)
 
@@ -395,9 +109,13 @@ ollama run tinyllama   # used when Groq/Grok rate limit is hit
 }
 ```
 
-Adjust to your actual schedule for accurate early/late feedback.
+Set these to your actual daily schedule so JARVIS knows when you're early, on time, or late.
 
 ### YouTube Channels (`memory.json`)
+
+```bash
+python RSSextractor.py    # prints UC... IDs for any YouTube URL you provide
+```
 
 ```json
 {
@@ -408,63 +126,39 @@ Adjust to your actual schedule for accurate early/late feedback.
 }
 ```
 
-Find a channel ID by viewing the YouTube channel page source and searching for `"channelId"`.
-
----
-
-## Requirements
-
-**OS:** Windows 10/11  
-**Python:** 3.8+
-
-### Install
+### Optional Extras
 
 ```bash
-# Core dependencies
-pip install -r requirements.txt
-
-# Data analysis (optional)
-pip install pandas matplotlib scikit-learn openpyxl
-
-# Voice input (optional)
-pip install SpeechRecognition PyAudio
+pip install pandas matplotlib scikit-learn openpyxl   # data analysis
+pip install SpeechRecognition PyAudio                  # voice input
+ollama run tinyllama                                   # local AI fallback
 ```
-
-### Core Libraries
-
-| Library | Purpose |
-|---------|---------|
-| `pyautogui` | Keyboard/mouse automation |
-| `pyperclip` | Clipboard operations |
-| `psutil` | Process management |
-| `pywin32` | Windows API (win32gui, win32process) |
-| `requests` | HTTP calls to APIs |
-| `python-dotenv` | `.env` file loading |
-| `difflib` | Fuzzy matching (stdlib) |
 
 ---
 
 ## Privacy
 
-| Data | Where stored | Transmitted? |
-|------|-------------|--------------|
-| Commands | `memory.json` (local) | Never |
-| Song/app/browser usage | `memory.json` (local) | Never |
-| Logs | `logs.json` (local) | Never |
-| Routines | `routines.json` (local) | Never |
-| API keys | `.env` (local) | Only to configured API endpoint |
-| Query text | Sent to Serper/Groq/xAI | Only when querying |
+All data stays local. Nothing is transmitted except query text to your configured API endpoints.
 
-Manual commands (play, open, close, volume, routines, scheduling) are processed entirely locally — no API call made.
+| Data | Stored in | Sent? |
+|------|-----------|-------|
+| Commands & usage | `memory.json` | Never |
+| Logs | `logs.json` | Never |
+| Routines | `routines.json` | Never |
+| API keys | `.env` | Only to the configured endpoint |
+| Query text | — | Only when querying Serper / Groq / xAI |
 
 ---
 
 ## Documentation
 
-| Doc | Topic |
-|-----|-------|
-| [docs/INDEX.md](docs/INDEX.md) | Full documentation index |
+| File | Topic |
+|------|-------|
+| [docs/INDEX.md](docs/INDEX.md) | Full documentation index and feature matrix |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design and data flows |
+| [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) | Technical implementation details |
+| [docs/COMMAND_PRIORITY.md](docs/COMMAND_PRIORITY.md) | Command routing priority |
+| [docs/EXAMPLES.md](docs/EXAMPLES.md) | Real-world usage examples |
 | [docs/MEDIA_CONTROLS.md](docs/MEDIA_CONTROLS.md) | Media and app commands |
 | [docs/FILE_OPENER.md](docs/FILE_OPENER.md) | File and folder opening |
 | [docs/QUERY_AUTOMATION.md](docs/QUERY_AUTOMATION.md) | Intent-based search automation |
@@ -477,31 +171,17 @@ Manual commands (play, open, close, volume, routines, scheduling) are processed 
 | [docs/YOUTUBE_SUBSCRIPTIONS.md](docs/YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription updates |
 | [docs/BEHAVIOR_TRACKING.md](docs/BEHAVIOR_TRACKING.md) | Habit tracking |
 | [docs/SUGGESTION_ENGINE.md](docs/SUGGESTION_ENGINE.md) | Post-execution suggestions |
+| [docs/SCREENSHOT.md](docs/SCREENSHOT.md) | Screen capture with HUD exclusion |
 | [docs/VOICE_AND_RATE_LIMITING.md](docs/VOICE_AND_RATE_LIMITING.md) | Voice I/O and rate limits |
-| [docs/COMMAND_PRIORITY.md](docs/COMMAND_PRIORITY.md) | Command routing priority |
-| [docs/EXAMPLES.md](docs/EXAMPLES.md) | Real-world examples |
-| [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) | Technical details |
 
 ---
 
 ## Acknowledgments
 
-- **Groq / xAI** — AI intent routing and response generation
-- **Google Translate** — Free translation endpoint (no key needed)
-- **Serper** — Real-time Google search API
-- **NewsAPI** — News headlines fallback
-- **YouTube Data API v3** — Subscription video updates
-- **Ollama / TinyLlama** — Local AI fallback
-- **Windows SAPI** — Built-in text-to-speech
+Groq / xAI · Google Translate · Serper · NewsAPI · feedparser · Ollama / TinyLlama · Windows SAPI
 
 ---
 
 **Made with ❤️ for productivity and automation**
 
----
-
-## 📬 Contact
-
-If you run into any bugs, difficulties, or have suggestions for new features, feel free to reach out:
-
-**Gmail:** [techcoddy@gmail.com](mailto:techcoddy@gmail.com)
+📬 **Contact:** [techcoddy@gmail.com](mailto:techcoddy@gmail.com)

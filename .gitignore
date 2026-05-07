@@ -49,6 +49,10 @@ secrets.json
 memory.json
 logs.json
 routines.json
+hud_position.json
+
+# ── JARVIS screenshots (captured at runtime) ──────────────────────────────────
+screenshots/
 
 # ── Jupyter ───────────────────────────────────────────────────────────────────
 .ipynb_checkpoints
@@ -56,6 +60,7 @@ routines.json
 # ── Editors / IDEs ────────────────────────────────────────────────────────────
 .vscode/
 .idea/
+*.kiro/
 
 # ── OS generated ──────────────────────────────────────────────────────────────
 .DS_Store

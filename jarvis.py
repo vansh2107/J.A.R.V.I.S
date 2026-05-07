@@ -1,5 +1,6 @@
 import win32gui
 import win32process
+import pygetwindow as gw
 import psutil
 import pyautogui
 import pyperclip
@@ -66,6 +67,69 @@ except Exception:
 SUPPORTED_BROWSERS  = ["chrome", "brave", "edge", "msedge", "firefox"]
 SUPPORTED_PLATFORMS = ["youtube", "spotify"]
 
+WEB_APPS = {
+    "snapchat": "snapchat.com",
+    "whatsapp": "web.whatsapp.com",
+    "instagram": "instagram.com"
+}
+
+# Browser process names that support tab cycling
+_BROWSER_PROCS = ["chrome.exe", "brave.exe", "msedge.exe", "firefox.exe"]
+
+def _get_browser_window():
+    """Return the first visible Chrome/Brave/Edge/Firefox window, or None."""
+    for proc_name in _BROWSER_PROCS:
+        title_fragment = {
+            "chrome.exe": "Chrome",
+            "brave.exe":  "Brave",
+            "msedge.exe": "Edge",
+            "firefox.exe":"Firefox",
+        }[proc_name]
+        wins = gw.getWindowsWithTitle(title_fragment)
+        if wins:
+            return wins[0]
+    return None
+
+def close_web_app(app_name: str) -> bool:
+    """Close a browser tab for Instagram, Snapchat, WhatsApp, or any web app.
+
+    Strategy:
+      1. Focus the browser window.
+      2. Cycle through up to 20 tabs using Ctrl+Tab.
+      3. After each move, read the active window title.
+      4. If app_name appears in the title → press Ctrl+W to close that tab.
+      5. Return True on success, False if tab not found.
+    """
+    target = app_name.lower().strip()
+
+    # Focus browser
+    win = _get_browser_window()
+    if not win:
+        return False
+
+    try:
+        win.activate()
+    except Exception:
+        pass
+    time.sleep(0.6)
+
+    MAX_TABS = 20
+    for _ in range(MAX_TABS):
+        active = gw.getActiveWindow()
+        if active:
+            title = active.title.lower()
+            logging.debug(f"[TAB SCAN] {title}")
+            if target in title:
+                pyautogui.hotkey("ctrl", "w")
+                time.sleep(0.3)
+                return True
+
+        # Move to next tab
+        pyautogui.hotkey("ctrl", "tab")
+        time.sleep(0.25)
+
+    return False
+
 # Volume control: each key press changes volume by ~2%
 _VOLUME_PRESS_PCT = 2
 
@@ -88,17 +152,21 @@ def _encode_query(text: str) -> str:
     """URL-encode a search query string."""
     return urllib.parse.quote_plus(text)
 
-# ANSI Colors for Terminal
+# ANSI Colors for Terminal — JARVIS theme
 class Colors:
-    CYAN = '\033[96m'
-    GREEN = '\033[92m'
-    RED = '\033[91m'
-    YELLOW = '\033[93m'
-    BLUE = '\033[94m'
-    MAGENTA = '\033[95m'
-    ORANGE = '\033[38;5;208m'
-    BOLD = '\033[1m'
-    END = '\033[0m'
+    # Core semantic colors
+    CYAN    = '\033[38;5;45m'    # Arc-reactor blue-cyan  — info / context
+    GREEN   = '\033[38;5;82m'    # Bright lime-green      — success / positive
+    RED     = '\033[38;5;196m'   # Pure red               — errors / critical
+    YELLOW  = '\033[38;5;220m'   # Amber-gold             — warnings / learning
+    BLUE    = '\033[38;5;33m'    # Deep electric blue     — accents
+    MAGENTA = '\033[38;5;201m'   # Hot magenta            — highlights
+    ORANGE  = '\033[38;5;208m'   # Iron Man orange        — alerts
+    # Text modifiers
+    BOLD    = '\033[1m'
+    DIM     = '\033[2m'
+    ITALIC  = '\033[3m'
+    END     = '\033[0m'
 
 # Setup logging
 logging.basicConfig(
@@ -293,6 +361,10 @@ class JarvisMemory:
         # YouTube subscription tracking
         self.youtube_seen_videos: list = []   # video IDs already shown
         self.youtube_channels: list = []      # channel IDs to monitor
+        self.last_youtube_check: str = ""     # ISO timestamp of last RSS check
+        self.last_briefing_date: str = ""     # date briefing last ran (YYYY-MM-DD)
+        # Task reminder system
+        self.tasks: list = []                 # persistent daily task list
         self.load_memory()
 
     def load_memory(self):
@@ -323,6 +395,10 @@ class JarvisMemory:
                     # YouTube subscription tracking
                     self.youtube_seen_videos = data.get("youtube_seen_videos", [])
                     self.youtube_channels    = data.get("youtube_channels", [])
+                    self.last_youtube_check  = data.get("last_youtube_check", "")
+                    self.last_briefing_date  = data.get("last_briefing_date", "")
+                    # Task reminder system
+                    self.tasks               = data.get("tasks", [])
             else:
                 self.save_memory() 
         except Exception as e:
@@ -352,8 +428,12 @@ class JarvisMemory:
                 "app_usage": self.app_usage,
                 "command_frequency": self.command_frequency,
                 # YouTube subscription tracking
-                "youtube_seen_videos": self.youtube_seen_videos,
-                "youtube_channels":    self.youtube_channels,
+                "youtube_seen_videos":  self.youtube_seen_videos,
+                "youtube_channels":     self.youtube_channels,
+                "last_youtube_check":   self.last_youtube_check,
+                "last_briefing_date":   self.last_briefing_date,
+                # Task reminder system
+                "tasks":                self.tasks,
             }
             with open(self.MEMORY_FILE, 'w') as f:
                 json.dump(data, f, indent=4)
@@ -486,7 +566,12 @@ class BehaviorTracker:
     
     @staticmethod
     def handle_daily_start(memory: JarvisMemory):
-        """Handle first launch of the day - analyze start time and show insights."""
+        """Handle first launch of the day - analyze start time and show insights.
+        
+        NOTE: daily_briefing() is intentionally NOT called here.
+        It is called from startup_sequence() in main(), after the boot UI
+        has been displayed, so the greeting always appears before the briefing.
+        """
         today = BehaviorTracker.get_today_date()
         
         # Check if already logged today
@@ -504,9 +589,6 @@ class BehaviorTracker:
         
         # Show daily insight
         BehaviorTracker.daily_insight(memory)
-
-        # Daily briefing — weather, news, trending (first launch only)
-        daily_briefing(memory)
     
     @staticmethod
     def start_time_analysis(memory: JarvisMemory):
@@ -661,6 +743,166 @@ class BehaviorTracker:
 # Context classes removed per user request
 
 # ==============================================================================
+# TASK REMINDER SYSTEM
+# ==============================================================================
+
+class TaskReminder:
+    """Persistent daily task reminder system.
+
+    Tasks are stored directly in memory.json under the "tasks" key.
+    No separate database, no duplicate persistence layer.
+
+    Each task:
+        {
+            "id": int,
+            "text": str,
+            "date": "YYYY-MM-DD",
+            "completed": bool,
+            "created_at": "YYYY-MM-DD HH:MM:SS"
+        }
+
+    Rollover: incomplete tasks from past dates are automatically included
+    when fetching pending tasks — no duplication, no separate rollover job.
+    """
+
+    # ── Date parsing ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def parse_date(raw: str) -> Optional[str]:
+        """Parse a date string into YYYY-MM-DD.
+
+        Supports:
+            "today"       → today's logical date
+            "tomorrow"    → tomorrow's logical date
+            "DD-MM-YYYY"  → normalized to YYYY-MM-DD
+
+        Returns None on failure.
+        """
+        raw = raw.strip().lower()
+        today = datetime.strptime(BehaviorTracker.get_today_date(), "%Y-%m-%d").date()
+
+        if raw == "today":
+            return today.strftime("%Y-%m-%d")
+        if raw == "tomorrow":
+            from datetime import timedelta
+            return (today + timedelta(days=1)).strftime("%Y-%m-%d")
+
+        # Try DD-MM-YYYY
+        try:
+            parts = raw.replace("/", "-").split("-")
+            if len(parts) == 3 and len(parts[2]) == 4:
+                # DD-MM-YYYY
+                d, m, y = int(parts[0]), int(parts[1]), int(parts[2])
+                return datetime(y, m, d).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+
+        # Try YYYY-MM-DD (already normalized)
+        try:
+            datetime.strptime(raw, "%Y-%m-%d")
+            return raw
+        except Exception:
+            pass
+
+        return None
+
+    @staticmethod
+    def _next_id(memory: "JarvisMemory") -> int:
+        """Generate next task ID (max existing + 1)."""
+        if not memory.tasks:
+            return 1
+        return max(t.get("id", 0) for t in memory.tasks) + 1
+
+    # ── CRUD ──────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def add_tasks(memory: "JarvisMemory", texts: list, date_str: str) -> int:
+        """Add multiple tasks for a given date. Returns count added."""
+        count = 0
+        for text in texts:
+            text = text.strip()
+            if not text:
+                continue
+            task = {
+                "id":         TaskReminder._next_id(memory),
+                "text":       text,
+                "date":       date_str,
+                "completed":  False,
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            memory.tasks.append(task)
+            count += 1
+        memory.save_memory()
+        return count
+
+    @staticmethod
+    def get_pending_tasks(memory: "JarvisMemory") -> list:
+        """Return all incomplete tasks for today or earlier, sorted oldest-first.
+
+        Rollover is implicit: any task with date <= today that is not completed
+        is included. No duplication, no separate rollover job.
+        """
+        today = BehaviorTracker.get_today_date()
+        pending = [
+            t for t in memory.tasks
+            if not t.get("completed", False) and t.get("date", "9999-99-99") <= today
+        ]
+        # Sort: oldest date first, then by id within same date
+        pending.sort(key=lambda t: (t.get("date", ""), t.get("id", 0)))
+        return pending
+
+    @staticmethod
+    def complete_task_by_index(memory: "JarvisMemory", display_index: int) -> Optional[dict]:
+        """Mark a pending task as completed by its 1-based display index.
+
+        display_index maps to get_pending_tasks() order.
+        Returns the task dict if found, None otherwise.
+        """
+        pending = TaskReminder.get_pending_tasks(memory)
+        idx = display_index - 1  # convert to 0-based
+        if idx < 0 or idx >= len(pending):
+            return None
+        task = pending[idx]
+        # Find and update in the master list
+        for t in memory.tasks:
+            if t.get("id") == task.get("id"):
+                t["completed"] = True
+                break
+        memory.save_memory()
+        return task
+
+    @staticmethod
+    def delete_task_by_id(memory: "JarvisMemory", task_id: int) -> bool:
+        """Permanently remove a task by its ID. Returns True if removed."""
+        before = len(memory.tasks)
+        memory.tasks = [t for t in memory.tasks if t.get("id") != task_id]
+        if len(memory.tasks) < before:
+            memory.save_memory()
+            return True
+        return False
+
+    # ── Announcement ─────────────────────────────────────────────────────────
+
+    @staticmethod
+    def announce_pending_tasks(memory: "JarvisMemory"):
+        """Announce pending tasks for today. Silent if none."""
+        pending = TaskReminder.get_pending_tasks(memory)
+        if not pending:
+            return  # stay silent — no tasks
+
+        count = len(pending)
+        label = "task" if count == 1 else "tasks"
+        jarvis_say(f"Boss, you have {count} pending {label} today:", Colors.CYAN)
+        for i, task in enumerate(pending, start=1):
+            # Show overdue marker for tasks from previous days
+            today = BehaviorTracker.get_today_date()
+            overdue = task.get("date", today) < today
+            marker = f"{Colors.ORANGE}[overdue]{Colors.END} " if overdue else ""
+            print(f"  {Colors.YELLOW}{i}.{Colors.END} {marker}{task['text']}")
+        print()
+
+
+# ==============================================================================
 # POST-EXECUTION SUGGESTION ENGINE
 # ==============================================================================
 
@@ -751,82 +993,114 @@ class SuggestionEngine:
         return cls._suggestion_category(suggestion) in allowed_categories
 
     @staticmethod
+    def call_llm(prompt: str) -> str:
+        api_key, endpoint, model = IntentRouter._get_ai_config()
+        if not api_key:
+            return ""
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.7,
+            "max_tokens": 50
+        }
+        try:
+            res = requests.post(endpoint, headers=headers, json=payload, timeout=5)
+            if res.status_code == 200:
+                return res.json()["choices"][0]["message"]["content"].strip()
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
     def generate(memory, last_intent: str, entities: dict):
+        if not hasattr(memory, "recent_intents"):
+            memory.recent_intents = []
+        if not hasattr(memory, "patterns"):
+            memory.patterns = {}
+        if not hasattr(memory, "session_mode"):
+            memory.session_mode = "general"
 
-        # Resolve allowed follow-up categories for this intent.
-        allowed = SuggestionEngine.VALID_FOLLOWUPS.get(
-            last_intent,
-            ["open", "play"]   # permissive default for unrecognised intents
-        )
+        # Update tracking
+        memory.recent_intents.append(last_intent)
+        if len(memory.recent_intents) > 10:
+            memory.recent_intents.pop(0)
+            
+        if len(memory.recent_intents) >= 3:
+            key = tuple(memory.recent_intents[-3:-1])
+            val = memory.recent_intents[-1]
+            if key not in memory.patterns:
+                memory.patterns[key] = []
+            if val not in memory.patterns[key]:
+                memory.patterns[key].append(val)
 
-        # ── Priority 0: Domain-specific suggestion ────────────────────────────
-        # For information queries and weather, check the query text for domain
-        # keywords and return a targeted follow-up immediately.
-        # This runs before all other sources and short-circuits if matched.
-        if last_intent in ("information_query", "get_weather"):
-            query_text = (
-                entities.get("query_text", "") or
-                entities.get("query", "")
-            )
+        # STEP 1: ADD INPUT CONTEXT
+        context = {
+            "last_intent": last_intent,
+            "entities": entities,
+            "recent_intents": memory.recent_intents,
+            "session_mode": memory.session_mode,
+        }
+
+        # STEP 2: BEHAVIOR MATCH (PRIORITY 1)
+        behavior_result = None
+        if len(memory.recent_intents) >= 2:
+            pattern_key = tuple(memory.recent_intents[-2:])
+            if pattern_key in memory.patterns and memory.patterns[pattern_key]:
+                behavior_result = random.choice(memory.patterns[pattern_key])
+
+        # STEP 3: DOMAIN RULES (PRIORITY 2)
+        domain_result = None
+        if context["session_mode"] == "work":
+            domain_result = "export results"
+        elif context["session_mode"] == "entertainment":
+            domain_result = "play next song"
+
+        # Check existing domain rule logic if nothing found yet
+        if not domain_result and last_intent in ("information_query", "get_weather"):
+            query_text = (entities.get("query_text", "") or entities.get("query", ""))
             if query_text:
                 domain_sug = SuggestionEngine._domain_suggestion(query_text)
-                if domain_sug and domain_sug != SuggestionEngine.last_suggestion:
-                    SuggestionEngine.last_suggestion = domain_sug
-                    return domain_sug
-            # No domain match → no suggestion for pure query intents
-            # (avoids irrelevant music/app suggestions after a news query)
+                if domain_sug:
+                    domain_result = domain_sug
+
+        # STEP 4: AI SUGGESTION (PRIORITY 3)
+        ai_result = None
+        if not behavior_result and not domain_result:
+            prompt = f"""
+User just did: {context['last_intent']}
+Recent actions: {context['recent_intents']}
+Domain: {context['session_mode']}
+
+Suggest ONE useful next action.
+Rules:
+- Keep it short (max 5 words)
+- No random suggestions
+- Must be logical continuation
+"""
+            ai_output = SuggestionEngine.call_llm(prompt)
+            if ai_output:
+                # STEP 5: FILTER AI OUTPUT
+                bad_keywords = ["play music", "open chrome"]
+                if not any(k in ai_output.lower() for k in bad_keywords):
+                    ai_result = ai_output.strip().lower()
+
+        # STEP 6: FINAL DECISION
+        suggestion = (
+            behavior_result or
+            domain_result or
+            ai_result
+        )
+
+        # STEP 7: ANTI-SPAM
+        if suggestion == SuggestionEngine.last_suggestion:
             return None
 
-        suggestions = []
-
-        # ── Source 1: App chaining ────────────────────────────────────────────
-        if last_intent == "open_app":
-            if entities.get("app") == "whatsapp":
-                if memory.command_frequency.get("open instagram", 0) > 3:
-                    suggestions.append("open instagram")
-
-        # ── Source 2: Music preference ────────────────────────────────────────
-        if "play" in allowed:
-            fav_song = None
-            if memory.music_preferences:
-                fav_song = max(memory.music_preferences, key=memory.music_preferences.get)
-            if last_intent != "play_song" and fav_song:
-                suggestions.append(f"play {fav_song}")
-
-        # ── Source 3: Top command (restricted) ────────────────────────────────
-        # Only if it belongs to an allowed category AND used >10 times.
-        if memory.command_frequency:
-            top = sorted(
-                memory.command_frequency.items(),
-                key=lambda x: x[1],
-                reverse=True
-            )
-            top_cmd, top_count = top[0]
-            if (top_count > 10 and
-                    SuggestionEngine._is_allowed(top_cmd, allowed)):
-                suggestions.append(top_cmd)
-
-        # ── Source 4: Time-based ──────────────────────────────────────────────
-        if "play" in allowed:
-            hour = datetime.now().hour
-            if 22 <= hour or hour <= 2:
-                suggestions.append("play music")
-
-        # ── Filter: keep only context-appropriate suggestions ─────────────────
-        suggestions = [s for s in suggestions if SuggestionEngine._is_allowed(s, allowed)]
-
-        # ── Deduplicate (preserve order) ──────────────────────────────────────
-        suggestions = list(dict.fromkeys(suggestions))
-
-        # ── Anti-repetition ───────────────────────────────────────────────────
-        suggestions = [s for s in suggestions if s != SuggestionEngine.last_suggestion]
-
-        if not suggestions:
-            return None
-
-        chosen = suggestions[0]
-        SuggestionEngine.last_suggestion = chosen
-        return chosen
+        SuggestionEngine.last_suggestion = suggestion
+        return suggestion
 
 
 def format_suggestion(text: str) -> str:
@@ -889,6 +1163,56 @@ class TranslationEngine:
         "persian": "fa", "farsi": "fa", "pashto": "ps", "azerbaijani": "az",
         "georgian": "ka", "armenian": "hy", "kazakh": "kk", "uzbek": "uz",
     }
+
+    @staticmethod
+    def sanitize_translation_input(user_input: str) -> tuple:
+        """Deterministically extract (text_to_translate, target_language) from
+        a raw user command, bypassing AI entity extraction errors.
+
+        Handles:
+          - translate hello to hindi
+          - translate hello into hindi
+          - translate hello in hindi
+          - translate tussi jithe vi jaande o sirra karane into english
+          - translate नमस्ते to french
+          - translate hola                          (no target → default english)
+
+        Also cleans up cases where the AI already extracted entities but
+        accidentally included "to <lang>" / "into <lang>" inside the text field.
+
+        Returns:
+            (source_text: str, target_lang: str)
+        """
+        text = user_input.strip()
+
+        # Remove leading "translate" keyword (case-insensitive)
+        text = re.sub(r"^translate\s+", "", text, flags=re.IGNORECASE).strip()
+
+        # Try each separator pattern — longest match wins (greedy on text side)
+        # Only accept the split when the captured language token is a known
+        # language name or a 2-letter BCP-47 code.  This prevents false splits
+        # like "good morning to japanese" → text="good morning to", lang="japanese"
+        # being confused with "good morning" → text="good", lang="morning".
+        patterns = [
+            r"^(.+?)\s+into\s+([a-zA-Z\-]+)\s*$",   # "into" — most specific
+            r"^(.+?)\s+to\s+([a-zA-Z\-]+)\s*$",
+            r"^(.+?)\s+in\s+([a-zA-Z\-]+)\s*$",
+        ]
+        for pattern in patterns:
+            match = re.match(pattern, text, re.IGNORECASE | re.DOTALL)
+            if match:
+                source_text = match.group(1).strip()
+                target_lang = match.group(2).strip().lower()
+                # Only accept if target_lang is a recognised language name/code
+                is_known_lang = (
+                    target_lang in TranslationEngine.LANG_CODES
+                    or (len(target_lang) == 2 and target_lang.isalpha())
+                )
+                if is_known_lang:
+                    return source_text, target_lang
+
+        # No separator found — translate to English by default
+        return text.strip(), "english"
 
     @staticmethod
     def _resolve_lang_code(lang_name: str) -> str:
@@ -1272,6 +1596,19 @@ class IntentRouter:
         Input: "translate नमस्ते to french"
         Output: {{"type": "command", "intent": "translate", "entities": {{"text": "नमस्ते", "target_language": "french"}}, "confidence": 95}}
 
+        SCREENSHOT Examples:
+        Input: "take screenshot"
+        Output: {{"type": "command", "intent": "screenshot", "entities": {{}}, "confidence": 98}}
+
+        Input: "capture screen"
+        Output: {{"type": "command", "intent": "screenshot", "entities": {{}}, "confidence": 98}}
+
+        Input: "screenshot this"
+        Output: {{"type": "command", "intent": "screenshot", "entities": {{}}, "confidence": 98}}
+
+        Input: "take a screenshot"
+        Output: {{"type": "command", "intent": "screenshot", "entities": {{}}, "confidence": 98}}
+
         Input: "{text}"
         Output:
         """
@@ -1434,7 +1771,7 @@ class QueryAutomation:
         if not query_text:
             return
 
-        shared_hud.show(query=query_text, platforms=[])
+        shared_hud.activate(query=query_text, platforms=[])
         shared_hud.update_status("SCANNING", "#ffaa00")
         shared_hud.set_progress(10)
 
@@ -3647,8 +3984,11 @@ class WhatsAppMessenger:
 
         We compute the click point relative to the Chrome window rect so it
         works regardless of window size or position.
+        Coordinates are clamped away from screen corners to prevent
+        pyautogui fail-safe from triggering.
         Returns True if click was attempted.
         """
+        sw, sh = pyautogui.size()
 
         rect = WhatsAppMessenger._get_chrome_wa_rect()
 
@@ -3660,9 +4000,14 @@ class WhatsAppMessenger:
             click_y = win_top  + int(win_h * 0.92)
         else:
             # Fallback: use screen center-right, near bottom
-            sw, sh = pyautogui.size()
             click_x = int(sw * 0.70)
             click_y = int(sh * 0.92)
+
+        # Clamp coordinates: keep at least 10px away from every edge/corner
+        # so pyautogui fail-safe never triggers
+        MARGIN = 10
+        click_x = max(MARGIN, min(click_x, sw - MARGIN))
+        click_y = max(MARGIN, min(click_y, sh - MARGIN))
 
         logging.debug(f"WhatsApp: clicking message box at ({click_x}, {click_y})")
         pyautogui.click(click_x, click_y)
@@ -3677,7 +4022,9 @@ class WhatsAppMessenger:
             (success: bool, feedback: str)
         """
 
-        pyautogui.FAILSAFE = True
+        # Disable fail-safe — coordinates are clamped in _click_message_box()
+        # so the mouse never reaches a screen corner accidentally.
+        pyautogui.FAILSAFE = False
         pyautogui.PAUSE = 0.04
 
         # -- Step 1: Open / focus WhatsApp Web in Chrome ----------------------
@@ -4002,7 +4349,7 @@ class MediaController:
                     # Focus the window
                     win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
                     win32gui.SetForegroundWindow(hwnd)
-                    time.sleep(0.3)  # Let focus settle
+                    time.sleep(0.6)  # Let focus settle before sending key
                     
                     # Send keyboard shortcut
                     if "+" in key:
@@ -4012,6 +4359,7 @@ class MediaController:
                     else:
                         pyautogui.press(key)
                     
+                    time.sleep(0.4)  # Let the keypress register before anything else
                     logging.debug(f"MediaController: Sent {key} to {media_type} window")
                     return True
                 else:
@@ -4022,7 +4370,7 @@ class MediaController:
                 # Try OS-level media key (works for Spotify, VLC, etc.)
                 if key in ("playpause", "nexttrack", "prevtrack"):
                     pyautogui.press(key)
-                    time.sleep(0.2)
+                    time.sleep(0.4)  # Let media key register
                     logging.debug(f"MediaController: Sent media key {key}")
                     return True
                 
@@ -4030,8 +4378,9 @@ class MediaController:
                 elif hwnd:
                     win32gui.ShowWindow(hwnd, 9)
                     win32gui.SetForegroundWindow(hwnd)
-                    time.sleep(0.3)
+                    time.sleep(0.6)  # Let focus settle
                     pyautogui.press(key)
+                    time.sleep(0.4)  # Let keypress register
                     logging.debug(f"MediaController: Sent {key} to {media_type} window (focused)")
                     return True
                 
@@ -4040,6 +4389,103 @@ class MediaController:
         except Exception as e:
             logging.error(f"MediaController: Control execution failed - {e}")
             return False
+
+
+# ==============================================================================
+# SCREENSHOT HELPER
+# ==============================================================================
+
+def _take_screenshot(command: str = "screenshot"):
+    """Capture the full screen, excluding the JARVIS HUD overlay.
+
+    Sequence (atomic — HUD is always restored even on failure):
+      1. Hide HUD via withdraw()
+      2. Force Tk event loop to process the withdraw (update_idletasks)
+      3. Sleep 0.15 s — let the compositor remove the window from the frame buffer
+      4. Capture with pyautogui.screenshot()
+      5. Restore HUD via deiconify()
+      6. Save to screenshots/screenshot_YYYY-MM-DD_HH-MM-SS.png
+      7. Speak confirmation
+
+    Does NOT steal focus from the active application.
+    """
+    import os as _os
+
+    # ── 1. Hide HUD ───────────────────────────────────────────────────────────
+    hud_hidden = False
+    try:
+        if shared_hud.root:
+            shared_hud.root.withdraw()
+            # Force Tk to process the withdraw before we sleep
+            try:
+                shared_hud.root.update_idletasks()
+            except Exception:
+                pass
+            hud_hidden = True
+    except Exception as e:
+        logging.debug(f"screenshot: HUD hide failed: {e}")
+
+    # ── 2. Wait for compositor to remove the window ───────────────────────────
+    time.sleep(0.15)
+
+    # ── 3. Capture ────────────────────────────────────────────────────────────
+    screenshot = None
+    error_msg  = None
+    try:
+        screenshot = pyautogui.screenshot()
+    except Exception as e:
+        error_msg = str(e)
+        logging.debug(f"screenshot: capture failed: {e}")
+
+    # ── 4. Restore HUD immediately (always, even on failure) ──────────────────
+    if hud_hidden:
+        try:
+            shared_hud.root.deiconify()
+        except Exception as e:
+            logging.debug(f"screenshot: HUD restore failed: {e}")
+
+    # ── 5. Handle failure ─────────────────────────────────────────────────────
+    if screenshot is None:
+        jarvis_say("Screenshot capture failed, Boss.", Colors.RED)
+        JarvisLogger.log_action({
+            "command": command,
+            "intent": "screenshot",
+            "success": False,
+            "error": error_msg,
+        })
+        return
+
+    # ── 6. Save ───────────────────────────────────────────────────────────────
+    save_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "screenshots")
+    _os.makedirs(save_dir, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    filename  = f"screenshot_{timestamp}.png"
+    filepath  = _os.path.join(save_dir, filename)
+
+    try:
+        screenshot.save(filepath)
+    except Exception as e:
+        jarvis_say("Screenshot captured but could not be saved, Boss.", Colors.RED)
+        logging.debug(f"screenshot: save failed: {e}")
+        JarvisLogger.log_action({
+            "command": command,
+            "intent": "screenshot",
+            "success": False,
+            "error": f"save failed: {e}",
+        })
+        return
+
+    # ── 7. Confirm ────────────────────────────────────────────────────────────
+    jarvis_say(f"Screenshot captured, Boss. Saved as {filename}.", Colors.GREEN)
+    logging.debug(f"screenshot: saved to {filepath}")
+
+    JarvisLogger.log_action({
+        "command": command,
+        "intent": "screenshot",
+        "success": True,
+        "file": filepath,
+    })
 
 
 class ActionExecutor:
@@ -4052,7 +4498,7 @@ class ActionExecutor:
     }
     
     # Shared keywords for UI highlighting
-    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "mute", "unmute", "silence", "volume", "increase volume", "decrease volume", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings", "reply", "send message", "whatsapp")
+    MANUAL_KEYWORDS = ("play", "open", "launch", "start", "pause", "skip", "resume", "previous", "next", "go to", "close", "mute", "unmute", "silence", "volume", "increase volume", "decrease volume", "set routine", "activate", "list routines", "delete routine", "remove routine", "remove", "update", "add", "schedule", "delete scheduled", "list scheduled", "voice", "hi", "hello", "hey", "greetings", "reply", "send message", "whatsapp", "screenshot", "take screenshot", "capture screen")
 
     # # NEW: Central Response Map
     COMMAND_FEEDBACK = {
@@ -4165,6 +4611,7 @@ class ActionExecutor:
         # # UPDATED: Manual "Close" — intent-aware close system
         if cmd_lower.startswith("close"):
             raw_target = cmd_lower.replace("close", "", 1).strip()
+            app_name = raw_target
 
             # Handle "close tab" / "close this tab" / "close current tab"
             if raw_target in ("tab", "this tab", "current tab"):
@@ -4178,11 +4625,58 @@ class ActionExecutor:
                 })
                 return
 
-            # Use intent-aware close_app (handles all cases)
-            feedback = ActionExecutor.COMMAND_FEEDBACK["close"].format(app=raw_target.capitalize()) if raw_target else "Closing current window, Boss."
+            if app_name:
+                # Check if it's a known web app (Instagram, Snapchat, WhatsApp, etc.)
+                web_app_names = list(WEB_APPS.keys())
+                is_web_app = any(w in app_name for w in web_app_names)
+
+                if is_web_app:
+                    # Use tab-cycling close for browser-based apps
+                    if close_web_app(app_name):
+                        jarvis_say(f"Closed {app_name} tab, Boss.", Colors.GREEN)
+                        JarvisLogger.log_action({
+                            "command": command,
+                            "intent": "close_tab",
+                            "target": app_name,
+                            "success": True
+                        })
+                    else:
+                        jarvis_say(f"{app_name.capitalize()} tab not found, Boss.", Colors.YELLOW)
+                        JarvisLogger.log_action({
+                            "command": command,
+                            "intent": "close_tab",
+                            "target": app_name,
+                            "success": False
+                        })
+                    return
+
+                # For native apps / other targets — use intent-aware close
+                success, result = SystemActions.close_app(app_name)
+                if success:
+                    jarvis_say(f"Closed {app_name}, Boss.", Colors.GREEN)
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "close_app",
+                        "target": app_name,
+                        "result": result,
+                        "success": True
+                    })
+                else:
+                    jarvis_say(f"Could not close {app_name}, Boss.", Colors.RED)
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "close_app",
+                        "target": app_name,
+                        "success": False,
+                        "error": result
+                    })
+                return
+
+            # If no target specified, close current window
+            feedback = "Closing current window, Boss."
             jarvis_say(feedback, Colors.CYAN)
             
-            success, result = SystemActions.close_app(raw_target if raw_target else None)
+            success, result = SystemActions.close_app(None)
             
             if success:
                 logging.debug(f"Closed: {result}")
@@ -4353,6 +4847,8 @@ class ActionExecutor:
                         "action": action,
                         "success": True
                     })
+                    # Wait for the skip/action to fully process before minimizing
+                    time.sleep(0.8)
                     # Minimize the media window so it plays in the background
                     MediaSearcher._minimize_media_window()
                 else:
@@ -4372,10 +4868,18 @@ class ActionExecutor:
                 
                 return
 
+        # Screenshot — manual keyword detection
+        _SCREENSHOT_TRIGGERS = (
+            "take screenshot", "take a screenshot", "capture screen",
+            "screenshot this", "screenshot", "capture screenshot",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _SCREENSHOT_TRIGGERS):
+            _take_screenshot(command)
+            return
+
 
     @staticmethod
     def execute(context_name: str, command: str, ai_data: Dict = None, memory: JarvisMemory = None):
-        """# UPDATED: Handles AI data with memory persistence."""
         
         # Scenario A: Use AI Structured Data
         if ai_data and ai_data.get("type") == "command":
@@ -4458,8 +4962,30 @@ class ActionExecutor:
                 return
 
             if intent == "translate":
-                text = entities.get("text", "").strip()
-                target = entities.get("target_language", "english").strip() or "english"
+                text   = entities.get("text", "").strip()
+                target = (entities.get("target_language", "") or "").strip()
+
+                # ── Sanitization layer ────────────────────────────────────────
+                # Always run the deterministic sanitizer on the original command.
+                # It is more reliable than AI entity extraction for:
+                #   - Romanized / multilingual text (Punjabi, Hindi, etc.)
+                #   - Long phrases where AI includes "to <lang>" inside text
+                #   - Missing target_language entity
+                san_text, san_target = TranslationEngine.sanitize_translation_input(command)
+
+                # Prefer sanitized values when:
+                #   a) AI gave no text at all, OR
+                #   b) AI text still contains a language separator ("to hindi", "into english")
+                #   c) AI gave no target language
+                _sep_pattern = re.compile(
+                    r'\s+(to|into|in)\s+[a-zA-Z\-]+\s*$', re.IGNORECASE
+                )
+                if not text or _sep_pattern.search(text) or not target:
+                    text   = san_text
+                    target = san_target or "english"
+
+                # Final guard
+                target = target or "english"
 
                 if not text:
                     jarvis_say("What exactly do you want me to translate, Boss?", Colors.RED)
@@ -4467,17 +4993,23 @@ class ActionExecutor:
 
                 translated, detected = TranslationEngine.translate(text, target)
 
+                # ── Unchanged-result retry ────────────────────────────────────
+                # Google Translate sometimes returns the input unchanged when
+                # it cannot detect the source language on the first attempt.
+                # Retry once with explicit source-language hint (auto stays auto,
+                # but a second call often succeeds after the first warms the cache).
+                if translated.strip().lower() == text.strip().lower():
+                    translated2, detected2 = TranslationEngine.translate(text, target)
+                    if translated2.strip().lower() != text.strip().lower():
+                        translated, detected = translated2, detected2
+
                 # Check if translation itself is an error message
                 if translated in ("Translation failed, Boss.", "Translation system is currently unavailable, Boss."):
                     jarvis_say(translated, Colors.RED)
                     return
 
-                # Build response: include detected language if it differs from target
                 target_display = target.capitalize()
-                if detected and detected != TranslationEngine._resolve_lang_code(target):
-                    jarvis_say(f'"{text}" in {target_display} is "{translated}"', Colors.GREEN)
-                else:
-                    jarvis_say(f'"{text}" in {target_display} is "{translated}"', Colors.GREEN)
+                jarvis_say(f'"{text}" in {target_display} is "{translated}"', Colors.GREEN)
 
                 JarvisLogger.log_action({
                     "command": command,
@@ -4590,6 +5122,10 @@ class ActionExecutor:
                     "cols": df.shape[1],
                     "success": True,
                 })
+                return
+
+            if intent == "screenshot":
+                _take_screenshot(command)
                 return
 
         # Scenario B: Rule-based Fallback (Legacy Logic)
@@ -5297,108 +5833,168 @@ class SchedulerEngine:
 # ==============================================================================
 
 class YouTubeSubscriptions:
-    """Fetches latest videos from subscribed YouTube channels and shows
-    only unseen ones on the first launch of each day.
+    """Monitors subscribed YouTube channels for new uploads via RSS (feedparser).
 
-    Requires YOUTUBE_API_KEY in .env.
-    Channel IDs are stored in memory.json → youtube_channels.
-    Seen video IDs are stored in memory.json → youtube_seen_videos.
+    No API key or quota required — uses the public YouTube Atom feed:
+        https://www.youtube.com/feeds/videos.xml?channel_id=CHANNEL_ID
+
+    memory.json keys used:
+        youtube_channels      → list of channel IDs to monitor
+        youtube_seen_videos   → list of video IDs already announced
+        last_youtube_check    → ISO timestamp of the last successful check
 
     Design rules:
-    - Never crashes JARVIS if the API is unavailable or key is missing.
-    - Shows at most 3 new videos per session.
-    - Stores a pending video so "play it" opens the correct URL.
-    - Caps youtube_seen_videos at 500 entries to prevent unbounded growth.
+    - Never crashes JARVIS on network failure or bad feed.
+    - Announces at most MAX_SHOW new videos per cycle.
+    - Stores pending videos so "play it" opens the correct URL.
+    - Caps youtube_seen_videos at MAX_SEEN_STORE to prevent unbounded growth.
+    - Adds a short delay between channel fetches to avoid hammering the network.
     """
 
-    MAX_SHOW       = 3      # max videos announced per session
-    MAX_SEEN_STORE = 500    # max video IDs kept in memory
-    MAX_PER_CHANNEL = 3     # YouTube API maxResults per channel
+    MAX_SHOW        = 3     # max videos announced per cycle
+    MAX_SEEN_STORE  = 500   # max video IDs kept in memory
+    MAX_PER_CHANNEL = 3     # entries to read from each feed
+    FETCH_DELAY     = 1.0   # seconds between channel fetches
+
+    RSS_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
 
     # Holds the last announced video list so "play it" works
     _pending_videos: list = []
 
-    # ── Core API call ─────────────────────────────────────────────────────────
+    # ── Core RSS fetch (single channel) ──────────────────────────────────────
 
-    @staticmethod
-    def fetch_latest_videos(channel_ids: list) -> list:
-        """Fetch the latest videos from each channel via YouTube Data API v3.
+    @classmethod
+    def get_latest_videos(cls, channel_id: str) -> list:
+        """Fetch the latest uploads for one channel via feedparser RSS.
 
-        Returns a list of dicts:
-            {"video_id": str, "title": str, "channel": str}
-        Returns [] silently on any error.
+        Returns up to MAX_PER_CHANNEL entries:
+            [{"id": str, "title": str, "link": str, "channel": str}]
+        Returns [] silently on any network or parse error.
         """
-        api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
-        if not api_key:
-            logging.debug("YouTubeSubscriptions: YOUTUBE_API_KEY not set.")
+        import feedparser
+
+        url = cls.RSS_URL.format(channel_id=channel_id)
+        try:
+            feed = feedparser.parse(url)
+
+            # feedparser sets bozo=True on malformed XML but still parses what it can
+            if feed.get("bozo") and not feed.entries:
+                logging.debug(
+                    f"YouTube fetch failed for channel {channel_id}: "
+                    f"malformed feed ({feed.get('bozo_exception', 'unknown error')})"
+                )
+                return []
+
+            if not feed.entries:
+                logging.debug(f"YouTube fetch: empty feed for channel {channel_id}.")
+                return []
+
+            channel_name = feed.feed.get("title", "Unknown")
+            videos = []
+
+            for entry in feed.entries[: cls.MAX_PER_CHANNEL]:
+                # video ID: yt_videoid attribute (feedparser maps yt:videoId)
+                video_id = getattr(entry, "yt_videoid", "") or ""
+
+                # Fallback: extract from entry.id  →  "yt:video:VIDEO_ID"
+                if not video_id:
+                    raw = entry.get("id", "")
+                    video_id = raw.split(":")[-1] if ":" in raw else ""
+
+                title = entry.get("title", "Untitled")
+                link  = entry.get("link", f"https://www.youtube.com/watch?v={video_id}")
+
+                if video_id:
+                    videos.append({
+                        "id":      video_id,
+                        "title":   title,
+                        "link":    link,
+                        "channel": channel_name,
+                    })
+
+            return videos
+
+        except Exception as e:
+            logging.debug(f"YouTube fetch failed for channel {channel_id}: {e}")
             return []
 
-        videos = []
+    # ── New-video detector ────────────────────────────────────────────────────
+
+    @classmethod
+    def check_new_uploads(cls, memory) -> list:
+        """Loop through youtube_channels, fetch RSS, return only unseen videos.
+
+        Adds new video IDs to memory.youtube_seen_videos immediately so
+        subsequent calls in the same session never re-announce.
+        Returns a flat list of new video dicts (may be empty).
+        """
+        channel_ids = memory.youtube_channels
+        if not channel_ids:
+            return []
+
+        seen      = set(memory.youtube_seen_videos)
+        new_videos = []
+
         for channel_id in channel_ids:
             try:
-                params = {
-                    "key":       api_key,
-                    "channelId": channel_id,
-                    "part":      "snippet",
-                    "order":     "date",
-                    "maxResults": YouTubeSubscriptions.MAX_PER_CHANNEL,
-                    "type":      "video",
-                }
-                res = requests.get(
-                    "https://www.googleapis.com/youtube/v3/search",
-                    params=params,
-                    timeout=8
-                )
-                if res.status_code != 200:
-                    logging.debug(
-                        f"YouTubeSubscriptions: API error {res.status_code} "
-                        f"for channel {channel_id}"
-                    )
-                    continue
-
-                data = res.json()
-                for item in data.get("items", []):
-                    if item.get("id", {}).get("kind") != "youtube#video":
-                        continue
-                    video_id = item["id"].get("videoId", "")
-                    title    = item["snippet"].get("title", "Untitled")
-                    channel  = item["snippet"].get("channelTitle", "Unknown")
-                    if video_id:
-                        videos.append({
-                            "video_id": video_id,
-                            "title":    title,
-                            "channel":  channel,
-                        })
+                videos = cls.get_latest_videos(channel_id)
+                for v in videos:
+                    if v["id"] not in seen:
+                        new_videos.append(v)
+                        seen.add(v["id"])                        # dedup within this run
+                        memory.youtube_seen_videos.append(v["id"])  # persist later
             except Exception as e:
-                logging.debug(f"YouTubeSubscriptions: fetch error for {channel_id}: {e}")
-                continue
+                logging.debug(f"YouTubeSubscriptions.check_new_uploads error ({channel_id}): {e}")
 
-        return videos
+            time.sleep(cls.FETCH_DELAY)   # polite delay between channels
 
-    # ── Filter ────────────────────────────────────────────────────────────────
+        return new_videos
 
-    @staticmethod
-    def get_new_videos(memory, videos: list) -> list:
-        """Return only videos whose IDs are not in memory.youtube_seen_videos."""
-        seen = set(memory.youtube_seen_videos)
-        return [v for v in videos if v["video_id"] not in seen]
+    # ── Announcer ─────────────────────────────────────────────────────────────
 
-    # ── Memory update ─────────────────────────────────────────────────────────
+    @classmethod
+    def notify_new_videos(cls, new_videos: list, startup: bool = False):
+        """Speak and print new video notifications.
 
-    @staticmethod
-    def mark_seen(memory, videos: list):
-        """Add video IDs to memory.youtube_seen_videos and persist.
-        Caps the list at MAX_SEEN_STORE to prevent unbounded growth.
+        Args:
+            new_videos: list returned by check_new_uploads()
+            startup:    True  → "Boss, you have new video …" (offline catch-up)
+                        False → "New video detected: …"      (real-time)
         """
-        for v in videos:
-            if v["video_id"] not in memory.youtube_seen_videos:
-                memory.youtube_seen_videos.append(v["video_id"])
+        if not new_videos:
+            return
 
+        show = new_videos[: cls.MAX_SHOW]
+        cls._pending_videos = show   # store for "play it"
+
+        for v in show:
+            if startup:
+                jarvis_say(
+                    f"Boss, you have new video '{v['title']}' from {v['channel']}.",
+                    Colors.GREEN
+                )
+            else:
+                jarvis_say(
+                    f"New video detected: '{v['title']}' from {v['channel']}.",
+                    Colors.GREEN
+                )
+
+        jarvis_say("Say 'play it' to watch the first one, Boss.", Colors.MAGENTA)
+
+    # ── Memory persistence ────────────────────────────────────────────────────
+
+    @staticmethod
+    def update_memory(memory):
+        """Persist youtube_seen_videos and last_youtube_check to memory.json.
+
+        Caps youtube_seen_videos at MAX_SEEN_STORE to prevent unbounded growth.
+        """
         # Trim oldest entries if over the cap
         if len(memory.youtube_seen_videos) > YouTubeSubscriptions.MAX_SEEN_STORE:
             memory.youtube_seen_videos = (
                 memory.youtube_seen_videos[-YouTubeSubscriptions.MAX_SEEN_STORE:]
             )
+        memory.last_youtube_check = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         memory.save_memory()
 
     # ── "play it" handler ─────────────────────────────────────────────────────
@@ -5422,72 +6018,50 @@ class YouTubeSubscriptions:
             return True
 
         video = cls._pending_videos[0]
-        url   = f"https://www.youtube.com/watch?v={video['video_id']}"
+        url   = video.get("link") or f"https://www.youtube.com/watch?v={video['id']}"
         jarvis_say(f"Opening '{video['title']}' by {video['channel']}, Boss.", Colors.CYAN)
         SystemActions.open_url(url)
         cls._pending_videos = []   # clear after playing
         return True
 
-    # ── Main entry point ──────────────────────────────────────────────────────
+    # ── Background periodic watcher ───────────────────────────────────────────
+
+    @classmethod
+    def youtube_watcher(cls, memory, interval: int = 1800):
+        """Background loop — checks RSS feeds every `interval` seconds (default 30 min).
+
+        Designed to run in a daemon thread. Silently handles all errors.
+        """
+        logging.debug(
+            f"YouTubeSubscriptions: RSS watcher started (interval={interval}s)."
+        )
+        while True:
+            try:
+                time.sleep(interval)
+                logging.debug("YouTubeSubscriptions: watcher polling RSS feeds...")
+                new_videos = cls.check_new_uploads(memory)
+                cls.notify_new_videos(new_videos, startup=False)
+                cls.update_memory(memory)
+            except Exception as e:
+                logging.debug(f"YouTubeSubscriptions.youtube_watcher error: {e}")
+
+    # ── Legacy / compat wrappers ──────────────────────────────────────────────
 
     @classmethod
     def show_updates(cls, memory) -> bool:
-        """Fetch, filter, announce, and store new subscription videos.
-
-        Called from daily_briefing() — runs only on first launch of the day.
-        Returns True if any new videos were found, False otherwise.
-        """
-        channel_ids = memory.youtube_channels
-        if not channel_ids:
-            logging.debug("YouTubeSubscriptions: no channels configured.")
-            return False
-
-        try:
-            jarvis_say("Checking your YouTube subscriptions...", Colors.YELLOW)
-            all_videos  = cls.fetch_latest_videos(channel_ids)
-            new_videos  = cls.get_new_videos(memory, all_videos)
-
-            if not new_videos:
-                jarvis_say("No new videos from your subscriptions, Boss.", Colors.CYAN)
-                return False
-
-            # Mark ALL fetched videos as seen (not just the 3 we announce)
-            # so they don't reappear on the next launch.
-            cls.mark_seen(memory, all_videos)
-
-            # Announce up to MAX_SHOW
-            show = new_videos[:cls.MAX_SHOW]
-            cls._pending_videos = show   # store for "play it"
-
-            jarvis_say(
-                f"You have {len(new_videos)} new video"
-                f"{'s' if len(new_videos) != 1 else ''} from your subscriptions.",
-                Colors.CYAN
-            )
-            for v in show:
-                jarvis_say(
-                    f"{v['channel']} uploaded: {v['title']}",
-                    Colors.GREEN
-                )
-
-            jarvis_say(
-                "Say 'play it' to watch the first one, Boss.",
-                Colors.MAGENTA
-            )
-            return True
-
-        except Exception as e:
-            logging.debug(f"YouTubeSubscriptions.show_updates error: {e}")
-            return False
+        """Backward-compatible wrapper used by daily_briefing and other callers."""
+        new_videos = cls.check_new_uploads(memory)
+        cls.notify_new_videos(new_videos, startup=True)
+        cls.update_memory(memory)
+        return bool(new_videos)
 
 
 def daily_briefing(memory: "JarvisMemory"):
     """Deliver a concise morning briefing: weather, news, trending topic.
-    
-    Called exclusively from BehaviorTracker.handle_daily_start(), which already
-    guards the once-per-day gate via memory.last_active_date.  No extra date
-    check is needed here.
-    
+
+    Gated by memory.last_briefing_date in run_briefing() — runs at most once
+    per calendar day regardless of how many times JARVIS is restarted.
+
     All output is terminal + voice only — no browser is opened.
     Each section is capped to keep total runtime under ~20 seconds.
     """
@@ -5499,11 +6073,20 @@ def daily_briefing(memory: "JarvisMemory"):
     try:
         jarvis_say("Checking today's weather...", Colors.YELLOW)
         weather = SearchManager.answer_with_realtime(
-            f"weather today {memory.last_app or 'Ahmedabad'}"
-            if False else "weather today Ahmedabad"   # always Ahmedabad for now
+            "weather today Ahmedabad in Celsius"
         )
         if weather and "INSUFFICIENT_DATA" not in weather:
-            jarvis_say(weather[:400], Colors.GREEN)
+            # Post-process: convert any stray °F values to °C in the response
+            import re as _re
+            def _f_to_c(m):
+                try:
+                    f = float(m.group(1))
+                    c = round((f - 32) * 5 / 9, 1)
+                    return f"{c}°C"
+                except Exception:
+                    return m.group(0)
+            weather_c = _re.sub(r'(\d+(?:\.\d+)?)\s*°?\s*F\b', _f_to_c, weather)
+            jarvis_say(weather_c[:400], Colors.GREEN)
         else:
             jarvis_say("Weather data unavailable right now, Sir.", Colors.YELLOW)
     except Exception as e:
@@ -5544,13 +6127,6 @@ def daily_briefing(memory: "JarvisMemory"):
     jarvis_say("That's your briefing for today, Sir. Ready when you are.", Colors.CYAN)
     print()
 
-    # ── 4. YouTube subscription updates ──────────────────────────────────────
-    try:
-        print()
-        YouTubeSubscriptions.show_updates(memory)
-    except Exception as e:
-        logging.debug(f"daily_briefing youtube error: {e}")
-
 
 # ==============================================================================
 # WHATSAPP MESSAGE INTELLIGENCE
@@ -5559,29 +6135,349 @@ def daily_briefing(memory: "JarvisMemory"):
 class WhatsAppIntelligence:
     """Background WhatsApp message monitor with AI-suggested replies.
 
+    Detection strategy:
+    - Polls the Chrome window title every 2 seconds.
+    - Tracks the unread count numerically — fires only when count INCREASES.
+    - Resets cleanly when the user reads messages (count drops to 0).
+    - No _seen-set: avoids the bug where the same count reappears after
+      being read and is silently ignored.
+
     Design rules (strictly enforced):
     - NEVER auto-send. Every reply requires explicit "send it" confirmation.
     - Only 1 pending reply at a time. New messages ignored until resolved.
     - Suggestions expire after 60 seconds.
     - Privacy mode suppresses reading the message aloud.
-    - Monitor polls every 10 seconds; silently skips if WA Web is not open.
+    - Silently skips if WhatsApp Web is not open.
     """
 
-    # ── Global state ──────────────────────────────────────────────────────────
-    _pending_reply: dict = None        # {"name": str, "message": str}
+    # ── Shared state (class-level, accessed from main thread) ─────────────────
+    _pending_reply: dict = None
     _pending_timestamp: float = 0.0
-    _seen: set = set()                 # "name:message" keys already notified
-    _lock = threading.Lock()           # protects _pending_reply / _pending_timestamp
+    _lock = threading.Lock()
 
-    PRIVACY_MODE: bool = False         # True → don't read message text aloud
+    PRIVACY_MODE: bool = False
     REPLY_EXPIRY_SECS: int = 60
-    POLL_INTERVAL_SECS: int = 10
+    POLL_INTERVAL_SECS: int = 2       # reduced from 10 → detects within ~2s
 
     # Personalised quick replies — checked before AI generation
     _PERSONAL_REPLIES: dict = {
-        "mishwa":  "hey 😄 what's up?",
-        "adish":   "bhai aa ja 😂",
+        "mishwa": "hey 😄 what's up?",
+        "adish":  "bhai aa ja 😂",
     }
+
+    # ── Window title helpers ──────────────────────────────────────────────────
+
+    @staticmethod
+    def _get_wa_window_title() -> str:
+        """Return the Chrome window title containing 'WhatsApp', or ''."""
+        try:
+            titles = []
+            def cb(hwnd, _):
+                if win32gui.IsWindowVisible(hwnd):
+                    t = win32gui.GetWindowText(hwnd)
+                    if "WhatsApp" in t:
+                        titles.append(t)
+            win32gui.EnumWindows(cb, None)
+            return titles[0] if titles else ""
+        except Exception as e:
+            logging.debug(f"WhatsAppIntelligence: window scan failed: {e}")
+            return ""
+
+    @staticmethod
+    def _extract_unread_count(title: str) -> int:
+        """Extract the unread badge number from a WA Web title.
+
+        "(3) WhatsApp"          → 3
+        "(2) Adish - WhatsApp"  → 2
+        "WhatsApp"              → 0
+        "Adish - WhatsApp"      → 0
+        """
+        m = re.search(r'\((\d+)\)', title)
+        return int(m.group(1)) if m else 0
+
+    @staticmethod
+    def _extract_sender(title: str) -> str:
+        """Extract contact name from title when a specific chat is active.
+
+        "(2) Adish - WhatsApp"  → "Adish"
+        "(3) WhatsApp"          → "Someone"
+        """
+        # Remove the badge "(N) " prefix first
+        clean = re.sub(r'^\(\d+\)\s*', '', title).strip()
+        # "Adish - WhatsApp" → "Adish"
+        if " - WhatsApp" in clean:
+            return clean.replace(" - WhatsApp", "").strip()
+        return "Someone"
+
+    # ── Reply generation ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def generate_reply(name: str, msg: str):
+        """Generate a short, casual AI reply suggestion (≤15 words).
+
+        Checks personalised quick-reply map first.
+        Falls back to ChatManager AI generation.
+        Returns None if generation fails.
+        """
+        quick = WhatsAppIntelligence._PERSONAL_REPLIES.get(name.lower().strip())
+        if quick:
+            return quick
+
+        prompt = (
+            f"Generate a short WhatsApp reply. "
+            f"Keep it casual, human, and under 15 words. "
+            f"Message: {msg}"
+        )
+        try:
+            reply = ChatManager.generate_ai_response(prompt)
+            if reply:
+                words = reply.split()
+                return " ".join(words[:15]).strip()
+        except Exception as e:
+            logging.debug(f"WhatsAppIntelligence.generate_reply: {e}")
+        return None
+
+    # ── New message handler ───────────────────────────────────────────────────
+
+    @classmethod
+    def handle_new_message(cls, sender: str, new_count: int):
+        """Notify user of new messages and set a pending reply suggestion."""
+        with cls._lock:
+            if cls._pending_reply is not None:
+                logging.debug("WhatsAppIntelligence: pending reply exists, skipping.")
+                return
+
+        # Notify
+        if new_count > 1:
+            jarvis_say(f"{sender} sent {new_count} new messages.", Colors.GREEN)
+        else:
+            jarvis_say(f"{sender} sent you a message.", Colors.GREEN)
+
+        # Generate suggestion
+        suggestion = cls.generate_reply(sender, "new message")
+
+        if suggestion:
+            with cls._lock:
+                cls._pending_reply = {"name": sender, "message": suggestion}
+                cls._pending_timestamp = time.time()
+            jarvis_say(
+                f"Suggested reply to {sender}: \"{suggestion}\"  —  say 'send it' to confirm.",
+                Colors.MAGENTA
+            )
+        else:
+            jarvis_say(
+                "No reply suggestion available. Open WhatsApp to respond, Boss.",
+                Colors.YELLOW
+            )
+
+    # ── Confirmation handler ──────────────────────────────────────────────────
+
+    @classmethod
+    def handle_confirmation(cls, cmd_lower: str) -> bool:
+        """Intercept send/cancel commands for the pending reply.
+
+        Returns True if the command was consumed, False otherwise.
+        """
+        SEND_PHRASES   = {"send it", "send reply", "yes send", "confirm send", "send now"}
+        CANCEL_PHRASES = {"cancel", "don't send", "discard", "no don't send", "cancel reply"}
+
+        # Expiry check
+        with cls._lock:
+            if cls._pending_reply is not None:
+                if time.time() - cls._pending_timestamp > cls.REPLY_EXPIRY_SECS:
+                    cls._pending_reply = None
+                    jarvis_say(
+                        "The reply suggestion expired. Ask me again if you want to respond.",
+                        Colors.YELLOW
+                    )
+
+        if cmd_lower in SEND_PHRASES:
+            with cls._lock:
+                reply = cls._pending_reply
+                cls._pending_reply = None
+            if reply:
+                success, feedback = WhatsAppMessenger.send(reply["name"], reply["message"])
+                if success:
+                    jarvis_say("Message sent, Boss.", Colors.GREEN)
+                else:
+                    jarvis_say(f"Could not send — {feedback}", Colors.RED)
+            else:
+                jarvis_say("No pending reply to send, Boss.", Colors.YELLOW)
+            return True
+
+        if cmd_lower in CANCEL_PHRASES:
+            with cls._lock:
+                had_reply = cls._pending_reply is not None
+                cls._pending_reply = None
+            if had_reply:
+                jarvis_say("Reply cancelled, Boss.", Colors.YELLOW)
+            else:
+                jarvis_say("No pending reply to cancel, Boss.", Colors.YELLOW)
+            return True
+
+        return False
+
+    # ── Background monitor ────────────────────────────────────────────────────
+
+    def monitor_loop(self):
+        """Background thread: primary = Windows Notification Listener (winsdk).
+        Falls back to Chrome title polling (2s interval) if winsdk is
+        unavailable or access is denied.
+
+        Primary path (winsdk):
+        - Polls get_notifications_async every 1 second.
+        - Reads sender name + full message text directly from the toast.
+        - Works with WhatsApp Desktop (Store app) even when minimised.
+        - Deduplicates by notification ID and (sender, message) content.
+
+        Fallback path (Chrome title polling):
+        - Reads Chrome window title every 2 seconds.
+        - Detects count increases only — no duplicate alerts.
+        - Resets cleanly when user reads messages.
+        - Works with WhatsApp Web in Chrome.
+        """
+        # ── Primary: Windows Notification Listener ────────────────────────────
+        try:
+            import asyncio
+            from whatsapp_listener import listen_notifications, WINRT_AVAILABLE
+
+            if not WINRT_AVAILABLE:
+                import sys
+                print(
+                    "Optional: pip install winrt-Windows.UI.Notifications "
+                    "winrt-Windows.UI.Notifications.Management  "
+                    "(for WhatsApp real-time notification reading)",
+                    file=sys.stderr
+                )
+                raise ImportError("winrt/winsdk not available")
+
+            logging.debug("WhatsAppIntelligence: starting winrt notification listener.")
+
+            def _on_wa_notification(sender: str, message: str):
+                """Callback fired from the asyncio polling loop.
+
+                Runs on the asyncio thread — all blocking work (speak, send)
+                is dispatched to separate daemon threads.
+                """
+                # ── Pending-reply guard ───────────────────────────────────────
+                with self.__class__._lock:
+                    if self.__class__._pending_reply is not None:
+                        logging.debug(
+                            "WhatsAppIntelligence: pending reply exists, "
+                            "skipping new notification."
+                        )
+                        return
+
+                # ── Detect group chat ─────────────────────────────────────────
+                # Group messages arrive as "[GroupName] actual text"
+                # (set by whatsapp_listener._parse_notification)
+                is_group   = message.startswith("[") and "] " in message
+                group_name = None
+                actual_msg = message
+                if is_group:
+                    end = message.index("] ")
+                    group_name = message[1:end]
+                    actual_msg = message[end + 2:]
+
+                # ── Terminal output ───────────────────────────────────────────
+                if is_group:
+                    announce = (
+                        f"Boss, you have a message in {group_name} "
+                        f"from {sender} that says: {actual_msg}"
+                    )
+                else:
+                    announce = (
+                        f"Boss, you have a message from {sender} "
+                        f"that says: {actual_msg}"
+                    )
+
+                print(f"\nJARVIS: {Colors.GREEN}{announce}{Colors.END}")
+
+                # ── Voice output (non-blocking) ───────────────────────────────
+                if not self.__class__.PRIVACY_MODE:
+                    threading.Thread(
+                        target=speak, args=(announce,), daemon=True
+                    ).start()
+
+                # ── Reply suggestion ──────────────────────────────────────────
+                suggestion = self.__class__.generate_reply(sender, actual_msg)
+                if suggestion:
+                    with self.__class__._lock:
+                        self.__class__._pending_reply = {
+                            "name":    sender,
+                            "message": suggestion,
+                        }
+                        self.__class__._pending_timestamp = time.time()
+
+                    hint = (
+                        f"Suggested reply to {sender}: \"{suggestion}\""
+                        f"  —  say 'send it' to confirm."
+                    )
+                    print(f"JARVIS: {Colors.MAGENTA}{hint}{Colors.END}")
+                    threading.Thread(
+                        target=speak,
+                        args=(f"Suggested reply to {sender}: {suggestion}. "
+                              f"Say send it to confirm.",),
+                        daemon=True
+                    ).start()
+                else:
+                    print(
+                        f"JARVIS: {Colors.YELLOW}No reply suggestion available. "
+                        f"Open WhatsApp to respond, Boss.{Colors.END}"
+                    )
+
+            # asyncio.run() blocks this thread until listen_notifications exits
+            asyncio.run(listen_notifications(_on_wa_notification))
+            return
+
+        except Exception as e:
+            logging.debug(
+                f"WhatsAppIntelligence: notification listener failed "
+                f"({e}), falling back to title polling."
+            )
+
+        # ── Fallback: Chrome title polling ────────────────────────────────────
+        self.last_unread_count: int = 0
+        self.last_title: str = ""
+
+        logging.debug(
+            "WhatsAppIntelligence: using title-polling fallback (2s interval)."
+        )
+
+        while True:
+            try:
+                title = self._get_wa_window_title()
+
+                if not title or "WhatsApp" not in title:
+                    self.last_unread_count = 0
+                    self.last_title = ""
+                    time.sleep(self.POLL_INTERVAL_SECS)
+                    continue
+
+                if title != self.last_title:
+                    logging.debug(f"[WA] Title changed: {title!r}")
+
+                current_count = self._extract_unread_count(title)
+
+                if current_count > self.last_unread_count:
+                    new_msgs = current_count - self.last_unread_count
+                    sender   = self._extract_sender(title)
+                    logging.debug(
+                        f"[WA] +{new_msgs} new message(s) from {sender!r} "
+                        f"(total unread: {current_count})"
+                    )
+                    self.handle_new_message(sender, new_msgs)
+
+                elif current_count == 0 and self.last_unread_count > 0:
+                    logging.debug("[WA] All messages read — resetting count.")
+
+                self.last_unread_count = current_count
+                self.last_title = title
+
+            except Exception as e:
+                logging.debug(f"WhatsAppIntelligence monitor error: {e}")
+
+            time.sleep(self.POLL_INTERVAL_SECS)
 
     # ── Window title detection ────────────────────────────────────────────────
 
@@ -5622,189 +6518,6 @@ class WhatsAppIntelligence:
 
     # ── Unread chat scraping ──────────────────────────────────────────────────
 
-    @staticmethod
-    def get_unread_chats() -> list:
-        """Detect unread WhatsApp messages from the browser window title.
-
-        WhatsApp Web encodes the unread count in the tab title as "(N) WhatsApp".
-        We use PowerShell to read all Chrome tab titles via the window title API,
-        then parse the badge number.
-
-        Returns a list of dicts: [{"name": str, "message": str}]
-        The message text is not available from the title alone — we use a
-        placeholder that triggers the user to check manually, while still
-        giving the contact name when the chat is active.
-        """
-        chats = []
-        try:
-            title = WhatsAppIntelligence._get_wa_window_title()
-            if not title:
-                return []
-
-            count, contact = WhatsAppIntelligence._parse_unread_title(title)
-
-            if count > 0:
-                # We know there are unread messages.
-                # If a contact name is embedded in the title, use it.
-                # Otherwise use a generic sender label.
-                sender = contact if contact else "Someone"
-                chats.append({
-                    "name": sender,
-                    "message": f"[{count} unread message(s)]",
-                    "count": count,
-                })
-
-        except Exception as e:
-            logging.debug(f"WhatsAppIntelligence.get_unread_chats: {e}")
-
-        return chats
-
-    # ── Reply generation ──────────────────────────────────────────────────────
-
-    @staticmethod
-    def generate_reply(name: str, msg: str) -> str:
-        """Generate a short, casual AI reply suggestion (≤15 words).
-
-        Checks personalised quick-reply map first.
-        Falls back to ChatManager AI generation.
-        Returns None if generation fails.
-        """
-        # 1. Personalised quick reply
-        quick = WhatsAppIntelligence._PERSONAL_REPLIES.get(name.lower().strip())
-        if quick:
-            return quick
-
-        # 2. AI generation
-        prompt = (
-            f"Generate a short WhatsApp reply. "
-            f"Keep it casual, human, and under 15 words. "
-            f"Message: {msg}"
-        )
-        try:
-            reply = ChatManager.generate_ai_response(prompt)
-            if reply and len(reply.split()) <= 20:   # small buffer over 15
-                return reply.strip()
-            # Trim if too long
-            words = reply.split()[:15]
-            return " ".join(words)
-        except Exception as e:
-            logging.debug(f"WhatsAppIntelligence.generate_reply: {e}")
-            return None
-
-    # ── New message handler ───────────────────────────────────────────────────
-
-    @classmethod
-    def handle_new_message(cls, chat: dict):
-        """Notify user of a new message and set a pending reply suggestion."""
-        with cls._lock:
-            # Only 1 pending reply at a time
-            if cls._pending_reply is not None:
-                logging.debug("WhatsAppIntelligence: pending reply exists, skipping new message.")
-                return
-
-        name = chat.get("name", "Unknown")
-        msg  = chat.get("message", "")
-        count = chat.get("count", 1)
-
-        # Notify
-        if count > 1:
-            jarvis_say(f"{name} sent {count} new messages.", Colors.GREEN)
-        else:
-            jarvis_say(f"{name} sent you a message.", Colors.GREEN)
-
-        if not cls.PRIVACY_MODE and "[" not in msg:
-            # Only read aloud if it's actual text, not our placeholder
-            jarvis_say(f"They said: {msg}", Colors.CYAN)
-
-        # Generate suggestion
-        suggestion = cls.generate_reply(name, msg)
-
-        if suggestion:
-            with cls._lock:
-                cls._pending_reply = {"name": name, "message": suggestion}
-                cls._pending_timestamp = time.time()
-
-            jarvis_say(
-                f"Suggested reply to {name}: \"{suggestion}\"  —  say 'send it' to confirm.",
-                Colors.MAGENTA
-            )
-        else:
-            jarvis_say(
-                f"No reply suggestion available. Open WhatsApp to respond, Boss.",
-                Colors.YELLOW
-            )
-
-    # ── Confirmation handler ──────────────────────────────────────────────────
-
-    @classmethod
-    def handle_confirmation(cls, cmd_lower: str) -> bool:
-        """Intercept send/cancel commands for the pending reply.
-
-        Returns True if the command was consumed (caller should return early).
-        Returns False if the command is unrelated and should proceed normally.
-        """
-        SEND_PHRASES   = {"send it", "send reply", "yes send", "confirm send", "send now"}
-        CANCEL_PHRASES = {"cancel", "don't send", "discard", "no don't send", "cancel reply"}
-
-        # Check expiry first
-        with cls._lock:
-            if cls._pending_reply is not None:
-                age = time.time() - cls._pending_timestamp
-                if age > cls.REPLY_EXPIRY_SECS:
-                    cls._pending_reply = None
-                    jarvis_say(
-                        "The reply suggestion expired. Ask me again if you want to respond.",
-                        Colors.YELLOW
-                    )
-                    # Don't consume the command — let it route normally
-                    # (expiry message is just a side-effect)
-
-        if cmd_lower in SEND_PHRASES:
-            with cls._lock:
-                reply = cls._pending_reply
-                cls._pending_reply = None
-
-            if reply:
-                success, feedback = WhatsAppMessenger.send(reply["name"], reply["message"])
-                if success:
-                    jarvis_say("Message sent, Boss.", Colors.GREEN)
-                else:
-                    jarvis_say(f"Could not send — {feedback}", Colors.RED)
-            else:
-                jarvis_say("No pending reply to send, Boss.", Colors.YELLOW)
-            return True  # command consumed
-
-        if cmd_lower in CANCEL_PHRASES:
-            with cls._lock:
-                had_reply = cls._pending_reply is not None
-                cls._pending_reply = None
-
-            if had_reply:
-                jarvis_say("Reply cancelled, Boss.", Colors.YELLOW)
-            else:
-                jarvis_say("No pending reply to cancel, Boss.", Colors.YELLOW)
-            return True  # command consumed
-
-        return False  # not a confirmation command
-
-    # ── Background monitor ────────────────────────────────────────────────────
-
-    @classmethod
-    def monitor_loop(cls):
-        """Background thread: polls WhatsApp Web every 10 seconds for new messages."""
-        logging.debug("WhatsAppIntelligence: monitor started.")
-        while True:
-            try:
-                chats = cls.get_unread_chats()
-                for chat in chats:
-                    key = f"{chat['name']}:{chat['message']}"
-                    if key not in cls._seen:
-                        cls._seen.add(key)
-                        cls.handle_new_message(chat)
-            except Exception as e:
-                logging.debug(f"WhatsAppIntelligence monitor error: {e}")
-            time.sleep(cls.POLL_INTERVAL_SECS)
-
 
 class JarvisEngine:
     """# UPDATED: Coordinating engine with Hybrid AI Routing (Screen Tracking Disabled)."""
@@ -5818,6 +6531,8 @@ class JarvisEngine:
         self.current_context = "General"
         self.running = False
         self.routine_engine = RoutineEngine()  # # NEW
+        # Task reminder — pending deletion confirmation state
+        self._pending_task_delete: Optional[dict] = None  # {"id": int, "text": str}
         
         # # NEW: Handle daily start (behavior tracking)
         BehaviorTracker.handle_daily_start(self.memory)
@@ -5829,10 +6544,15 @@ class JarvisEngine:
         threading.Thread(target=FileOpener.build, daemon=True).start()
 
         # WhatsApp Message Intelligence — background monitor
+        self.whatsapp_intelligence = WhatsAppIntelligence()
         threading.Thread(
-            target=WhatsAppIntelligence.monitor_loop,
+            target=self.whatsapp_intelligence.monitor_loop,
             daemon=True
         ).start()
+
+        # Persistent HUD — start once, stays open for the session
+        shared_hud.show_persistent()
+        shared_hud.set_command_callback(self.handle_command)
 
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
@@ -5843,6 +6563,24 @@ class JarvisEngine:
         # =======================================================================
         if WhatsAppIntelligence.handle_confirmation(cmd_lower):
             return
+
+        # =======================================================================
+        # LAYER -1c: TASK DELETION CONFIRMATION
+        # =======================================================================
+        if self._pending_task_delete is not None:
+            if cmd_lower in ("yes", "yeah", "yep", "confirm", "do it", "sure"):
+                task = self._pending_task_delete
+                TaskReminder.delete_task_by_id(self.memory, task["id"])
+                self._pending_task_delete = None
+                jarvis_say("Task deleted successfully, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "delete_task", "task_id": task["id"], "success": True})
+                return
+            elif cmd_lower in ("no", "nope", "cancel", "keep it", "don't", "dont"):
+                self._pending_task_delete = None
+                jarvis_say("Alright, task kept, Boss.", Colors.YELLOW)
+                return
+            # Any other input — fall through and clear the pending state
+            self._pending_task_delete = None
 
         # =======================================================================
         # LAYER -1b: YOUTUBE "PLAY IT" (intercept before everything)
@@ -5868,6 +6606,89 @@ class JarvisEngine:
         if self.memory:
             self.memory.last_command = command
             self.memory.save_memory()
+
+        # -- Task Reminder System ----------------------------------------------
+
+        # "set tasks for tomorrow / today / DD-MM-YYYY"
+        _set_task_triggers = ("set tasks for", "set task for", "add tasks for", "add task for")
+        if any(cmd_lower.startswith(t) for t in _set_task_triggers):
+            # Extract date portion
+            for trigger in _set_task_triggers:
+                if cmd_lower.startswith(trigger):
+                    raw_date = cmd_lower[len(trigger):].strip()
+                    break
+            date_str = TaskReminder.parse_date(raw_date)
+            if not date_str:
+                jarvis_say("Invalid date format, Boss. Try: set tasks for tomorrow, today, or DD-MM-YYYY.", Colors.RED)
+                return
+
+            # Human-readable label for feedback
+            today_str = BehaviorTracker.get_today_date()
+            from datetime import timedelta
+            tomorrow_str = (datetime.strptime(today_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+            if date_str == today_str:
+                date_label = "today"
+            elif date_str == tomorrow_str:
+                date_label = "tomorrow"
+            else:
+                # Display as DD-MM-YYYY
+                d = datetime.strptime(date_str, "%Y-%m-%d")
+                date_label = d.strftime("%d-%m-%Y")
+
+            jarvis_say(f"Alright Boss. Enter tasks one by one. Say \"done\" when finished.", Colors.CYAN)
+
+            tasks_text = []
+            task_num = 1
+            while True:
+                raw = live_input(f"  {Colors.YELLOW}Task {task_num} > {Colors.END}").strip()
+                if not raw:
+                    continue
+                if raw.lower() == "done":
+                    break
+                tasks_text.append(raw)
+                print(f"  {Colors.GREEN}✓ Added: {raw}{Colors.END}")
+                task_num += 1
+
+            if tasks_text:
+                count = TaskReminder.add_tasks(self.memory, tasks_text, date_str)
+                jarvis_say(
+                    f"Done Boss. {count} task{'s' if count != 1 else ''} scheduled for {date_label}. "
+                    f"I will remind you {'tomorrow' if date_label == 'tomorrow' else 'on ' + date_label if date_label not in ('today',) else 'today'}.",
+                    Colors.GREEN
+                )
+                JarvisLogger.log_action({"intent": "set_tasks", "date": date_str, "count": count, "success": True})
+            else:
+                jarvis_say("No tasks recorded, Boss.", Colors.YELLOW)
+            return
+
+        # "show tasks" / "list tasks" / "my tasks"
+        if cmd_lower in ("show tasks", "list tasks", "my tasks", "show my tasks",
+                         "pending tasks", "what are my tasks", "tasks"):
+            pending = TaskReminder.get_pending_tasks(self.memory)
+            if not pending:
+                jarvis_say("No pending tasks for today, Boss.", Colors.CYAN)
+            else:
+                TaskReminder.announce_pending_tasks(self.memory)
+            return
+
+        # "task N is done" / "task-N is done" / "task N done" / "mark task N done"
+        _task_done_match = re.match(
+            r'(?:mark\s+)?task[\s\-](\d+)(?:\s+is)?\s+done', cmd_lower
+        )
+        if _task_done_match:
+            idx = int(_task_done_match.group(1))
+            pending = TaskReminder.get_pending_tasks(self.memory)
+            if idx < 1 or idx > len(pending):
+                jarvis_say("I couldn't find that task, Boss.", Colors.RED)
+                return
+            task = pending[idx - 1]
+            # Ask for confirmation before deleting
+            self._pending_task_delete = {"id": task["id"], "text": task["text"]}
+            jarvis_say(
+                f"So Boss, \"{task['text']}\" is done, right? Should I remove it from task reminders?",
+                Colors.CYAN
+            )
+            return
 
         # -- Routine Engine ----------------------------------------------------
         if cmd_lower.startswith("set routine"):
@@ -6362,16 +7183,20 @@ if __name__ == "__main__":
     jarvis = JarvisEngine()
     jarvis.start()
 
-    # NEW: Enhanced Startup Sequence
-    greeting = SystemActions.get_startup_greeting()
-    print("\n" + "="*50)
-    print(f"  {Colors.CYAN}{Colors.BOLD}{greeting}{Colors.END}")
-    print(f"  {Colors.YELLOW}{datetime.now().strftime('%A, %B %d | %I:%M %p')}{Colors.END}")
-    print("="*50)
-    print(f"  STATUS: {Colors.GREEN}{Colors.BOLD}SYSTEM ONLINE{Colors.END}")
-    print("="*50 + "\n")
-    # Speak greeting synchronously, pause 1 second, then say "System Online."
-    def _startup_voice():
+    # ── STEP 1: Boot UI — always runs first ───────────────────────────────────
+    def startup_sequence():
+        """Display the boot greeting block and speak it. Always runs before briefing."""
+        greeting = SystemActions.get_startup_greeting()
+
+        print("\n" + "=" * 50)
+        print(f"  {Colors.CYAN}{Colors.BOLD}{greeting}{Colors.END}")
+        print(f"  {Colors.YELLOW}{datetime.now().strftime('%A, %B %d  |  %I:%M %p')}{Colors.END}")
+        print("=" * 50)
+        print(f"  STATUS: {Colors.GREEN}{Colors.BOLD}SYSTEM ONLINE{Colors.END}")
+        print("=" * 50 + "\n")
+
+        # Speak greeting + "System Online" synchronously so voice finishes
+        # before the briefing begins
         safe_greeting = greeting.replace('"', "'")
         ps = (
             'Add-Type -AssemblyName System.Speech; '
@@ -6388,7 +7213,47 @@ if __name__ == "__main__":
             )
         except Exception:
             pass
-    threading.Thread(target=_startup_voice, daemon=True).start()
+
+    # ── STEP 2: Offline catch-up — new videos since last session ─────────────
+    def run_youtube_catchup():
+        """Check for videos uploaded while JARVIS was offline. Runs before briefing."""
+        if jarvis.memory.youtube_channels:
+            new_videos = YouTubeSubscriptions.check_new_uploads(jarvis.memory)
+            YouTubeSubscriptions.notify_new_videos(new_videos, startup=True)
+            YouTubeSubscriptions.update_memory(jarvis.memory)
+
+    # ── STEP 3: Briefing — runs only after boot UI + catch-up are done ───────
+    def run_briefing():
+        """Deliver the daily briefing. Runs at most once per calendar day.
+
+        Gates on memory.last_briefing_date so restarting JARVIS multiple
+        times in the same day never re-runs the briefing after the first time.
+        """
+        today = BehaviorTracker.get_today_date()
+        if jarvis.memory.last_briefing_date == today:
+            logging.debug("Briefing already delivered today — skipping.")
+            return
+        # Mark BEFORE running so a crash mid-briefing doesn't cause a repeat
+        jarvis.memory.last_briefing_date = today
+        jarvis.memory.save_memory()
+        time.sleep(1.0)   # brief pause for realism before briefing starts
+        daily_briefing(jarvis.memory)
+        # Announce any pending tasks after the briefing
+        TaskReminder.announce_pending_tasks(jarvis.memory)
+
+    # ── Execute in strict order: boot UI → catch-up → briefing ───────────────
+    startup_sequence()
+    run_youtube_catchup()
+    run_briefing()
+
+    # ── STEP 4: Start real-time background watcher ────────────────────────────
+    if jarvis.memory.youtube_channels:
+        threading.Thread(
+            target=YouTubeSubscriptions.youtube_watcher,
+            args=(jarvis.memory,),
+            daemon=True
+        ).start()
+        logging.debug("YouTubeSubscriptions: real-time watcher thread started.")
     
     try:
         while True:

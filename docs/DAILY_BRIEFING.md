@@ -22,7 +22,14 @@ JARVIS: Trending right now:
         IPL 2026 playoffs, Budget 2026, AI regulation bill...
 
 JARVIS: That's your briefing for today, Sir. Ready when you are.
+
+JARVIS: Boss, you have 3 pending tasks today:
+  1. work on remonk reminder
+  2. practice maths
+  3. solve data analytics questions
 ```
+
+The task announcement runs immediately after the briefing. If there are no pending tasks, JARVIS stays silent.
 
 ---
 
@@ -141,9 +148,11 @@ The daily briefing is part of the first-launch sequence managed by `BehaviorTrac
 2. `start_time_analysis()` — early/late/on-time feedback
 3. `daily_insight()` — preferred browser, total songs, favourite track
 4. `daily_briefing()` — weather, news, trending ← this feature
+5. `TaskReminder.announce_pending_tasks()` — pending task list ← runs after briefing
 
 ---
 
 **See also:**
 - [Behavior Tracking](BEHAVIOR_TRACKING.md) — Full first-launch sequence
 - [Architecture](ARCHITECTURE.md) — SearchManager and real-time data flow
+- [Task Reminder](TASK_REMINDER.md) — Pending task announcement after briefing

@@ -51,11 +51,19 @@ Automatic morning briefing on first launch of the day.
 - YouTube subscription updates
 - Runs once per day, terminal + voice only
 
+#### [Task Reminder](TASK_REMINDER.md)
+Persistent daily task reminder system.
+- Set tasks for today, tomorrow, or any date (DD-MM-YYYY)
+- Announced automatically after the daily briefing
+- Incomplete tasks roll over to the next day automatically
+- Conversational completion: "task 1 is done" → confirmation → deleted
+
 #### [YouTube Subscriptions](YOUTUBE_SUBSCRIPTIONS.md)
-New video alerts from subscribed YouTube channels on first launch.
-- Announces up to 3 unseen videos
+New video alerts from subscribed YouTube channels — startup + background polling.
+- RSS feeds via `feedparser` — no API key, no quota
+- `RSSextractor.py` tool to get channel IDs from any YouTube URL
+- Announces up to 3 unseen videos per cycle
 - Say `play it` to open the first one
-- Requires YouTube Data API v3 key
 
 #### [Translation](TRANSLATION.md)
 Translate text between 60+ languages.
@@ -97,6 +105,9 @@ Priority system for command routing and execution.
 
 #### [Voice & Rate Limiting](VOICE_AND_RATE_LIMITING.md)
 Voice output/input, mute/unmute, rate limiting, adaptive learning.
+
+#### [Screenshot](SCREENSHOT.md)
+Capture the full screen on command — HUD excluded, timestamp filename, auto-saved.
 
 ---
 
@@ -188,6 +199,14 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 > schedule activate work mode weekdays at 9:00
 ```
 
+**Set and track daily tasks**
+→ [Task Reminder](TASK_REMINDER.md)
+```
+> set tasks for tomorrow
+> show tasks
+> task 1 is done
+```
+
 **Control voice output**
 → [Voice & Rate Limiting](VOICE_AND_RATE_LIMITING.md)
 ```
@@ -214,6 +233,9 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | Data analysis | `analyze <file.csv>` | Yes | Yes |
 | Info query | `ipl score today` | Yes | Yes |
 | Daily briefing | Auto on first launch | Yes | Yes |
+| Task reminder | Auto after briefing + `set tasks for` | No | No |
+| YouTube subscriptions | Auto on startup + every 30 min | No | **No** |
+| Screenshot | `take screenshot` / `capture screen` | No | No |
 | Routines | `set/activate routine` | No | No |
 | Scheduling | `schedule <cmd> <day> <time>` | No | No |
 | Suggestions | Auto after every command | No | No |
@@ -265,13 +287,15 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | [REPLY_SYSTEM.md](REPLY_SYSTEM.md) | WhatsApp and messaging |
 | [ROUTINES.md](ROUTINES.md) | Named command sequences |
 | [SCHEDULING.md](SCHEDULING.md) | Windows Task Scheduler integration |
+| [SCREENSHOT.md](SCREENSHOT.md) | Screen capture with HUD exclusion |
 | [SUGGESTION_ENGINE.md](SUGGESTION_ENGINE.md) | Post-execution behavior suggestions |
+| [TASK_REMINDER.md](TASK_REMINDER.md) | Persistent daily task reminders with rollover |
 | [TRANSLATION.md](TRANSLATION.md) | Multi-language translation |
 | [VOICE_AND_RATE_LIMITING.md](VOICE_AND_RATE_LIMITING.md) | Voice I/O, mute, rate limits |
 | [YOUTUBE_SUBSCRIPTIONS.md](YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription video updates |
 
 ---
 
-**Last updated:** 2026-05-04
-**Total docs:** 18 files
+**Last updated:** 2026-05-07
+**Total docs:** 19 files
 **Coverage:** All features documented

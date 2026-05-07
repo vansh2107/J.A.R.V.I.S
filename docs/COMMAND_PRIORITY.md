@@ -18,11 +18,20 @@ USER INPUT
 │ • Expiry check (60s)                    │
 │ • Intercepts BEFORE everything else     │
 └─────────────────────────────────────────┘
-    ↓ [only if not a confirmation command]
+    ↓ [only if not a WA confirmation]
+┌─────────────────────────────────────────┐
+│ LAYER -1c: TASK DELETION CONFIRMATION   │
+│ • "yes" / "yeah" / "confirm"            │
+│ • "no" / "cancel" / "keep it"           │
+│ • Resolves pending task delete          │
+│ • Intercepts before Layer 0             │
+└─────────────────────────────────────────┘
+    ↓ [only if not a task confirmation]
 ┌─────────────────────────────────────────┐
 │ LAYER 0: SPECIAL COMMANDS               │
 │ • Logout phrases                        │
-│ • System commands                       │
+│ • Task reminder commands                │
+│ • Routine / Scheduler commands          │
 └─────────────────────────────────────────┘
     ↓
 ┌─────────────────────────────────────────┐
@@ -156,6 +165,9 @@ MANUAL_KEYWORDS = (
     # Messaging
     "reply", "send message", "whatsapp",
     
+    # Screenshot
+    "screenshot", "take screenshot", "capture screen",
+    
     # Misc
     "voice", "hi", "hello", "hey", "greetings"
 )
@@ -169,6 +181,7 @@ These go through the AI router and are handled in `ActionExecutor.execute()`:
 |--------|----------------|---------|
 | `translate` | "translate hello to hindi" | `TranslationEngine.translate()` |
 | `analyze_data` | "analyze sales.csv" | `DataAnalyzer` pipeline |
+| `screenshot` | "take screenshot" | `_take_screenshot()` |
 | `get_weather` | "weather in mumbai" | `SystemActions.get_weather_info()` |
 | `get_system_info` | "what time is it" | `SystemActions.get_time_info()` |
 | `information_query` | "ipl score today" | `QueryAutomation` + `SearchManager` |
@@ -189,6 +202,7 @@ These go through the AI router and are handled in `ActionExecutor.execute()`:
 | `latest video of pahul walia` | ✅ AI or search | ✅ AI routing | ✅ VERIFIED |
 | `open instagram app` | ✅ Opens app | ✅ Manual execution | ✅ VERIFIED |
 | `pause` | ✅ Pauses playback | ✅ Manual execution | ✅ VERIFIED |
+| `take screenshot` | ✅ Captures screen | ✅ Manual execution | ✅ VERIFIED |
 
 **Test Results:** All 10 test cases passed ✅  
 **Test Script:** `test_media_priority.py`  

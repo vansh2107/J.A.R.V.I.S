@@ -211,58 +211,75 @@ These are intercepted at **Layer -1** — before logout detection, before routin
 
 ### Detection Method
 
-WhatsApp Web encodes the unread count in the Chrome tab title:
+JARVIS uses the **Windows Notification Listener API** (`winsdk`) as the primary detection method, with Chrome title polling as an automatic fallback.
+
+#### Primary: Windows Notification Listener
+
+| Property | Detail |
+|----------|--------|
+| Library | `winsdk` — `UserNotificationListener` |
+| Latency | ~0–1 second (event-driven, no polling) |
+| Works when | Chrome minimised, background, any state |
+| Reads | Sender name + full message text from toast |
+| Requires | Windows 10 1803+, notification access granted |
+
+On first run, Windows shows a one-time consent prompt. Once granted, JARVIS receives a `notification_changed` event the instant a WhatsApp toast appears.
+
+#### Fallback: Chrome Title Polling
+
+If `winsdk` is unavailable or access is denied, JARVIS falls back to reading the Chrome window title every 2 seconds:
 
 | Title format | Meaning |
 |-------------|---------|
 | `(3) WhatsApp` | 3 unread messages, sender unknown |
 | `(2) Adish - WhatsApp` | 2 unread from Adish (chat is active) |
 | `WhatsApp` | No unread |
-| `Adish - WhatsApp` | Chat open, no new messages |
 
-JARVIS reads this title every 10 seconds via `win32gui.EnumWindows` — no browser automation, no DOM scraping, no extra dependencies.
+Uses count-delta detection — fires only when the unread count increases, resets cleanly when messages are read.
 
 ### Architecture
 
 ```
-Background thread (every 10s)
+JarvisEngine.__init__()
+  → self.whatsapp_intelligence = WhatsAppIntelligence()
+  → threading.Thread(target=monitor_loop, daemon=True).start()
     ↓
-WhatsAppIntelligence.get_unread_chats()
-  → win32gui scans all visible windows
-  → finds title containing "WhatsApp"
-  → parses "(N)" badge from title
+monitor_loop() tries notification listener first:
     ↓
-New message? (not in _seen set)
-    ↓
-WhatsAppIntelligence.handle_new_message(chat)
-  → Is there already a pending reply? → skip
-  → jarvis_say("{name} sent a message.")
-  → jarvis_say("They said: {msg}")  ← skipped in PRIVACY_MODE
-  → generate_reply(name, msg)
-      → check _PERSONAL_REPLIES dict first
-      → fallback: ChatManager.generate_ai_response()
-  → set _pending_reply + _pending_timestamp
-  → jarvis_say("Suggested reply: ... say 'send it' to confirm.")
+whatsapp_listener.listen_notifications(callback)
+  → UserNotificationListener.current
+  → request_access_async() → ALLOWED?
+      ├─ YES → register notification_changed event
+      │        scan existing notifications (initial pass)
+      │        wait for change event (or 5s timeout)
+      │        on change → scan → find new WhatsApp toasts
+      │            → extract sender + message from ToastGeneric binding
+      │            → callback(sender, message)
+      │                → handle_new_message(sender, message)
+      │                    → pending reply check (1 at a time)
+      │                    → jarvis_say("{sender} sent you a message.")
+      │                    → jarvis_say("They said: {message}")
+      │                    → generate_reply(sender, message)
+      │                    → set _pending_reply + _pending_timestamp
+      │                    → jarvis_say("Suggested reply: ...")
+      └─ NO  → fall back to title polling (2s interval)
     ↓
 User types "send it"
     ↓
-Layer -1 intercept in handle_command()
-  → WhatsAppIntelligence.handle_confirmation(cmd)
-  → expiry check (60 seconds)
-  → WhatsAppMessenger.send(name, message)  ← existing verified sender
-  → clear _pending_reply
+Layer -1: handle_confirmation("send it") → True (consumed)
+  → expiry check (60s)
+  → WhatsAppMessenger.send(name, message)
+  → _pending_reply = None
 ```
 
-### Safety Rules
+### Limitations
 
-| Rule | Detail |
-|------|--------|
-| No auto-send | Every reply requires explicit confirmation |
-| One pending at a time | New messages ignored until current reply is resolved |
-| 60-second expiry | Pending reply auto-clears after 60s |
-| Contact verification | Uses `WhatsAppMessenger.send()` which verifies header ≥ 55% match |
-| Thread-safe | `threading.Lock` protects `_pending_reply` state |
-| Silent on no WA | If WhatsApp Web isn't open, monitor silently retries next cycle |
+| Limitation | Detail |
+|-----------|--------|
+| Grouped notifications | WhatsApp may send "3 new messages" instead of individual texts |
+| Dismissed toasts | Once dismissed from Action Center, content cannot be retrieved |
+| Chrome Web vs App | Works for both WhatsApp Web (Chrome) and WhatsApp Desktop app |
+| Message content | Only available via notification — JARVIS cannot read chat history |
 
 ### Personalised Quick Replies
 
@@ -292,15 +309,17 @@ WhatsAppIntelligence.PRIVACY_MODE = True
 |---------|---------|-------------|
 | `PRIVACY_MODE` | `False` | Suppress reading message text aloud |
 | `REPLY_EXPIRY_SECS` | `60` | Seconds before pending reply expires |
-| `POLL_INTERVAL_SECS` | `10` | How often to check for new messages |
-| `_PERSONAL_REPLIES` | `{mishwa, adish}` | Contact-specific quick replies |
+| `POLL_INTERVAL_SECS` | `2` | Fallback polling interval (used only if winsdk unavailable) |
+| `_PERSONAL_REPLIES` | `{mishwa, adish}` | Contact-specific quick replies (skip AI) |
 
 ### Failure Handling
 
 | Failure | Behaviour |
 |---------|-----------|
-| WhatsApp Web not open | Silent retry next poll cycle |
-| No unread badge in title | Nothing happens |
+| `winsdk` not installed | Auto-falls back to title polling |
+| Notification access denied | Auto-falls back to title polling |
+| WhatsApp Web not open (polling) | Resets count, retries next cycle |
+| Grouped notification ("3 new messages") | Notifies with count, generates generic reply |
 | AI reply generation fails | Notify only, no suggestion |
 | Send fails (contact mismatch) | Error message, pending cleared |
 | Reply expired | Cleared silently, message shown on next command |
@@ -309,6 +328,7 @@ WhatsAppIntelligence.PRIVACY_MODE = True
 
 | Component | Location |
 |-----------|----------|
+| `whatsapp_listener.py` | Project root — Windows Notification Listener |
 | `WhatsAppIntelligence` class | `jarvis.py` — before `JarvisEngine` |
 | Monitor thread launch | `JarvisEngine.__init__()` |
 | Confirmation intercept | `JarvisEngine.handle_command()` — Layer -1 |

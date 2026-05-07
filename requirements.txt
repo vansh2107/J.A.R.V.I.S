@@ -20,5 +20,15 @@ python-dotenv>=1.0.0
 # Web Scraping (for search features)
 beautifulsoup4>=4.12.0
 
+# YouTube RSS feed parsing (no API key required)
+feedparser==6.0.11
+
+# Windows Notification Listener (WhatsApp real-time detection)
+# Primary: winrt (modern, actively maintained)
+winrt-Windows.UI.Notifications==3.2.1
+winrt-Windows.UI.Notifications.Management==3.2.1
+# Fallback: winsdk (older, kept for compatibility)
+winsdk>=1.0.0b10
+
 # Scheduling (if needed)
 schedule>=1.2.0

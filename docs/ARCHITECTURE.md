@@ -14,9 +14,15 @@ LAYER -1b: YOUTUBE "PLAY IT"
   • "play it" / "play the video" / "open it" etc.
   • Opens first pending subscription video
   • Returns immediately if consumed
+    ↓
+LAYER -1c: TASK DELETION CONFIRMATION
+  • "yes" / "no" / "cancel" etc.
+  • Resolves pending task delete after "task N is done"
+  • Returns immediately if consumed
     ↓ [only if not a confirmation]
 LAYER 0: SPECIAL COMMANDS
   • Logout phrases → end-of-day tracking
+  • Task reminder (set tasks / show tasks / task N is done)
   • Routine management (set/activate/list/delete/edit)
   • Scheduler (schedule/list scheduled/delete scheduled)
   • Fast chat (greetings)
@@ -27,6 +33,7 @@ LAYER 1: MANUAL COMMAND DETECTION  ← highest priority, no AI
   • pause / resume / next / previous / skip
   • mute / unmute / volume
   • reply / send message / whatsapp
+  • screenshot / take screenshot / capture screen
     ↓ [only if not manual]
 LAYER 1.5: SEARCH INTERCEPT
   • Real-time keywords (news, latest, score, price…)
@@ -56,6 +63,7 @@ POST-EXECUTION
          │
          ├── BehaviorTracker      — daily start/end, usage tracking
          │       └── daily_briefing()  — weather + news + trending
+         │                └── TaskReminder.announce_pending_tasks()  — pending tasks after briefing
          │
          ├── IntentRouter         — AI classification (Groq/Grok)
          │       └── _ollama_fallback()  — local TinyLlama fallback
@@ -83,21 +91,34 @@ POST-EXECUTION
          ├── WhatsAppMessenger    — WhatsApp Web send automation
          │
          ├── WhatsAppIntelligence — background message monitor + AI reply
-         │       ├── monitor_loop()       — daemon thread, polls every 10s
-         │       ├── get_unread_chats()   — win32gui title badge detection
-         │       ├── handle_new_message() — notify + suggest reply
-         │       ├── generate_reply()     — personal dict → AI fallback
-         │       └── handle_confirmation()— "send it" / "cancel" intercept
+         │       ├── monitor_loop()        — instance method, daemon thread
+         │       ├── _on_wa_notification() — winsdk callback: print + speak + suggest
+         │       ├── handle_new_message()  — title-polling fallback handler
+         │       ├── generate_reply()      — personal dict → AI fallback
+         │       └── handle_confirmation() — "send it" / "cancel" intercept
          │
          ├── TranslationEngine    — Google Translate (no key)
          │
          ├── DataAnalyzer         — CSV/Excel analysis + chart + prediction
          │
+         ├── ScreenshotCapture    — _take_screenshot() module-level helper
+         │       ├── shared_hud.root.withdraw()   — hide HUD before capture
+         │       ├── pyautogui.screenshot()        — full-screen capture
+         │       ├── shared_hud.root.deiconify()  — restore HUD (always)
+         │       └── saves to screenshots/screenshot_YYYY-MM-DD_HH-MM-SS.png
+         │
          ├── YouTubeSubscriptions — daily subscription video updates
          │
-         ├── SuggestionEngine     — post-execution behavior suggestions
+         ├── SuggestionEngine     — post-execution hybrid AI + rule suggestions
          │
          ├── RoutineEngine        — named command sequences
+         │
+         ├── TaskReminder         — persistent daily task reminders
+         │       ├── add_tasks()              — store tasks in memory.json
+         │       ├── get_pending_tasks()      — rollover: date <= today + incomplete
+         │       ├── complete_task_by_index() — mark done by display index
+         │       ├── delete_task_by_id()      — permanent removal
+         │       └── announce_pending_tasks() — silent if none, overdue marker
          │
          ├── SchedulerEngine      — Windows Task Scheduler integration
          │
@@ -109,7 +130,16 @@ POST-EXECUTION
          │
          ├── JarvisLearner        — adaptive preference updates
          │
-         └── JarvisHUD            — floating status overlay (jarvis_hud.py)
+         ├── JarvisHUD            — persistent always-on HUD widget (jarvis_hud.py)
+         │       ├── show_persistent()         — starts once at JARVIS startup
+         │       ├── activate()                — expand to active state (380×420)
+         │       ├── close()                   — collapse to idle (380×220), no destroy
+         │       ├── force_close()             — actually destroys the window
+         │       ├── hide_for_screenshot()     — withdraw() for screenshot capture
+         │       ├── restore_after_screenshot()— deiconify() after capture
+         │       └── set_command_callback()    — routes HUD input to handle_command()
+         │
+         └── whatsapp_listener    — winsdk toast notification reader (whatsapp_listener.py)
 ```
 
 ---
@@ -177,29 +207,38 @@ JarvisLearner.update_preferences_from_logs()  (1-in-3)
 ## Data Flow: WhatsApp Intelligence
 
 ```
-Background thread (every 10s)
+JarvisEngine.__init__()
+  → self.whatsapp_intelligence = WhatsAppIntelligence()
+  → threading.Thread(target=monitor_loop, daemon=True).start()
     ↓
-WhatsAppIntelligence.get_unread_chats()
-  → win32gui.EnumWindows → find title containing "WhatsApp"
-  → parse "(N) WhatsApp" or "(N) Adish - WhatsApp"
-  → returns [{"name": "Adish", "message": "[3 unread]", "count": 3}]
+monitor_loop() — tries winsdk notification listener first:
     ↓
-key = "Adish:[3 unread]" not in _seen → new message
-    ↓
-handle_new_message(chat)
-  → _pending_reply is None? → proceed
-  → jarvis_say("Adish sent 3 new messages.")
-  → generate_reply("Adish", ...)
-      → _PERSONAL_REPLIES.get("adish") → "bhai aa ja 😂"
-  → _pending_reply = {"name": "Adish", "message": "bhai aa ja 😂"}
-  → _pending_timestamp = time.time()
-  → jarvis_say('Suggested reply: "bhai aa ja 😂" — say "send it" to confirm.')
+whatsapp_listener.listen_notifications(callback)
+  → UserNotificationListener.current.request_access_async()
+      ├─ ALLOWED → poll get_notifications_async(TOAST) every 1s
+      │            filter app name contains "whatsapp"
+      │            extract texts via ToastGeneric binding
+      │            _parse_notification(texts):
+      │              direct: texts[0]=sender, texts[1]=message
+      │              group:  texts[0]=group, texts[1]="Sender: msg"
+      │            dedup by notification ID + (sender, message) deque
+      │            → callback(sender, message)
+      │                → _on_wa_notification(sender, message)
+      │                    → print announce to terminal (GREEN)
+      │                    → threading.Thread(target=speak, ...) — non-blocking
+      │                    → generate_reply(sender, message)
+      │                    → set _pending_reply + _pending_timestamp
+      │                    → print suggestion (MAGENTA) + speak in thread
+      └─ DENIED → fall back to Chrome title polling (2s interval)
+                  _extract_unread_count(title) — count-delta detection
+                  fires only when count INCREASES
+                  resets when count drops to 0
     ↓
 User types "send it"
     ↓
 Layer -1: handle_confirmation("send it") → True (consumed)
-  → expiry check: age < 60s ✅
-  → WhatsAppMessenger.send("Adish", "bhai aa ja 😂")
+  → expiry check (60s)
+  → WhatsAppMessenger.send(name, message)
       → contact verification ≥ 55% fuzzy match
       → coordinate-based message box click
       → clipboard paste + Enter
@@ -209,7 +248,37 @@ Layer -1: handle_confirmation("send it") → True (consumed)
 
 ---
 
-## Data Flow: WhatsApp Send (manual command)
+## Data Flow: JarvisHUD (Persistent Widget)
+
+```
+JarvisEngine.__init__()
+  → shared_hud.show_persistent()   — starts Tk thread once, stays open
+  → shared_hud.set_command_callback(self.handle_command)
+    ↓
+jarvis_hud.py — Tk thread running mainloop()
+  Idle state (380×220):
+    • Arc reactor animation
+    • Clock, JARVIS label, STANDBY badge
+    • Command input bar at bottom
+    • hud_position.json loaded → window placed at saved position
+    ↓
+User types in HUD command input → presses Enter
+  → set_command_callback fires handle_command(text) in daemon thread
+    ↓
+During query automation:
+  shared_hud.activate(query, platforms)  → expands to 380×420
+  shared_hud.update_status("SCANNING")
+  shared_hud.set_progress(50)
+  shared_hud.update_answer(result)
+  shared_hud.close(delay=5.0)           → collapses back to idle after 5s
+    ↓
+Drag:
+  ButtonPress-1 on canvas/root → _on_drag_start (stores x_root, y_root)
+  B1-Motion → _on_drag_motion (delta from x_root, clamp to screen)
+  ButtonRelease-1 → _on_drag_end (saves position to hud_position.json)
+```
+
+---
 
 ```
 User: "translate hello to hindi"
@@ -249,6 +318,32 @@ ActionExecutor.execute()
 
 ---
 
+## Data Flow: Screenshot
+
+```
+User: "take screenshot"
+    ↓
+LAYER 1: starts with "take screenshot" → is_manual_command = True
+    ↓
+ActionExecutor.execute_manual()
+  → _SCREENSHOT_TRIGGERS match → _take_screenshot(command)
+      │
+      ├─ shared_hud.root.withdraw()       — hide HUD
+      ├─ shared_hud.root.update_idletasks() — flush Tk event queue
+      ├─ time.sleep(0.15)                 — wait for compositor
+      ├─ pyautogui.screenshot()           — capture full screen (HUD excluded)
+      ├─ shared_hud.root.deiconify()      — restore HUD (always, even on failure)
+      ├─ os.makedirs("screenshots/", exist_ok=True)
+      ├─ screenshot.save("screenshots/screenshot_YYYY-MM-DD_HH-MM-SS.png")
+      └─ jarvis_say("Screenshot captured, Boss. Saved as ...")
+    ↓
+JarvisLogger.log_action({ intent: "screenshot", file: filepath, success: True })
+```
+
+Also reachable via AI routing when `intent == "screenshot"` is returned by IntentRouter.
+
+---
+
 ## Data Flow: Daily Briefing
 
 ```
@@ -259,6 +354,8 @@ BehaviorTracker.handle_daily_start(memory)
   → Set last_active_date = today, save
   → start_time_analysis()
   → daily_insight()
+    ↓
+run_briefing()  [in main()]
   → daily_briefing()
       ├── SearchManager.answer_with_realtime("weather today Ahmedabad")
       ├── SearchManager.answer_with_realtime("latest news India today")
@@ -269,6 +366,11 @@ BehaviorTracker.handle_daily_start(memory)
               → announce up to 3 new videos
               → mark_seen(memory, all_videos)
               → _pending_videos = new_videos[:3]
+  → TaskReminder.announce_pending_tasks(memory)
+      → get_pending_tasks(): date <= today AND completed=false
+      → sorted: oldest date first, then by id
+      → silent if no pending tasks
+      → prints numbered list with [overdue] marker for past dates
 ```
 
 ---
@@ -291,10 +393,17 @@ open_app(target)
 
 ---
 
-## Close App Intent Detection
+## Close App Resolution (Manual & AI)
 
 ```
-close_app(target)
+Manual Close Command ("close x")
+    │
+    ├─ target = "tab" / "this tab" → pyautogui ctrl+w
+    ├─ target in WEB_APPS          → gw.getWindowsWithTitle(target).close()
+    ├─ target fallback             → os.system(taskkill)
+    └─ target = None               → SystemActions.close_app(None)
+
+SystemActions.close_app(target) (AI Routed)
     │
     ├─ "tab" / "this tab" / "current tab" → _close_tab_only()
     ├─ "browser" / "app" / "application"  → _close_app_only()
@@ -325,7 +434,16 @@ close_app(target)
   "music_preferences": { "song_name": count },
   "browser_usage": { "browser_name": count },
   "app_usage": { "app_name": count },
-  "command_frequency": { "command_text": count }
+  "command_frequency": { "command_text": count },
+  "tasks": [
+    {
+      "id": 1,
+      "text": "practice maths",
+      "date": "YYYY-MM-DD",
+      "completed": false,
+      "created_at": "YYYY-MM-DD HH:MM:SS"
+    }
+  ]
 }
 ```
 
@@ -362,4 +480,4 @@ python jarvis.py --run "play lofi"
 
 ---
 
-**Last updated:** 2026-05-04
+**Last updated:** 2026-05-07

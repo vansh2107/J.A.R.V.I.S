@@ -377,6 +377,25 @@ JARVIS: Voice restored, Boss.
 
 ---
 
+## Screenshot
+
+```
+> take screenshot
+JARVIS: Screenshot captured, Boss. Saved as screenshot_2026-05-06_14-32-11.png
+[HUD hidden → screen captured → HUD restored → file saved to screenshots/]
+
+> capture screen
+JARVIS: Screenshot captured, Boss. Saved as screenshot_2026-05-06_14-33-05.png
+
+> screenshot this
+JARVIS: Screenshot captured, Boss. Saved as screenshot_2026-05-06_14-34-22.png
+```
+
+The JARVIS HUD overlay is automatically excluded from every screenshot.  
+Files are saved in `screenshots/` with timestamp filenames.
+
+---
+
 ## Behavior & Daily Briefing
 
 ```
@@ -389,11 +408,75 @@ JARVIS: Good to see you, Sir. Here's your daily briefing.
 JARVIS: Hot and sunny in Ahmedabad, 38°C...
 JARVIS: Here are the latest updates: ...
 JARVIS: Trending right now: IPL 2026 playoffs...
+JARVIS: Boss, you have 2 pending tasks today:
+  1. [overdue] finish project report
+  2. practice maths
 
 [Logout]
 > goodnight jarvis
 JARVIS: You are 47 minutes late for sleep, Boss. Don't make a habit of it.
 JARVIS: System going offline, good night Boss.
+```
+
+---
+
+## Task Reminder
+
+### Setting tasks
+
+```
+> set tasks for tomorrow
+JARVIS: Alright Boss. Enter tasks one by one. Say "done" when finished.
+  Task 1 > work on remonk reminder
+  ✓ Added: work on remonk reminder
+  Task 2 > practice maths
+  ✓ Added: practice maths
+  Task 3 > solve data analytics questions
+  ✓ Added: solve data analytics questions
+  Task 4 > done
+JARVIS: Done Boss. 3 tasks scheduled for tomorrow. I will remind you tomorrow.
+
+> set tasks for 09-05-2026
+JARVIS: Alright Boss. Enter tasks one by one. Say "done" when finished.
+  Task 1 > review pull requests
+  ✓ Added: review pull requests
+  Task 2 > done
+JARVIS: Done Boss. 1 task scheduled for 09-05-2026. I will remind you on 09-05-2026.
+```
+
+### Viewing tasks
+
+```
+> show tasks
+JARVIS: Boss, you have 3 pending tasks today:
+  1. [overdue] finish project report
+  2. practice maths
+  3. solve data analytics questions
+```
+
+### Completing a task
+
+```
+> task 2 is done
+JARVIS: So Boss, "practice maths" is done, right?
+        Should I remove it from task reminders?
+
+> yes
+JARVIS: Task deleted successfully, Boss.
+
+> task-1 is done
+JARVIS: So Boss, "finish project report" is done, right?
+        Should I remove it from task reminders?
+
+> no
+JARVIS: Alright, task kept, Boss.
+```
+
+### No tasks
+
+```
+> show tasks
+JARVIS: No pending tasks for today, Boss.
 ```
 
 ---
@@ -470,5 +553,7 @@ JARVIS: Processing...
 - [Translation](TRANSLATION.md)
 - [Data Analysis](DATA_ANALYSIS.md)
 - [Daily Briefing](DAILY_BRIEFING.md)
+- [Task Reminder](TASK_REMINDER.md)
 - [Reply System](REPLY_SYSTEM.md)
 - [Suggestion Engine](SUGGESTION_ENGINE.md)
+- [Screenshot](SCREENSHOT.md)

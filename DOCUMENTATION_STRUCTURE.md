@@ -10,6 +10,7 @@ Complete overview of JARVIS documentation organization.
 J.A.R.V.I.S/
 ├── README.md                    # Main entry point
 ├── DOCUMENTATION_STRUCTURE.md   # This file
+├── RSSextractor.py              # YouTube channel ID extraction tool
 │
 ├── docs/
 │   ├── INDEX.md                 # Documentation index
@@ -18,6 +19,17 @@ J.A.R.V.I.S/
 │   ├── ROUTINES.md              # Routines system
 │   ├── SCHEDULING.md            # Scheduling system
 │   ├── BEHAVIOR_TRACKING.md     # Behavior tracking
+│   ├── DAILY_BRIEFING.md        # Morning briefing system
+│   ├── TASK_REMINDER.md         # Persistent daily task reminders
+│   ├── YOUTUBE_SUBSCRIPTIONS.md # YouTube RSS subscription updates
+│   ├── TRANSLATION.md           # Multi-language translation
+│   ├── DATA_ANALYSIS.md         # CSV/Excel analysis
+│   ├── REPLY_SYSTEM.md          # WhatsApp send + intelligence
+│   ├── SUGGESTION_ENGINE.md     # Post-execution suggestions
+│   ├── VOICE_AND_RATE_LIMITING.md # Voice I/O and rate limits
+│   ├── COMMAND_PRIORITY.md      # Command routing priority
+│   ├── FILE_OPENER.md           # File and folder opening
+│   ├── SCREENSHOT.md            # Screenshot capture with HUD exclusion
 │   ├── ARCHITECTURE.md          # System architecture
 │   ├── IMPLEMENTATION.md        # Implementation details
 │   └── EXAMPLES.md              # Real-world examples
@@ -112,6 +124,7 @@ All feature guides follow same structure
 - Media: `docs/MEDIA_CONTROLS.md`
 - Routines: `docs/ROUTINES.md`
 - Scheduling: `docs/SCHEDULING.md`
+- Tasks: `docs/TASK_REMINDER.md`
 
 **Automation:**
 - Query: `docs/QUERY_AUTOMATION.md`
@@ -156,9 +169,14 @@ All feature guides follow same structure
 
 ### Adding New Features
 1. Create feature doc: `docs/NEW_FEATURE.md`
-2. Update README: Add summary + link
-3. Update INDEX: Add to navigation
-4. Cross-link: Add "See Also" to related docs
+2. Update `README.md`: Add summary + link
+3. Update `docs/INDEX.md`: Add to navigation and feature matrix
+4. Update `DOCUMENTATION_STRUCTURE.md`: Add to file tree and stats
+5. Cross-link: Add "See Also" to related docs
+6. Update `docs/ARCHITECTURE.md`: Add to component map and relevant data flows
+7. Update `docs/IMPLEMENTATION.md`: Add implementation details
+8. Update `docs/EXAMPLES.md`: Add real-world examples
+9. Update `docs/BEHAVIOR_TRACKING.md` / `docs/COMMAND_PRIORITY.md` if the feature touches those systems
 
 ### Updating Existing Docs
 1. Edit feature doc
@@ -197,15 +215,16 @@ All feature guides follow same structure
 
 | Type | Files | Lines | Audience |
 |------|-------|-------|----------|
-| Entry Point | 1 | ~150 | Everyone |
-| Feature Guides | 5 | ~1,500 | Users |
-| Technical Docs | 2 | ~600 | Developers |
-| Examples | 1 | ~400 | Users |
-| Navigation | 1 | ~200 | Everyone |
-| **Total** | **10** | **~2,850** | **All** |
+| Entry Point | 1 | ~200 | Everyone |
+| Feature Guides | 16 | ~4,100 | Users |
+| Technical Docs | 2 | ~700 | Developers |
+| Examples | 1 | ~500 | Users |
+| Navigation | 1 | ~280 | Everyone |
+| Tools | 1 | ~200 | Users |
+| **Total** | **22** | **~5,980** | **All** |
 
 ---
 
 **Documentation Status:** ✅ Complete  
-**Last Updated:** 2026-05-01  
+**Last Updated:** 2026-05-07  
 **Coverage:** 100%

@@ -75,7 +75,20 @@ JARVIS: TechBurner uploaded: iPhone 16 Pro Max Review!
 JARVIS: Say 'play it' to watch the first one, Boss.
 ```
 
-**All four steps run only once per day.** On subsequent launches, `memory.last_active_date` matches today and the entire sequence is skipped.
+### 5. Pending Task Announcement
+
+After the briefing, JARVIS announces any incomplete tasks for today (including overdue tasks from previous days). See [Task Reminder](TASK_REMINDER.md) for full details.
+
+```
+JARVIS: Boss, you have 3 pending tasks today:
+  1. [overdue] finish project report
+  2. practice maths
+  3. solve data analytics questions
+```
+
+Silent if there are no pending tasks.
+
+**All five steps run only once per day.** On subsequent launches, `memory.last_active_date` matches today and the entire sequence is skipped.
 
 ---
 
@@ -266,5 +279,6 @@ BehaviorTracker.browser_response(memory, browser) -> str
 
 **See also:**
 - [Daily Briefing](DAILY_BRIEFING.md) — First-launch briefing details
+- [Task Reminder](TASK_REMINDER.md) — Pending task announcement after briefing
 - [Suggestion Engine](SUGGESTION_ENGINE.md) — How command_frequency drives suggestions
 - [Media Controls](MEDIA_CONTROLS.md) — Commands that get tracked
