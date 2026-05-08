@@ -6279,10 +6279,6 @@ class WhatsAppIntelligence:
     @classmethod
     def handle_new_message(cls, sender: str, new_count: int):
         """Notify user of new messages and set a pending reply suggestion."""
-        with cls._lock:
-            if cls._pending_reply is not None:
-                logging.debug("WhatsAppIntelligence: pending reply exists, skipping.")
-                return
 
         # Notify
         if new_count > 1:
@@ -6376,102 +6372,16 @@ class WhatsAppIntelligence:
         # ── Primary: Windows Notification Listener ────────────────────────────
         try:
             import asyncio
-            from whatsapp_listener import listen_notifications, WINRT_AVAILABLE
+            from whatsapp_listener import monitor_loop
 
-            if not WINRT_AVAILABLE:
-                import sys
-                print(
-                    "Optional: pip install winrt-Windows.UI.Notifications "
-                    "winrt-Windows.UI.Notifications.Management  "
-                    "(for WhatsApp real-time notification reading)",
-                    file=sys.stderr
-                )
-                raise ImportError("winrt/winsdk not available")
-
-            logging.debug("WhatsAppIntelligence: starting winrt notification listener.")
-
-            def _on_wa_notification(sender: str, message: str):
-                """Callback fired from the asyncio polling loop.
-
-                Runs on the asyncio thread — all blocking work (speak, send)
-                is dispatched to separate daemon threads.
-                """
-                # ── Pending-reply guard ───────────────────────────────────────
-                with self.__class__._lock:
-                    if self.__class__._pending_reply is not None:
-                        logging.debug(
-                            "WhatsAppIntelligence: pending reply exists, "
-                            "skipping new notification."
-                        )
-                        return
-
-                # ── Detect group chat ─────────────────────────────────────────
-                # Group messages arrive as "[GroupName] actual text"
-                # (set by whatsapp_listener._parse_notification)
-                is_group   = message.startswith("[") and "] " in message
-                group_name = None
-                actual_msg = message
-                if is_group:
-                    end = message.index("] ")
-                    group_name = message[1:end]
-                    actual_msg = message[end + 2:]
-
-                # ── Terminal output ───────────────────────────────────────────
-                if is_group:
-                    announce = (
-                        f"Boss, you have a message in {group_name} "
-                        f"from {sender} that says: {actual_msg}"
-                    )
-                else:
-                    announce = (
-                        f"Boss, you have a message from {sender} "
-                        f"that says: {actual_msg}"
-                    )
-
-                print(f"\nJARVIS: {Colors.GREEN}{announce}{Colors.END}")
-
-                # ── Voice output (non-blocking) ───────────────────────────────
-                if not self.__class__.PRIVACY_MODE:
-                    threading.Thread(
-                        target=speak, args=(announce,), daemon=True
-                    ).start()
-
-                # ── Reply suggestion ──────────────────────────────────────────
-                suggestion = self.__class__.generate_reply(sender, actual_msg)
-                if suggestion:
-                    with self.__class__._lock:
-                        self.__class__._pending_reply = {
-                            "name":    sender,
-                            "message": suggestion,
-                        }
-                        self.__class__._pending_timestamp = time.time()
-
-                    hint = (
-                        f"Suggested reply to {sender}: \"{suggestion}\""
-                        f"  —  say 'send it' to confirm."
-                    )
-                    print(f"JARVIS: {Colors.MAGENTA}{hint}{Colors.END}")
-                    threading.Thread(
-                        target=speak,
-                        args=(f"Suggested reply to {sender}: {suggestion}. "
-                              f"Say send it to confirm.",),
-                        daemon=True
-                    ).start()
-                else:
-                    print(
-                        f"JARVIS: {Colors.YELLOW}No reply suggestion available. "
-                        f"Open WhatsApp to respond, Boss.{Colors.END}"
-                    )
-
-            # asyncio.run() blocks this thread until listen_notifications exits
-            asyncio.run(listen_notifications(_on_wa_notification))
+            logging.debug("WhatsAppIntelligence: starting external notification listener.")
+            
+            # Run the user's updated monitor loop
+            asyncio.run(monitor_loop())
             return
 
         except Exception as e:
-            logging.debug(
-                f"WhatsAppIntelligence: notification listener failed "
-                f"({e}), falling back to title polling."
-            )
+            logging.debug(f"WhatsAppIntelligence: external listener failed: {e}")
 
         # ── Fallback: Chrome title polling ────────────────────────────────────
         self.last_unread_count: int = 0
