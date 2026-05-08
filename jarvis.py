@@ -717,6 +717,33 @@ class BehaviorTracker:
         if favourite_song:
             insights.append(f"'{favourite_song}' is your most played track")
         
+        # Calculate sleep duration from last logout to this login
+        sleep_str = ""
+        try:
+            if memory.day_end_time and memory.day_start_time:
+                from datetime import datetime, timedelta
+                fmt = "%H:%M"
+                logout_t = datetime.strptime(memory.day_end_time, fmt)
+                login_t  = datetime.strptime(memory.day_start_time, fmt)
+                # If login is earlier in the clock than logout, it crossed midnight
+                if login_t <= logout_t:
+                    login_t += timedelta(days=1)
+                delta = login_t - logout_t
+                total_mins = int(delta.total_seconds() // 60)
+                slept_hrs  = total_mins // 60
+                slept_mins = total_mins % 60
+                if slept_hrs > 0 and slept_mins > 0:
+                    sleep_str = f"you slept {slept_hrs} hr{'s' if slept_hrs != 1 else ''} and {slept_mins} min{'s' if slept_mins != 1 else ''}"
+                elif slept_hrs > 0:
+                    sleep_str = f"you slept {slept_hrs} hr{'s' if slept_hrs != 1 else ''}"
+                elif slept_mins > 0:
+                    sleep_str = f"you slept {slept_mins} min{'s' if slept_mins != 1 else ''}"
+        except Exception:
+            pass
+
+        if sleep_str:
+            insights.insert(0, sleep_str)
+
         if insights:
             summary = ", ".join(insights)
             jarvis_say(f"For context, Sir — {summary}.", Colors.CYAN)
