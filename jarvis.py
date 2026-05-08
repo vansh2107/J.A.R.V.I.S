@@ -2364,26 +2364,28 @@ class MediaSearcher:
         if "spotify" in platform.lower():
             target_url = f"https://open.spotify.com/search/{query_encoded}"
         else:
-            # Try youtubesearchpython to get a direct video URL (autoplay)
+            # Use yt-dlp to get a direct video URL (autoplay)
             # Attempt 1: exact clean_query
-            # Attempt 2: clean_query + "song" (helps with short/ambiguous titles like "sawaal")
+            # Attempt 2: clean_query + "song" (helps with short/ambiguous titles)
             direct_url = None
-            search_attempts = [clean_query, clean_query + " song", clean_query + " full song"]
-            for attempt in search_attempts:
-                try:
-                    from youtubesearchpython import VideosSearch
-                    search = VideosSearch(attempt, limit=1)
-                    result = search.result()
-                    if result and result.get('result'):
-                        link = result['result'][0]['link']
-                        if "watch?v=" in link:
-                            direct_url = link + "&autoplay=1"
-                        else:
-                            direct_url = link
-                        break  # got a direct URL — stop trying
-                except Exception as e:
-                    logging.debug(f"YoutubeSearch attempt '{attempt}' failed: {e}")
-                    break  # network/import error — no point retrying
+            try:
+                import yt_dlp
+                ydl_opts = {
+                    'quiet': True,
+                    'no_warnings': True,
+                    'extract_flat': True,
+                    'socket_timeout': 10,
+                }
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    result = ydl.extract_info(f"ytsearch1:{clean_query}", download=False)
+                    if result and result.get('entries'):
+                        entry = result['entries'][0]
+                        video_id = entry.get('id')
+                        if video_id:
+                            direct_url = f"https://www.youtube.com/watch?v={video_id}&autoplay=1"
+                            logging.debug(f"yt-dlp found: {direct_url}")
+            except Exception as e:
+                logging.warning(f"yt-dlp search failed for '{clean_query}': {e}")
 
             target_url = direct_url if direct_url else f"https://www.youtube.com/results?search_query={query_encoded}"
         

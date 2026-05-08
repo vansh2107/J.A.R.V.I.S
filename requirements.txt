@@ -1,31 +1,34 @@
 # JARVIS Assistant - Python Dependencies
 
 # Windows API
-pywin32>=305
-psutil>=5.9.0
+pywin32==311
+psutil==7.2.2
 
 # Automation
-pyautogui>=0.9.54
-pyperclip>=1.8.2
-keyboard>=0.13.5
-pygetwindow>=0.0.9
+pyautogui==0.9.54
+pyperclip==1.11.0
+keyboard==0.13.5
+pygetwindow==0.0.9
 
 # Screen capture (VISION / FRIDAY)
-mss>=9.0.1
-Pillow>=10.3.0
+mss==10.2.0
+Pillow==12.2.0
 
 # Audio Control
-pycaw>=20230407
-comtypes>=1.2.0
+pycaw==20251023
+comtypes==1.4.16
 
 # HTTP Requests
-requests>=2.31.0
+requests==2.33.1
 
 # Environment Variables
-python-dotenv>=1.0.1
+python-dotenv==1.2.2
 
 # Web Scraping (for search features)
-beautifulsoup4>=4.12.0
+beautifulsoup4==4.14.3
+
+# YouTube search (direct video URL resolution)
+yt-dlp==2026.3.17
 
 # YouTube RSS feed parsing (no API key required)
 feedparser==6.0.11
@@ -35,28 +38,30 @@ feedparser==6.0.11
 winrt-Windows.UI.Notifications==3.2.1
 winrt-Windows.UI.Notifications.Management==3.2.1
 # Fallback: winsdk (older, kept for compatibility)
-winsdk>=1.0.0b10
+winsdk==1.0.0b10
 
-# Scheduling (if needed)
-schedule>=1.2.0
+# Scheduling
+schedule==1.2.2
 
 # ── FRIDAY / VISION System ────────────────────────────────────────────────────
 
-# Groq AI (vision + brain models)
-groq>=0.13.0
-httpx>=0.27.0
+# AI Models
+groq==1.2.0
+httpx==0.28.1
+openai==2.32.0
+google-generativeai==0.8.6
 
 # Voice output (TTS)
-pyttsx3>=2.90
-
-# ElevenLabs TTS (optional — only needed if TTS_ENGINE=elevenlabs)
-elevenlabs>=1.2.0
+pyttsx3==2.99
 
 # Voice input (STT)
-SpeechRecognition>=3.10.4
-faster-whisper>=1.0.3
-pyaudio>=0.2.14
+SpeechRecognition==3.16.1
+faster-whisper==1.2.1
+pyaudio==0.2.14
 
 # Numerical / vision utilities
-numpy>=1.26.4
-opencv-python>=4.9.0.80
+numpy==2.4.4
+opencv-python==4.13.0.92
+
+# Web automation (for browser control)
+selenium==4.43.0
