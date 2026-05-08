@@ -22,6 +22,7 @@ python jarvis.py
 XAI_API_KEY=your_key_here       # Required — Groq (gsk_...) or xAI (xai-...)
 SERPER_API_KEY=your_key_here    # Recommended — real-time search (serper.dev)
 NEWS_API_KEY=your_key_here      # Optional — news headlines fallback (newsapi.org)
+GROQ_API_KEY=your_key_here      # Required for FRIDAY vision commands (gsk_...)
 ```
 
 > YouTube subscriptions use RSS feeds — no API key needed.
@@ -38,6 +39,7 @@ NEWS_API_KEY=your_key_here      # Optional — news headlines fallback (newsapi.
 | 🌐 Translation | Translate between 60+ languages, auto-detects source, no API key | [TRANSLATION.md](docs/TRANSLATION.md) |
 | 📊 Data Analysis | Load CSV/Excel, get stats, generate a chart, predict next value | [DATA_ANALYSIS.md](docs/DATA_ANALYSIS.md) |
 | 💬 WhatsApp Messaging | Send messages by voice and receive AI-suggested replies for incoming ones | [REPLY_SYSTEM.md](docs/REPLY_SYSTEM.md) |
+| 👁️ FRIDAY / Vision | Screen automation — describe a task, FRIDAY clicks and types for you | [VISION.md](docs/VISION.md) |
 | 🔄 Routines | Create named multi-step command sequences and run them in one word | [ROUTINES.md](docs/ROUTINES.md) |
 | ⏰ Scheduling | Schedule any command via Windows Task Scheduler — JARVIS doesn't need to stay open | [SCHEDULING.md](docs/SCHEDULING.md) |
 | 🌅 Daily Briefing | Weather, news, and trending topics spoken once on first launch of the day | [DAILY_BRIEFING.md](docs/DAILY_BRIEFING.md) |
@@ -62,6 +64,8 @@ INPUT > ipl score today
 INPUT > translate hola to english
 INPUT > analyze sales.csv
 INPUT > take screenshot
+INPUT > friday open word and type hello world
+INPUT > friday what's on screen
 INPUT > set routine work mode
 INPUT > schedule open youtube everyday at 21:00
 INPUT > mute
@@ -91,10 +95,27 @@ python RSSextractor.py
 Full guide → [docs/YOUTUBE_SUBSCRIPTIONS.md](docs/YOUTUBE_SUBSCRIPTIONS.md)
 
 ### `whatsapp_listener.py` — WhatsApp Notification Listener
-Reads real Windows toast notifications from WhatsApp Desktop and Chrome (WhatsApp Web) using the Windows Runtime API (`winrt`). Runs as a background daemon thread inside JARVIS — no manual start needed. Detects incoming messages, reads sender + content, and triggers JARVIS's reply suggestion system.
+Reads real Windows toast notifications from WhatsApp Desktop and Chrome (WhatsApp Web) using the Windows Runtime API (`winrt`). Runs as a background daemon thread inside JARVIS — no manual start needed. Detects incoming messages, reads sender + content, generates AI reply suggestions via Groq, and triggers JARVIS's reply confirmation system.
 
 Requires Windows notification access:  
 `Settings → System → Notifications → Notification access` → enable for Python/JARVIS
+
+---
+
+## FRIDAY / Vision
+
+FRIDAY is JARVIS's screen automation agent. Prefix any command with `friday` to activate it.
+
+```
+INPUT > friday open word and type hello world
+INPUT > friday close the spotify tab
+INPUT > friday what's on screen
+INPUT > friday open youtube and search lofi music
+```
+
+FRIDAY captures your screen every second, uses the Groq vision model to understand what it sees, and executes precise DPI-aware mouse and keyboard actions. It uses the same JarvisHUD and voice as JARVIS — no second window.
+
+Requires `GROQ_API_KEY` in `.env`. Full guide → [docs/VISION.md](docs/VISION.md)
 
 ---
 
@@ -164,6 +185,7 @@ All data stays local. Nothing is transmitted except query text to your configure
 | [docs/QUERY_AUTOMATION.md](docs/QUERY_AUTOMATION.md) | Intent-based search automation |
 | [docs/TRANSLATION.md](docs/TRANSLATION.md) | Multi-language translation |
 | [docs/DATA_ANALYSIS.md](docs/DATA_ANALYSIS.md) | CSV/Excel analysis |
+| [docs/VISION.md](docs/VISION.md) | FRIDAY screen automation agent |
 | [docs/REPLY_SYSTEM.md](docs/REPLY_SYSTEM.md) | WhatsApp send + intelligence |
 | [docs/ROUTINES.md](docs/ROUTINES.md) | Command sequences |
 | [docs/SCHEDULING.md](docs/SCHEDULING.md) | Task scheduling |

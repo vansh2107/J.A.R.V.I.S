@@ -54,6 +54,18 @@ hud_position.json
 # ── JARVIS screenshots (captured at runtime) ──────────────────────────────────
 screenshots/
 
+# ── VISION / FRIDAY runtime files ────────────────────────────────────────────
+*.png
+*.jpg
+*.jpeg
+temp_screen_*.png
+temp_audio_*
+*.wav
+*.mp3
+whisper_cache/
+vision_log.txt
+vision/logs/
+
 # ── Jupyter ───────────────────────────────────────────────────────────────────
 .ipynb_checkpoints
 

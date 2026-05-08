@@ -5,6 +5,12 @@
 ```
 USER INPUT (keyboard or voice)
     ↓
+LAYER -0: FRIDAY / VISION INTERCEPT  ← absolute first check
+  • Any command starting with "friday" or "vision"
+  • Routed directly to VisionAgent — no JARVIS logic runs
+  • VisionAgent lazy-initialised on first use
+  • Returns immediately
+    ↓
 LAYER -1: WHATSAPP REPLY CONFIRMATION
   • "send it" / "cancel" / "discard" etc.
   • Expiry check (60s auto-clear)
@@ -138,6 +144,33 @@ POST-EXECUTION
          │       ├── hide_for_screenshot()     — withdraw() for screenshot capture
          │       ├── restore_after_screenshot()— deiconify() after capture
          │       └── set_command_callback()    — routes HUD input to handle_command()
+         │
+         ├── VisionAgent (FRIDAY) — screen automation agent (vision/vision/agent.py)
+         │       ├── start()                   — starts ScreenMonitor background thread
+         │       ├── run_task(task)            — multi-step task loop with AI planning
+         │       ├── analyze_screen(question) — vision model screen description
+         │       ├── handle_command(command)  — routes to run_task or analyze_screen
+         │       ├── _two_pass_click(params)  — DPI-aware precise element clicking
+         │       ├── _find_and_close_tab()    — two-pass tab locate + Ctrl+W
+         │       ├── _hud_activate/status/done/hide/restore() — JarvisHUD bridge
+         │       └── _jarvis_speak/_jarvis_listen() — JARVIS voice bridge
+         │
+         ├── AIBrain              — Groq vision + planning (vision/vision/ai_brain.py)
+         │       ├── plan_next_action()        — PLANNER_SYSTEM_PROMPT + vision model
+         │       ├── find_element()            — FIND_ELEMENT_PROMPT + grid screenshot
+         │       └── analyze_screen()          — vision model screen description
+         │
+         ├── ScreenMonitor        — background screen capture (vision/vision/monitor.py)
+         │       ├── start()                   — daemon thread, 1 capture/sec
+         │       ├── get_latest()              — cached base64 screenshot
+         │       └── get_latest_with_grid()    — fresh capture with 50px coord grid
+         │
+         ├── ActionExecutor (FRIDAY) — mouse/keyboard actions (vision/vision/actions.py)
+         │       ├── _detect_dpi_scale()       — GetDeviceCaps(LOGPIXELSX) / 96
+         │       ├── _click/_right_click/_double_click() — smooth move + DPI convert
+         │       ├── _open_app/_open_url()     — app launch + Brave URL open
+         │       ├── _close_app/_close_tab/_close_window() — taskkill / Ctrl+W / Alt+F4
+         │       └── _type/_press/_scroll/_wait() — keyboard and scroll actions
          │
          └── whatsapp_listener    — winsdk toast notification reader (whatsapp_listener.py)
 ```
@@ -480,4 +513,64 @@ python jarvis.py --run "play lofi"
 
 ---
 
-**Last updated:** 2026-05-07
+## Data Flow: FRIDAY / Vision
+
+```
+User: "friday open word and type hello world"
+    ↓
+LAYER -0: cmd_lower.startswith("friday ") → True
+  task = "open word and type hello world"
+    ↓
+JarvisEngine._vision_agent is None → first use:
+  sys.path.insert(0, "vision/")
+  from vision.agent import VisionAgent
+  _vision_agent = VisionAgent(voice_enabled=False)
+  _vision_agent.start()  → ScreenMonitor.start() (1 capture/sec)
+    ↓
+_vision_agent.run_task("open word and type hello world")
+  _jarvis_speak("On it.", blocking=False)
+  shared_hud.activate(query="FRIDAY: open word...", platforms=[])
+    ↓
+  Step 1:
+    shared_hud.hide_for_screenshot()
+    screenshot_b64 = monitor.get_latest()
+    shared_hud.restore_after_screenshot()
+    AIBrain.plan_next_action(task, screenshot, step=1, history=[])
+      → Groq vision model → { action: "open_app", params: {name: "word"} }
+    ActionExecutor.execute("open_app", {name: "word"})
+      → subprocess.Popen("start winword", shell=True)
+      → time.sleep(2)
+    task_actions.append("open_app({name: word}) → Opened word")
+    shared_hud.set_progress(4)   # 1/20 * 90 = 4%
+    ↓
+  Step 2:
+    screenshot_b64 = monitor.get_latest()  # Word start screen visible
+    AIBrain.plan_next_action(...)
+      → { action: "screenshot", params: {} }  # confirm Word loaded
+    ↓
+  Step 3:
+    AIBrain.plan_next_action(...)
+      → { action: "click_element",
+          params: {description: "Blank document template"} }
+    _two_pass_click({description: "Blank document template"})
+      → monitor.get_latest_with_grid()  # fresh capture with 50px grid
+      → AIBrain.find_element(grid_b64, "Blank document template")
+          → Groq vision → { found: true, x: 320, y: 210 }
+      → dpi_scale = GetDeviceCaps(LOGPIXELSX) / 96  (e.g. 1.25)
+      → log_x = 320 / 1.25 = 256, log_y = 210 / 1.25 = 168
+      → pyautogui.moveTo(256, 168, duration=0.4)
+      → pyautogui.click(256, 168)
+    ↓
+  Step 4–N: type verification, type("hello world"), done()
+    ↓
+  result.startswith("DONE:")
+    _jarvis_speak("Typed hello world in Word.")
+    shared_hud.update_answer("Typed hello world in Word.")
+    shared_hud.set_progress(100)
+    shared_hud.close(delay=4.0)
+    _session_history.append("[TASK: open word...] → Done: Typed hello world")
+```
+
+---
+
+**Last updated:** 2026-05-08

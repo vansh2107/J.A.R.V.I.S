@@ -434,4 +434,144 @@ All actions logged with timestamp. Capped at 100 entries (oldest removed).
 
 ---
 
-**Last updated:** 2026-05-07
+## VisionAgent (FRIDAY)
+
+```python
+# Activation — Layer -0 in JarvisEngine.handle_command()
+# Lazy-initialised on first "friday ..." command
+
+_VISION_PREFIXES = ("vision ", "vision,", "friday ", "friday,")
+_VISION_EXACT    = ("vision", "friday")
+
+# sys.path fix so imports resolve from project root
+_vision_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vision")
+sys.path.insert(0, _vision_dir)
+from vision.agent import VisionAgent
+
+self._vision_agent = VisionAgent(voice_enabled=False)
+self._vision_agent.start()   # starts ScreenMonitor background thread
+self._vision_agent.run_task(task)
+```
+
+### Task Loop
+
+```python
+# VisionAgent.run_task(task)
+# Runs up to Config.MAX_TASK_STEPS (default: 20) iterations
+
+while step < Config.MAX_TASK_STEPS:
+    shared_hud.hide_for_screenshot()
+    screenshot_b64 = monitor.get_latest()   # 1s-cached frame
+    shared_hud.restore_after_screenshot()
+
+    decision = brain.plan_next_action(task, screenshot_b64, step, history)
+    # decision = { observation, reasoning, action, params }
+
+    if action == "click_element":
+        result = _two_pass_click(params)    # DPI-aware precise click
+    elif action == "close_tab":
+        result = executor.execute(action, params)
+        if result.startswith("FIND_AND_CLOSE_TAB:"):
+            result = _find_and_close_tab(tab_name)
+    else:
+        result = executor.execute(action, params)
+
+    if result.startswith("DONE:"): break
+    if result.startswith("FAILED:"): break
+
+    # type() verification pass
+    if action == "type":
+        verify_screenshot = monitor.get_latest()
+        verify_decision = brain.plan_next_action("VERIFY: ...", ...)
+        # execute fix if AI wants one
+
+    shared_hud.set_progress(int(step / MAX_TASK_STEPS * 90))
+    time.sleep(Config.SCREEN_CAPTURE_INTERVAL)
+```
+
+### Two-Pass Click
+
+```python
+# _two_pass_click(params)
+# Pass 1: fresh grid screenshot (50px intervals, yellow labels, cursor label)
+grid_b64, actual_w, actual_h = monitor.get_latest_with_grid()
+
+# Pass 2: AI reads grid to find element center
+result = brain.find_element(grid_b64, description)
+# result = { found: bool, x: int, y: int, description: str }
+
+# DPI conversion: physical pixels → logical pixels
+dpi_scale = GetDeviceCaps(LOGPIXELSX) / 96.0   # e.g. 1.25 at 125% scaling
+log_x = int(phys_x / dpi_scale)
+log_y = int(phys_y / dpi_scale)
+
+# Smooth move then click
+pyautogui.moveTo(log_x, log_y, duration=0.4)
+time.sleep(0.15)
+pyautogui.click(log_x, log_y)
+```
+
+### Grid Overlay (get_latest_with_grid)
+
+```python
+# Always a fresh live capture — never uses the 1s-cached frame
+# Grid: 50px minor lines, 200px major lines
+# Labels: yellow text with black shadow, shown at every 100px
+# Cursor: cyan crosshair + "CURSOR(x,y)" label
+# JPEG quality: 88 (higher than regular captures for label readability)
+# Max width: 1280px (scaled down if screen is wider)
+```
+
+### Voice Bridge
+
+```python
+# FRIDAY uses JARVIS's own voice — no second TTS engine
+
+def _jarvis_speak(text, blocking=True):
+    import jarvis as _j
+    if blocking: _j.speak(text)
+    else: threading.Thread(target=_j.speak, args=(text,), daemon=True).start()
+
+def _jarvis_listen():
+    import jarvis as _j
+    return _j.VoiceManager.capture_voice_input()
+```
+
+### HUD Bridge
+
+```python
+# FRIDAY updates the shared JarvisHUD (arc reactor widget)
+# No second HUD window — same instance as JARVIS
+
+_STATE_COLORS = {
+    "idle": "#00d4ff", "busy": "#ffaa00",
+    "done": "#00ff99", "error": "#ff4444", "listening": "#00aaff"
+}
+
+_hud_activate(task)   → shared_hud.activate(query=f"FRIDAY: {task}", platforms=[])
+_hud_status(text, state) → shared_hud.update_status(text[:30], color)
+_hud_done(message)    → shared_hud.update_answer(msg) + set_progress(100) + close(4s)
+_hud_hide()           → shared_hud.hide_for_screenshot()
+_hud_restore()        → shared_hud.restore_after_screenshot()
+```
+
+### Config (vision/vision/config.py)
+
+```python
+# Loads root .env first, falls back to vision/.env (standalone mode)
+_root_env = project_root / ".env"
+_vision_env = vision_dir / ".env"
+if _root_env.exists(): load_dotenv(_root_env)
+elif _vision_env.exists(): load_dotenv(_vision_env)
+
+Config.GROQ_API_KEY          # required
+Config.GROQ_VISION_MODEL     # default: meta-llama/llama-4-scout-17b-16e-instruct
+Config.GROQ_BRAIN_MODEL      # default: llama-3.3-70b-versatile
+Config.SCREEN_CAPTURE_INTERVAL  # default: 0.8s
+Config.MONITOR_INTERVAL      # default: 1.0s
+Config.MAX_TASK_STEPS        # default: 20
+```
+
+---
+
+**Last updated:** 2026-05-08

@@ -77,11 +77,19 @@ Analyze CSV and Excel files.
 - Trend chart (PNG, auto-opened)
 - Linear regression prediction
 
+#### [FRIDAY / Vision](VISION.md)
+Screen automation agent — control your PC by describing what to do.
+- Activated by prefixing any command with `friday`
+- Continuous 1-second screen monitor with live cursor tracking
+- Two-pass DPI-aware clicking with dense coordinate grid
+- Supports 20 actions: click, type, open app/URL, close, scroll, and more
+- Uses shared JarvisHUD and JARVIS voice — no second overlay
+
 #### [Reply System](REPLY_SYSTEM.md)
 Send WhatsApp messages and receive intelligent reply suggestions.
 - Manual send via natural language command
 - Background message detection (polls every 10s)
-- AI-generated reply suggestions
+- AI-generated reply suggestions via Groq
 - Confirmation required before any send — never auto-sends
 
 #### [Suggestion Engine](SUGGESTION_ENGINE.md)
@@ -169,6 +177,15 @@ Practical usage scenarios for every feature.
 > analyze report.xlsx
 ```
 
+**Use FRIDAY to automate screen tasks**
+→ [FRIDAY / Vision](VISION.md)
+```
+> friday open word and type hello world
+> friday what's on screen
+> friday close the spotify tab
+> friday open youtube and search lofi
+```
+
 **Send a WhatsApp message**
 → [Reply System](REPLY_SYSTEM.md)
 ```
@@ -236,6 +253,7 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | Task reminder | Auto after briefing + `set tasks for` | No | No |
 | YouTube subscriptions | Auto on startup + every 30 min | No | **No** |
 | Screenshot | `take screenshot` / `capture screen` | No | No |
+| **FRIDAY / Vision** | `friday <task>` | **Yes** | **Yes (Groq)** |
 | Routines | `set/activate routine` | No | No |
 | Scheduling | `schedule <cmd> <day> <time>` | No | No |
 | Suggestions | Auto after every command | No | No |
@@ -256,9 +274,10 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 1. [Query Automation](QUERY_AUTOMATION.md) — Smart search
 2. [Translation](TRANSLATION.md) — Multi-language
 3. [Data Analysis](DATA_ANALYSIS.md) — File insights
-4. [Suggestion Engine](SUGGESTION_ENGINE.md) — Behavior-driven suggestions
-5. [Daily Briefing](DAILY_BRIEFING.md) — Morning briefing
-6. [Behavior Tracking](BEHAVIOR_TRACKING.md) — Customize baselines
+4. [FRIDAY / Vision](VISION.md) — Screen automation
+5. [Suggestion Engine](SUGGESTION_ENGINE.md) — Behavior-driven suggestions
+6. [Daily Briefing](DAILY_BRIEFING.md) — Morning briefing
+7. [Behavior Tracking](BEHAVIOR_TRACKING.md) — Customize baselines
 
 ### Developers
 1. [Architecture](ARCHITECTURE.md) — System design
@@ -291,11 +310,12 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | [SUGGESTION_ENGINE.md](SUGGESTION_ENGINE.md) | Post-execution behavior suggestions |
 | [TASK_REMINDER.md](TASK_REMINDER.md) | Persistent daily task reminders with rollover |
 | [TRANSLATION.md](TRANSLATION.md) | Multi-language translation |
+| [VISION.md](VISION.md) | FRIDAY screen automation agent |
 | [VOICE_AND_RATE_LIMITING.md](VOICE_AND_RATE_LIMITING.md) | Voice I/O, mute, rate limits |
 | [YOUTUBE_SUBSCRIPTIONS.md](YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription video updates |
 
 ---
 
-**Last updated:** 2026-05-07
-**Total docs:** 19 files
+**Last updated:** 2026-05-08
+**Total docs:** 20 files
 **Coverage:** All features documented

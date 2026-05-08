@@ -153,20 +153,7 @@ def _encode_query(text: str) -> str:
     return urllib.parse.quote_plus(text)
 
 # ANSI Colors for Terminal — JARVIS theme
-class Colors:
-    # Core semantic colors
-    CYAN    = '\033[38;5;45m'    # Arc-reactor blue-cyan  — info / context
-    GREEN   = '\033[38;5;82m'    # Bright lime-green      — success / positive
-    RED     = '\033[38;5;196m'   # Pure red               — errors / critical
-    YELLOW  = '\033[38;5;220m'   # Amber-gold             — warnings / learning
-    BLUE    = '\033[38;5;33m'    # Deep electric blue     — accents
-    MAGENTA = '\033[38;5;201m'   # Hot magenta            — highlights
-    ORANGE  = '\033[38;5;208m'   # Iron Man orange        — alerts
-    # Text modifiers
-    BOLD    = '\033[1m'
-    DIM     = '\033[2m'
-    ITALIC  = '\033[3m'
-    END     = '\033[0m'
+from colors import Colors
 
 # Setup logging
 logging.basicConfig(
@@ -193,93 +180,99 @@ except:
     pass
 
 # # NEW: Voice Output System
-# # NEW: Voice output via Windows SAPI (PowerShell) — Sequential speech queue
-#         to ensure one output completes before the next begins.
-_tts_state = {"enabled": True}   # mutable so speak() sees changes without global
-_speech_lock = threading.Lock()  # NEW: Lock to ensure sequential speech
-_active_speech_process = None  # Track active speech process for instant kill on mute
+# Single-worker speech queue — guarantees strict sequential playback.
+# Every speak() call enqueues text. One dedicated daemon thread drains
+# the queue, speaking each item fully before taking the next.
+# mute_voice() kills the active process AND drains the queue instantly.
+
+_tts_state = {"enabled": True}
+_speech_queue = None          # queue.Queue — initialised below after import
+_active_speech_process = None # tracked for instant kill on mute
+
+import queue as _queue_module
+_speech_queue = _queue_module.Queue()
+
+
+def _speech_worker():
+    """Single daemon thread that drains _speech_queue one item at a time."""
+    global _active_speech_process
+    while True:
+        text = _speech_queue.get()          # blocks until something arrives
+        try:
+            if not _tts_state["enabled"] or text is None:
+                continue
+
+            safe = text.replace('"', "'").replace('\n', ' ').replace('\r', '')
+            ps_cmd = (
+                'Add-Type -AssemblyName System.Speech; '
+                '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
+                '$s.Rate = 4; '
+                f'$s.Speak("{safe}");'
+            )
+
+            _active_speech_process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            _active_speech_process.wait()   # wait for this sentence to finish
+            _active_speech_process = None
+            time.sleep(0.3)                 # brief gap between sentences
+        except Exception as e:
+            logging.debug(f"_speech_worker error: {e}")
+            _active_speech_process = None
+        finally:
+            _speech_queue.task_done()
+
+
+# Start the single worker thread once at module load
+threading.Thread(target=_speech_worker, daemon=True, name="SpeechWorker").start()
 
 
 def speak(text: str):
-    """Speak text using Windows SAPI via PowerShell. Sequential with pause between outputs."""
-    global _active_speech_process
-    
+    """Enqueue text for sequential speech via Windows SAPI (PowerShell).
+
+    Returns immediately — speech plays in the background worker thread.
+    Sentences are spoken one at a time, in the order they were enqueued.
+    """
     if not _tts_state["enabled"]:
         return
 
     clean = re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
     if not clean:
         return
-    
-    # Increased limit for longer responses (was 400, now 1500)
+
     if len(clean) > 1500:
         clean = clean[:1500] + "..."
 
-    # Escape double-quotes so PowerShell string is safe
-    safe = clean.replace('"', "'").replace('\n', ' ').replace('\r', '')
-
-    ps_cmd = (
-        'Add-Type -AssemblyName System.Speech; '
-        '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
-        '$s.Rate = 4; '  # Increased from 3 to 4
-        f'$s.Speak("{safe}");'
-    )
-
-    # Acquire lock BEFORE starting thread to ensure sequential execution
-    _speech_lock.acquire()
-    
-    def _run():
-        global _active_speech_process
-        try:
-            # Check if still enabled (might have been muted while waiting for lock)
-            if not _tts_state["enabled"]:
-                return
-                
-            _active_speech_process = subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            _active_speech_process.wait()  # Wait for completion
-            _active_speech_process = None
-            
-            # Pause for 0.5 seconds after speech completes
-            time.sleep(0.5)
-        except Exception as e:
-            logging.debug(f"speak() error: {e}")
-            _active_speech_process = None
-        finally:
-            # Always release lock when done
-            _speech_lock.release()
-
-    # Start thread (daemon=True is fine since lock ensures sequencing)
-    threading.Thread(target=_run, daemon=True).start()
+    _speech_queue.put(clean)
 
 
 def mute_voice():
-    """Instantly mute all speech output and kill any active speech."""
+    """Instantly mute all speech and clear the pending queue."""
     global _active_speech_process
-    
+
     _tts_state["enabled"] = False
-    
-    # Kill active speech process immediately
+
+    # Kill whatever is currently speaking
     if _active_speech_process:
         try:
             _active_speech_process.terminate()
             _active_speech_process.wait(timeout=1)
-        except:
+        except Exception:
             try:
                 _active_speech_process.kill()
-            except:
+            except Exception:
                 pass
         _active_speech_process = None
-    
-    # Release lock if held (prevents deadlock)
-    if _speech_lock.locked():
+
+    # Drain the queue so queued sentences don't play after unmute
+    while not _speech_queue.empty():
         try:
-            _speech_lock.release()
-        except:
-            pass
+            _speech_queue.get_nowait()
+            _speech_queue.task_done()
+        except Exception:
+            break
 
 
 def unmute_voice():
@@ -1119,13 +1112,14 @@ def resolve_browser(intent: str, entities: dict) -> str:
     
     Rules:
       - If entities explicitly name a browser, use it.
-      - play_song intent → Brave (music-only rule).
-      - Everything else → Chrome (default).
+      - play_song intent → Brave (YouTube/Spotify always in Brave).
+      - youtube intent   → Brave (any YouTube-related open).
+      - Everything else  → Chrome (default).
     """
     if entities.get("browser"):
         return entities["browser"]
 
-    if intent == "play_song":
+    if intent in ("play_song", "youtube"):
         return "brave"
 
     return "chrome"
@@ -1817,10 +1811,17 @@ class QueryAutomation:
             open_platforms = True
 
         # ── 6. Browser selection ───────────────────────────────────────────────
-        # Use resolve_browser: queries always use chrome unless user names a browser
-        browser = resolve_browser("information_query", {"browser": next(
+        # YouTube platforms always open in Brave; everything else uses Chrome
+        # unless the user explicitly names a browser in the query.
+        user_browser = next(
             (b for b in ("brave", "edge", "firefox") if b in query_text.lower()), ""
-        )})
+        )
+        if user_browser:
+            browser = user_browser
+        elif any(k in platform_keys for k in ("youtube", "spotify_search")):
+            browser = "brave"
+        else:
+            browser = resolve_browser("information_query", {"browser": ""})
 
         # ── 7. Encode query ────────────────────────────────────────────────────
         search_text = query_text
@@ -1884,7 +1885,6 @@ class QueryAutomation:
 
         shared_hud.set_progress(100)
         shared_hud.update_status("COMPLETE", "#00ff99")
-        shared_hud.close(delay=3.0)
 
 # # NEW: Real-Time Search & News System
 class SearchManager:
@@ -4205,189 +4205,237 @@ class WhatsAppMessenger:
 
 
 class MediaController:
-    """State-aware media control system that tracks context and applies platform-specific controls.
-    
-    Features:
-    - Detects active media source (YouTube, Spotify, VLC, etc.)
-    - Tracks last active media for context
-    - Platform-specific controls (YouTube keyboard vs Spotify media keys)
-    - Automatic window focusing when needed
-    - Intelligent fallback chain
+    """Universal media control system using Windows Media Transport API.
+
+    Pause/resume use winsdk GlobalSystemMediaTransportControlsSessionManager
+    to read the real OS-level playback state — works for browsers, Spotify,
+    VLC, and any modern Windows media app without window-focus tricks.
+
+    Next/previous/skip still use the platform-specific keyboard path because
+    the transport API does not expose reliable skip support across all apps.
     """
-    
-    # Platform-specific control mappings
+
+    # Platform-specific control mappings (used for next/previous/skip only)
     CONTROLS = {
         "youtube": {
-            "play": "k",
-            "pause": "k",
-            "next": "shift+n",  # Next video in playlist
-            "previous": "shift+p",  # Previous video
-            "forward": "l",  # Skip forward 10s
-            "backward": "j"  # Skip backward 10s
+            "next":     "shift+n",
+            "previous": "shift+p",
+            "forward":  "l",
+            "backward": "j",
         },
         "spotify": {
-            "play": "playpause",
-            "pause": "playpause",
-            "next": "nexttrack",
-            "previous": "prevtrack"
+            "next":     "nexttrack",
+            "previous": "prevtrack",
         },
         "vlc": {
-            "play": "space",
-            "pause": "space",
-            "next": "n",
-            "previous": "p"
+            "next":     "n",
+            "previous": "p",
         },
         "general": {
-            "play": "playpause",
-            "pause": "playpause",
-            "next": "nexttrack",
-            "previous": "prevtrack"
-        }
+            "next":     "nexttrack",
+            "previous": "prevtrack",
+        },
     }
-    
-    # Track last active media source
+
+    # Track last active media source (for next/previous fallback)
     _last_media_type = None
     _last_media_hwnd = None
-    
+
+    # ── winsdk helpers ────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _run_async(coro):
+        """Run an async coroutine synchronously from a sync context."""
+        import asyncio
+        try:
+            # Python 3.10+: always create a fresh event loop to avoid
+            # 'no current event loop' or 'loop is closed' errors.
+            return asyncio.run(coro)
+        except RuntimeError:
+            # Already inside a running loop (e.g. winsdk asyncio thread)
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, coro)
+                return future.result(timeout=3)
+
+    @staticmethod
+    async def _get_session():
+        """Return the current GlobalSystemMediaTransportControls session, or None."""
+        try:
+            from winsdk.windows.media.control import (
+                GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+            )
+            sessions = await MediaManager.request_async()
+            return sessions.get_current_session()
+        except Exception as e:
+            logging.debug(f"MediaController._get_session: {e}")
+            return None
+
+    @staticmethod
+    async def _get_playback_status() -> str:
+        """
+        Return 'playing', 'paused', or 'nothing' using the OS transport API.
+
+        Playback status values:
+          0 = Closed  1 = Opened  2 = Changing
+          3 = Stopped  4 = Playing  5 = Paused
+        """
+        session = await MediaController._get_session()
+        if session is None:
+            return "nothing"
+        try:
+            status = session.get_playback_info().playback_status
+            if status == 4:
+                return "playing"
+            elif status == 5:
+                return "paused"
+            else:
+                return "nothing"
+        except Exception as e:
+            logging.debug(f"MediaController._get_playback_status: {e}")
+            return "nothing"
+
+    @staticmethod
+    async def _pause_async() -> Tuple[bool, str]:
+        """Pause via OS transport API with pyautogui playpause fallback."""
+        session = await MediaController._get_session()
+        if session is None:
+            # No winsdk session — send playpause key directly and trust it works
+            pyautogui.press("playpause")
+            return True, "paused"
+        status = await MediaController._get_playback_status()
+        if status == "paused":
+            return False, "Media is already paused"
+        # Send the universal play/pause media key
+        pyautogui.press("playpause")
+        return True, "paused"
+
+    @staticmethod
+    async def _resume_async() -> Tuple[bool, str]:
+        """Resume via OS transport API with pyautogui playpause fallback."""
+        session = await MediaController._get_session()
+        if session is None:
+            # No winsdk session — send playpause key directly and trust it works
+            pyautogui.press("playpause")
+            return True, "resumed"
+        status = await MediaController._get_playback_status()
+        if status == "playing":
+            return False, "Media is already playing"
+        # Send the universal play/pause media key
+        pyautogui.press("playpause")
+        return True, "resumed"
+
+    # ── Window detection (kept for next/previous) ─────────────────────────────
+
     @classmethod
     def detect_active_media(cls) -> Tuple[bool, Optional[int], str]:
-        """Detect currently active media source.
-        
-        Returns: (found, hwnd, media_type)
-        """
+        """Detect currently active media source window."""
         found, hwnd, media_type = SystemActions.find_media_window()
-        
         if found:
             cls._last_media_type = media_type
             cls._last_media_hwnd = hwnd
-            logging.debug(f"MediaController: Detected active media - {media_type}")
-        
         return found, hwnd, media_type
-    
+
     @classmethod
     def get_last_media(cls) -> Tuple[Optional[str], Optional[int]]:
         """Get last known media source."""
         return cls._last_media_type, cls._last_media_hwnd
-    
+
+    # ── Public entry point ────────────────────────────────────────────────────
+
     @classmethod
-    def execute_control(cls, action: str, memory: JarvisMemory = None) -> Tuple[bool, str]:
-        """Execute media control action with context awareness.
-        
-        Args:
-            action: "play", "pause", "next", "previous"
-            memory: JarvisMemory for state tracking
-        
-        Returns:
-            (success, message)
+    def execute_control(cls, action: str, memory: "JarvisMemory" = None) -> Tuple[bool, str]:
         """
-        # Normalize action
+        Execute a media control action.
+
+        pause / resume / play  → winsdk OS transport API (real playback state)
+        next / previous / skip → platform-specific keyboard path (unchanged)
+        """
         action = action.lower().strip()
+
+        # Normalise aliases
         if action in ("skip", "forward"):
             action = "next"
         elif action in ("prev", "back", "backward"):
             action = "previous"
         elif action == "resume":
             action = "play"
-        
-        # Step 1: Detect active media
+
+        # ── pause ─────────────────────────────────────────────────────────────
+        if action == "pause":
+            try:
+                success, msg = cls._run_async(cls._pause_async())
+                if success and memory:
+                    memory.is_playing = False
+                    memory.save_memory()
+                return success, msg
+            except Exception as e:
+                logging.debug(f"MediaController pause error: {e}")
+                return False, f"Pause failed: {e}"
+
+        # ── play / resume ─────────────────────────────────────────────────────
+        if action == "play":
+            try:
+                success, msg = cls._run_async(cls._resume_async())
+                if success and memory:
+                    memory.is_playing = True
+                    memory.save_memory()
+                return success, msg
+            except Exception as e:
+                logging.debug(f"MediaController resume error: {e}")
+                return False, f"Resume failed: {e}"
+
+        # ── next / previous — keyboard path ───────────────────────────────────
         found, hwnd, media_type = cls.detect_active_media()
-        
-        # Step 2: Use last known media if no active detection
         if not found:
             media_type, hwnd = cls.get_last_media()
-            if media_type:
-                logging.debug(f"MediaController: Using last known media - {media_type}")
-                found = True
-        
-        # Step 3: No media detected at all
+            found = bool(media_type)
+
         if not found or not media_type:
             return False, "No active media detected"
-        
-        # Step 4: State-aware guards (prevent double-pause/resume)
-        if memory and action in ("pause", "play"):
-            if action == "pause" and not memory.is_playing:
-                return False, "Media is already paused"
-            if action == "play" and memory.is_playing:
-                return False, "Media is already playing"
-        
-        # Step 5: Get platform-specific control
+
         controls = cls.CONTROLS.get(media_type, cls.CONTROLS["general"])
         key = controls.get(action)
-        
         if not key:
             return False, f"Action '{action}' not supported for {media_type}"
-        
-        # Step 6: Execute control
+
         success = cls._send_control(hwnd, media_type, key, action)
-        
-        # Step 7: Update memory state
         if success and memory:
-            if action == "pause":
-                memory.is_playing = False
-            elif action in ("play", "next", "previous"):
-                memory.is_playing = True
+            memory.is_playing = True
             memory.save_memory()
-        
-        if success:
-            return True, f"{action.capitalize()} executed on {media_type}"
-        else:
-            return False, f"Failed to execute {action}"
-    
+        return (True, f"{action.capitalize()} executed") if success else (False, f"Failed to execute {action}")
+
     @classmethod
     def _send_control(cls, hwnd: Optional[int], media_type: str, key: str, action: str) -> bool:
-        """Send control command to media source.
-        
-        Strategy:
-        1. For browser-based (YouTube): Focus window + send keyboard shortcut
-        2. For apps (Spotify, VLC): Try media key first, then focus + key
-        3. Fallback: OS-level media key
-        """
+        """Send a keyboard control to the media window (next/previous only)."""
         try:
-            # Browser-based media (YouTube, Netflix) - MUST focus window
             if media_type in ("youtube", "netflix"):
-                if hwnd:
-                    # Focus the window
-                    win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
-                    win32gui.SetForegroundWindow(hwnd)
-                    time.sleep(0.6)  # Let focus settle before sending key
-                    
-                    # Send keyboard shortcut
-                    if "+" in key:
-                        # Hotkey combination (e.g., "shift+n")
-                        keys = key.split("+")
-                        pyautogui.hotkey(*keys)
-                    else:
-                        pyautogui.press(key)
-                    
-                    time.sleep(0.4)  # Let the keypress register before anything else
-                    logging.debug(f"MediaController: Sent {key} to {media_type} window")
-                    return True
-                else:
+                if not hwnd:
                     return False
-            
-            # App-based media (Spotify, VLC) - Try media key first
-            else:
-                # Try OS-level media key (works for Spotify, VLC, etc.)
-                if key in ("playpause", "nexttrack", "prevtrack"):
+                win32gui.ShowWindow(hwnd, 9)
+                win32gui.SetForegroundWindow(hwnd)
+                time.sleep(0.6)
+                if "+" in key:
+                    pyautogui.hotkey(*key.split("+"))
+                else:
                     pyautogui.press(key)
-                    time.sleep(0.4)  # Let media key register
-                    logging.debug(f"MediaController: Sent media key {key}")
+                time.sleep(0.4)
+                return True
+            else:
+                if key in ("nexttrack", "prevtrack"):
+                    pyautogui.press(key)
+                    time.sleep(0.4)
                     return True
-                
-                # Fallback: Focus window and send key
-                elif hwnd:
+                if hwnd:
                     win32gui.ShowWindow(hwnd, 9)
                     win32gui.SetForegroundWindow(hwnd)
-                    time.sleep(0.6)  # Let focus settle
+                    time.sleep(0.6)
                     pyautogui.press(key)
-                    time.sleep(0.4)  # Let keypress register
-                    logging.debug(f"MediaController: Sent {key} to {media_type} window (focused)")
+                    time.sleep(0.4)
                     return True
-                
                 return False
-                
         except Exception as e:
-            logging.error(f"MediaController: Control execution failed - {e}")
+            logging.error(f"MediaController._send_control failed: {e}")
             return False
 
 
@@ -6020,7 +6068,7 @@ class YouTubeSubscriptions:
         video = cls._pending_videos[0]
         url   = video.get("link") or f"https://www.youtube.com/watch?v={video['id']}"
         jarvis_say(f"Opening '{video['title']}' by {video['channel']}, Boss.", Colors.CYAN)
-        SystemActions.open_url(url)
+        SystemActions.open_url(url, browser_name="brave")
         cls._pending_videos = []   # clear after playing
         return True
 
@@ -6215,24 +6263,13 @@ class WhatsAppIntelligence:
     def generate_reply(name: str, msg: str):
         """Generate a short, casual AI reply suggestion (≤15 words).
 
-        Checks personalised quick-reply map first.
-        Falls back to ChatManager AI generation.
+        Delegates to whatsapp_listener.generate_reply() which uses Groq AI.
+        Checks personalised quick-reply map first, then falls back to AI.
         Returns None if generation fails.
         """
-        quick = WhatsAppIntelligence._PERSONAL_REPLIES.get(name.lower().strip())
-        if quick:
-            return quick
-
-        prompt = (
-            f"Generate a short WhatsApp reply. "
-            f"Keep it casual, human, and under 15 words. "
-            f"Message: {msg}"
-        )
         try:
-            reply = ChatManager.generate_ai_response(prompt)
-            if reply:
-                words = reply.split()
-                return " ".join(words[:15]).strip()
+            from whatsapp_listener import generate_reply as _wa_generate
+            return _wa_generate(name, msg)
         except Exception as e:
             logging.debug(f"WhatsAppIntelligence.generate_reply: {e}")
         return None
@@ -6533,6 +6570,8 @@ class JarvisEngine:
         self.routine_engine = RoutineEngine()  # # NEW
         # Task reminder — pending deletion confirmation state
         self._pending_task_delete: Optional[dict] = None  # {"id": int, "text": str}
+        # FRIDAY vision agent — lazy-initialised on first "friday ..." command
+        self._vision_agent = None
         
         # # NEW: Handle daily start (behavior tracking)
         BehaviorTracker.handle_daily_start(self.memory)
@@ -6557,6 +6596,48 @@ class JarvisEngine:
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         cmd_lower = command.lower().strip()
+
+        # =======================================================================
+        # LAYER -0: VISION / FRIDAY INTERCEPT  ← ABSOLUTE FIRST CHECK
+        # Any command starting with "vision" or "friday" is routed directly to
+        # the VISION agent and returns immediately — no JARVIS logic runs at all.
+        # =======================================================================
+        _VISION_PREFIXES = ("vision ", "vision,", "friday ", "friday,")
+        _VISION_EXACT    = ("vision", "friday")
+
+        if cmd_lower in _VISION_EXACT:
+            jarvis_say("FRIDAY is online. What should I do, Boss?", Colors.CYAN)
+            return
+
+        if any(cmd_lower.startswith(p) for p in _VISION_PREFIXES):
+            # Strip whichever prefix was used, preserve original casing for task
+            for p in _VISION_PREFIXES:
+                if cmd_lower.startswith(p):
+                    task = command[len(p):].strip()
+                    break
+            else:
+                task = command[7:].strip()
+
+            if not task:
+                jarvis_say("FRIDAY is online. What should I do, Boss?", Colors.CYAN)
+                return
+            try:
+                # Add vision/ subfolder to sys.path so `from vision.xxx import`
+                # resolves correctly when running jarvis.py from the project root.
+                import sys as _sys, os as _os
+                _vision_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "vision")
+                if _vision_dir not in _sys.path:
+                    _sys.path.insert(0, _vision_dir)
+                from vision.agent import VisionAgent
+                if self._vision_agent is None:
+                    self._vision_agent = VisionAgent(voice_enabled=False)
+                    self._vision_agent.start()
+                    jarvis_say("FRIDAY vision system activated.", Colors.CYAN)
+                self._vision_agent.run_task(task)
+            except Exception as e:
+                jarvis_say(f"FRIDAY error: {e}", Colors.RED)
+                logging.error(f"FRIDAY dispatch error: {e}")
+            return
 
         # =======================================================================
         # LAYER -1: WHATSAPP REPLY CONFIRMATION (must intercept before everything)

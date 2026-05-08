@@ -30,9 +30,20 @@ J.A.R.V.I.S/
 │   ├── COMMAND_PRIORITY.md      # Command routing priority
 │   ├── FILE_OPENER.md           # File and folder opening
 │   ├── SCREENSHOT.md            # Screenshot capture with HUD exclusion
+│   ├── VISION.md                # FRIDAY screen automation agent
 │   ├── ARCHITECTURE.md          # System architecture
 │   ├── IMPLEMENTATION.md        # Implementation details
 │   └── EXAMPLES.md              # Real-world examples
+│
+├── vision/
+│   └── vision/
+│       ├── __init__.py          # Package exports
+│       ├── agent.py             # VisionAgent orchestrator
+│       ├── ai_brain.py          # Groq vision + planning
+│       ├── actions.py           # Mouse/keyboard action executor
+│       ├── config.py            # Config loader (root .env aware)
+│       ├── monitor.py           # Background screen capture thread
+│       └── screen.py            # Screenshot + grid overlay
 │
 └── tests/
     └── test_query_automation.py # Test suite
@@ -125,6 +136,7 @@ All feature guides follow same structure
 - Routines: `docs/ROUTINES.md`
 - Scheduling: `docs/SCHEDULING.md`
 - Tasks: `docs/TASK_REMINDER.md`
+- Vision: `docs/VISION.md`
 
 **Automation:**
 - Query: `docs/QUERY_AUTOMATION.md`
@@ -215,16 +227,16 @@ All feature guides follow same structure
 
 | Type | Files | Lines | Audience |
 |------|-------|-------|----------|
-| Entry Point | 1 | ~200 | Everyone |
-| Feature Guides | 16 | ~4,100 | Users |
-| Technical Docs | 2 | ~700 | Developers |
+| Entry Point | 1 | ~220 | Everyone |
+| Feature Guides | 17 | ~4,500 | Users |
+| Technical Docs | 2 | ~900 | Developers |
 | Examples | 1 | ~500 | Users |
-| Navigation | 1 | ~280 | Everyone |
+| Navigation | 1 | ~300 | Everyone |
 | Tools | 1 | ~200 | Users |
-| **Total** | **22** | **~5,980** | **All** |
+| **Total** | **23** | **~6,620** | **All** |
 
 ---
 
-**Documentation Status:** ✅ Complete  
-**Last Updated:** 2026-05-07  
+**Documentation Status:** ✅ Complete
+**Last Updated:** 2026-05-08
 **Coverage:** 100%

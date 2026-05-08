@@ -52,16 +52,7 @@ import sys
 import time
 import requests
 import feedparser
-
-# ── ANSI Colors ───────────────────────────────────────────────────────────────
-class Colors:
-    CYAN    = '\033[38;5;45m'
-    GREEN   = '\033[38;5;82m'
-    RED     = '\033[38;5;196m'
-    YELLOW  = '\033[38;5;220m'
-    BOLD    = '\033[1m'
-    DIM     = '\033[2m'
-    END     = '\033[0m'
+from colors import Colors
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 

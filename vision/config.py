@@ -1,0 +1,71 @@
+"""
+Configuration loader for VISION system.
+Reads all settings from .env file.
+
+When integrated into JARVIS (run from project root), loads the root .env.
+When run standalone from vision/ folder, loads vision/.env as fallback.
+"""
+
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# Try root .env first (JARVIS integration), then vision/.env (standalone)
+_this_dir = Path(__file__).resolve().parent          # vision/vision/
+_vision_dir = _this_dir.parent                       # vision/
+_root_dir = _vision_dir.parent                       # project root
+
+_root_env = _root_dir / ".env"
+_vision_env = _vision_dir / ".env"
+
+if _root_env.exists():
+    load_dotenv(_root_env)
+elif _vision_env.exists():
+    load_dotenv(_vision_env)
+else:
+    load_dotenv()  # fallback: search upward
+
+
+class Config:
+    # Groq
+    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+    GROQ_VISION_MODEL: str = os.getenv(
+        "GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"
+    )
+    GROQ_BRAIN_MODEL: str = os.getenv(
+        "GROQ_BRAIN_MODEL", "llama-3.3-70b-versatile"
+    )
+
+    # TTS
+    TTS_ENGINE: str = os.getenv("TTS_ENGINE", "pyttsx3")
+    ELEVENLABS_API_KEY: str = os.getenv("ELEVENLABS_API_KEY", "")
+    ELEVENLABS_VOICE_ID: str = os.getenv("ELEVENLABS_VOICE_ID", "")
+
+    # STT
+    WHISPER_MODEL: str = os.getenv("WHISPER_MODEL", "base")
+
+    # Voice (both input and output are optional)
+    VOICE_ENABLED: bool = os.getenv("VOICE_ENABLED", "true").lower() == "true"
+
+    # Behavior
+    SCREEN_CAPTURE_INTERVAL: float = float(
+        os.getenv("SCREEN_CAPTURE_INTERVAL", "0.8")
+    )
+    MONITOR_INTERVAL: float = float(
+        os.getenv("MONITOR_INTERVAL", "1.0")
+    )
+    MAX_TASK_STEPS: int = int(os.getenv("MAX_TASK_STEPS", "20"))
+    WAKE_WORD: str = os.getenv("WAKE_WORD", "jarvis")
+
+    @classmethod
+    def validate(cls):
+        """Validate required config values are present."""
+        if not cls.GROQ_API_KEY:
+            raise ValueError(
+                "GROQ_API_KEY is not set. Please add it to your .env file."
+            )
+        if cls.TTS_ENGINE == "elevenlabs" and not cls.ELEVENLABS_API_KEY:
+            raise ValueError(
+                "TTS_ENGINE is set to elevenlabs but ELEVENLABS_API_KEY is missing."
+            )
+        return True

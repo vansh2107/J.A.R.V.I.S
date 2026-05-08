@@ -6,6 +6,13 @@ psutil>=5.9.0
 
 # Automation
 pyautogui>=0.9.54
+pyperclip>=1.8.2
+keyboard>=0.13.5
+pygetwindow>=0.0.9
+
+# Screen capture (VISION / FRIDAY)
+mss>=9.0.1
+Pillow>=10.3.0
 
 # Audio Control
 pycaw>=20230407
@@ -15,7 +22,7 @@ comtypes>=1.2.0
 requests>=2.31.0
 
 # Environment Variables
-python-dotenv>=1.0.0
+python-dotenv>=1.0.1
 
 # Web Scraping (for search features)
 beautifulsoup4>=4.12.0
@@ -32,3 +39,24 @@ winsdk>=1.0.0b10
 
 # Scheduling (if needed)
 schedule>=1.2.0
+
+# ── FRIDAY / VISION System ────────────────────────────────────────────────────
+
+# Groq AI (vision + brain models)
+groq>=0.13.0
+httpx>=0.27.0
+
+# Voice output (TTS)
+pyttsx3>=2.90
+
+# ElevenLabs TTS (optional — only needed if TTS_ENGINE=elevenlabs)
+elevenlabs>=1.2.0
+
+# Voice input (STT)
+SpeechRecognition>=3.10.4
+faster-whisper>=1.0.3
+pyaudio>=0.2.14
+
+# Numerical / vision utilities
+numpy>=1.26.4
+opencv-python>=4.9.0.80
