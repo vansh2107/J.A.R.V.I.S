@@ -232,53 +232,31 @@ All data stored locally in `memory.json`. Never transmitted externally.
 
 ---
 
-## API Reference
+## 🤖 Multi-Agent Integration
 
-### BehaviorTracker Methods
+Behavior tracking is now a core responsibility of the **MemoryAgent** and **ContextAgent**.
 
-```python
-# Daily lifecycle
-BehaviorTracker.handle_daily_start(memory)   # First-launch sequence
-BehaviorTracker.handle_daily_end(memory)     # Logout sequence
-
-# Time analysis
-BehaviorTracker.start_time_analysis(memory)
-BehaviorTracker.sleep_time_analysis(memory)
-
-# Usage tracking
-BehaviorTracker.track_song(memory, song_name)
-BehaviorTracker.track_browser(memory, browser_name)
-BehaviorTracker.track_app(memory, app_name)
-BehaviorTracker.track_command(memory, command)
-
-# Insights
-BehaviorTracker.daily_insight(memory)
-BehaviorTracker.late_night_check(memory)
-
-# Getters
-BehaviorTracker.get_favourite_song(memory) -> Optional[str]
-BehaviorTracker.get_preferred_browser(memory) -> Optional[str]
-
-# Contextual responses
-BehaviorTracker.music_response(memory, song_name) -> str
-BehaviorTracker.browser_response(memory, browser) -> str
-```
+- **MemoryAgent**: Long-term storage of habits, preferences, and patterns in `memory.json`.
+- **ContextAgent**: Real-time monitoring of active apps, browsers, and idle states to detect deviations from habits.
+- **ProactiveAgent**: Uses behavioral data to determine when to surface suggestions or alerts.
 
 ---
 
-## Troubleshooting
+## Storage & Implementation
 
-| Problem | Cause | Solution |
-|---------|-------|----------|
-| Briefing not showing | Already ran today | Runs once per day only |
-| Wrong baseline times | Default values | Edit `memory.json` → `base_start_time` |
-| Logout not detected | Wrong phrase | Use one of the logout phrases above |
-| Favourite song wrong | Low play count | Play counts update automatically |
+- **Logic**: `modules/behavior.py` and `agents/memory_agent.py`
+- **Memory**: Persistent storage in `memory.json`.
+- **Agent**: `agents/memory_agent.py`
+
+---
+
+## Configuration
+
+Daily baselines and tracking thresholds are managed in `memory.json` and handled by the `MemoryAgent`.
 
 ---
 
 **See also:**
+- [Architecture](ARCHITECTURE.md) — System design and data flows
 - [Daily Briefing](DAILY_BRIEFING.md) — First-launch briefing details
-- [Task Reminder](TASK_REMINDER.md) — Pending task announcement after briefing
-- [Suggestion Engine](SUGGESTION_ENGINE.md) — How command_frequency drives suggestions
-- [Media Controls](MEDIA_CONTROLS.md) — Commands that get tracked
+- [Suggestion Engine](SUGGESTION_ENGINE.md) — How behavioral data drives suggestions

@@ -1,178 +1,147 @@
 # System Architecture
 
+## Multi-Agent Orchestration Model
+
+JARVIS has transitioned from a monolithic layered architecture to a distributed multi-agent system coordinated by a central orchestrator and an event-driven core.
+
+### 🏗️ Core Infrastructure (`core/`)
+
+1. **[Event Bus](../core/event_bus.py)**: The central messaging hub.
+   - **Pub/Sub**: Agents publish events (e.g., `AppChanged`) and subscribe to topics (e.g., `UserCommandReceived`).
+   - **Thread-Safe**: Uses thread-safe queues and locks to handle parallel agent operations.
+2. **[Orchestrator](../core/orchestrator.py)**: The primary coordinator.
+   - **Lifecycle Management**: Initializes, starts, and stops all specialized agents.
+   - **Task Routing**: Receives user input, consults the **Reasoning Agent** for a plan, and dispatches tasks.
+3. **[Agent Base](../core/agent.py)**: The standard interface for all specialized units.
+4. **[Startup Orchestrator](../core/startup_orchestrator.py)**: 13-phase sequential boot pipeline.
+   - Eliminates race conditions by enforcing strict phase ordering.
+   - Publishes `SystemBootStarted`, `GreetingCompleted`, `BriefingCompleted`, and `StartupSequenceCompleted` events.
+5. **[Startup Guard](../core/startup_guard.py)**: Patches `jarvis_say()` during boot to defer non-critical output until the system is fully ready.
+
+---
+
+### 🤖 Component Map (Specialized Agents)
+
+```mermaid
+graph TD
+    User([User Input]) --> Main[jarvis.py]
+    Main --> StartupOrch[Startup Orchestrator]
+    StartupOrch --> Orchestrator[Orchestrator]
+
+    subgraph Core Agents
+        Orchestrator <--> Reasoning[Reasoning Agent]
+        Orchestrator --> Action[Action Agent]
+        Orchestrator --> Voice[Voice Agent]
+        Orchestrator --> Vision[Vision Agent]
+    end
+
+    subgraph Background Agents
+        Orchestrator --> Context[Context Agent]
+        Orchestrator --> Memory[Memory Agent]
+        Orchestrator --> Search[Search Agent]
+        Orchestrator --> Notification[Notification Agent]
+        Orchestrator --> Proactive[Proactive Agent]
+        Orchestrator --> Workflow[Workflow Agent]
+        Orchestrator --> Security[Security Agent]
+        Orchestrator --> Testing[Testing Agent]
+    end
+
+    subgraph Modules Logic
+        Action --> Executor[modules/executor.py]
+        Action --> System[modules/system.py]
+        Reasoning --> AI[modules/ai.py]
+        Search --> SM[modules/search.py]
+        Notification --> WhatsApp[modules/whatsapp.py]
+        Context --> CE[modules/context_engine.py]
+        Memory --> PM[modules/persistent_memory.py]
+        Proactive --> PI[modules/proactive_intelligence.py]
+        Vision --> VS[vision/screen.py]
+        Vision --> VM[vision/monitor.py]
+        Vision --> VA[vision/accessibility.py]
+        Vision --> VO[vision/ocr.py]
+        Vision --> VC[vision/context.py]
+    end
+
+    Bus((Event Bus)) <--- Core Agents
+    Bus <--- Background Agents
+```
+
+### 📋 Specialized Agents (`agents/`)
+
+| Agent | Responsibility | Underlying Modules |
+|-------|----------------|--------------------|
+| **Reasoning** | Planning & Intent | `modules/ai.py` |
+| **Vision** | Screen Awareness | `vision/` modules, `groq-vision` |
+| **Action** | Execution | `modules/executor.py`, `modules/system.py` |
+| **Voice** | Speech Output | `subprocess`, `powershell` |
+| **Context** | Awareness | `modules/context_engine.py` |
+| **Memory** | Persistence | `modules/persistent_memory.py`, `logs/memory.json` |
+| **Search** | Research | `modules/search.py` |
+| **Notification** | Monitoring | `winsdk`, `modules/whatsapp.py`, `modules/whatsapp_listener.py` |
+| **Proactive** | Anticipation | `modules/behavior.py`, `modules/proactive_intelligence.py` |
+| **Workflow** | Sequences | `modules/routine.py` |
+| **Security** | Safety | `agents/security_agent.py` |
+| **Testing** | Quality Assurance | `agents/testing_agent.py` (stub) |
+
+---
+
 ## Command Execution Pipeline
 
 ```
 USER INPUT (keyboard or voice)
     ↓
-LAYER -0: FRIDAY / VISION INTERCEPT  ← absolute first check
-  • Any command starting with "friday" or "vision"
-  • Routed directly to VisionAgent — no JARVIS logic runs
-  • VisionAgent lazy-initialised on first use
-  • Returns immediately
+jarvis.py
     ↓
-LAYER -1: WHATSAPP REPLY CONFIRMATION
-  • "send it" / "cancel" / "discard" etc.
-  • Expiry check (60s auto-clear)
-  • Returns immediately if consumed
+orchestrator.route_task(text, context)
     ↓
-LAYER -1b: YOUTUBE "PLAY IT"
-  • "play it" / "play the video" / "open it" etc.
-  • Opens first pending subscription video
-  • Returns immediately if consumed
+ReasoningAgent.handle_task({action: "plan", input: text})
     ↓
-LAYER -1c: TASK DELETION CONFIRMATION
-  • "yes" / "no" / "cancel" etc.
-  • Resolves pending task delete after "task N is done"
-  • Returns immediately if consumed
-    ↓ [only if not a confirmation]
-LAYER 0: SPECIAL COMMANDS
-  • Logout phrases → end-of-day tracking
-  • Task reminder (set tasks / show tasks / task N is done)
-  • Routine management (set/activate/list/delete/edit)
-  • Scheduler (schedule/list scheduled/delete scheduled)
-  • Fast chat (greetings)
+    ├─ Intent detection (Groq/Grok/Ollama)
+    ├─ Entity extraction
+    └─ Plan Generation (Action List)
     ↓
-LAYER 1: MANUAL COMMAND DETECTION  ← highest priority, no AI
-  • play / song / video / music
-  • open / launch / start / close / go to
-  • pause / resume / next / previous / skip
-  • mute / unmute / volume
-  • reply / send message / whatsapp
-  • screenshot / take screenshot / capture screen
-    ↓ [only if not manual]
-LAYER 1.5: SEARCH INTERCEPT
-  • Real-time keywords (news, latest, score, price…)
-  • Runs AI routing first to check for QueryAutomation
-    ↓ [only if not search]
-LAYER 2: AI ROUTING (Groq / Grok)
-  ├─ command  → ActionExecutor.execute()
-  ├─ query    → QueryAutomation (≥85% confidence)
-  └─ chat     → ChatManager / SearchManager
+Orchestrator.execute_plan(plan)
     ↓
-POST-EXECUTION
-  • SuggestionEngine — 1 smart suggestion
-  • JarvisLearner — adaptive preference update (1-in-3 chance)
+Specialized Agent.handle_task(sub_task)
+    ↓
+EventBus.publish("task_completed", result)
+    ↓
+VoiceAgent.speak(response)
 ```
 
 ---
 
-## Component Map
+## Data Flow: Startup Orchestration
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│  JarvisEngine                                            │
-│  • handle_command()  — main dispatch loop                │
-│  • memory: JarvisMemory                                  │
-│  • routine_engine: RoutineEngine                         │
-└──────────────────────────────────────────────────────────┘
-         │
-         ├── BehaviorTracker      — daily start/end, usage tracking
-         │       └── daily_briefing()  — weather + news + trending
-         │                └── TaskReminder.announce_pending_tasks()  — pending tasks after briefing
-         │
-         ├── IntentRouter         — AI classification (Groq/Grok)
-         │       └── _ollama_fallback()  — local TinyLlama fallback
-         │
-         ├── QueryAutomation      — platform opening for queries
-         │       └── 4 intent types × 10 domains × max 2 platforms
-         │
-         ├── SearchManager        — real-time data (Serper + NewsAPI)
-         │
-         ├── ActionExecutor       — command dispatch
-         │       ├── execute_manual()   — deterministic path
-         │       └── execute()          — AI-data path
-         │
-         ├── SystemActions        — OS-level actions
-         │       ├── open_app()         — 7-priority resolution chain
-         │       ├── close_app()        — intent-aware close
-         │       └── open_url()         — browser launch
-         │
-         ├── MediaSearcher        — YouTube/Spotify playback
-         │       └── play_song()        — tab reuse + auto-minimize
-         │
-         ├── MediaController      — playback controls
-         │       └── execute_control()  — platform-aware keys
-         │
-         ├── WhatsAppMessenger    — WhatsApp Web send automation
-         │
-         ├── WhatsAppIntelligence — background message monitor + AI reply
-         │       ├── monitor_loop()        — instance method, daemon thread
-         │       ├── _on_wa_notification() — winsdk callback: print + speak + suggest
-         │       ├── handle_new_message()  — title-polling fallback handler
-         │       ├── generate_reply()      — personal dict → AI fallback
-         │       └── handle_confirmation() — "send it" / "cancel" intercept
-         │
-         ├── TranslationEngine    — Google Translate (no key)
-         │
-         ├── DataAnalyzer         — CSV/Excel analysis + chart + prediction
-         │
-         ├── ScreenshotCapture    — _take_screenshot() module-level helper
-         │       ├── shared_hud.root.withdraw()   — hide HUD before capture
-         │       ├── pyautogui.screenshot()        — full-screen capture
-         │       ├── shared_hud.root.deiconify()  — restore HUD (always)
-         │       └── saves to screenshots/screenshot_YYYY-MM-DD_HH-MM-SS.png
-         │
-         ├── YouTubeSubscriptions — daily subscription video updates
-         │
-         ├── SuggestionEngine     — post-execution hybrid AI + rule suggestions
-         │
-         ├── RoutineEngine        — named command sequences
-         │
-         ├── TaskReminder         — persistent daily task reminders
-         │       ├── add_tasks()              — store tasks in memory.json
-         │       ├── get_pending_tasks()      — rollover: date <= today + incomplete
-         │       ├── complete_task_by_index() — mark done by display index
-         │       ├── delete_task_by_id()      — permanent removal
-         │       └── announce_pending_tasks() — silent if none, overdue marker
-         │
-         ├── SchedulerEngine      — Windows Task Scheduler integration
-         │
-         ├── LocalAppCache        — Start Menu + Program Files scan
-         │
-         ├── FileOpener           — user directory + drive file scan
-         │
-         ├── RateLimiter          — Groq free-plan limit enforcement
-         │
-         ├── JarvisLearner        — adaptive preference updates
-         │
-         ├── JarvisHUD            — persistent always-on HUD widget (jarvis_hud.py)
-         │       ├── show_persistent()         — starts once at JARVIS startup
-         │       ├── activate()                — expand to active state (380×420)
-         │       ├── close()                   — collapse to idle (380×220), no destroy
-         │       ├── force_close()             — actually destroys the window
-         │       ├── hide_for_screenshot()     — withdraw() for screenshot capture
-         │       ├── restore_after_screenshot()— deiconify() after capture
-         │       └── set_command_callback()    — routes HUD input to handle_command()
-         │
-         ├── VisionAgent (FRIDAY) — screen automation agent (vision/vision/agent.py)
-         │       ├── start()                   — starts ScreenMonitor background thread
-         │       ├── run_task(task)            — multi-step task loop with AI planning
-         │       ├── analyze_screen(question) — vision model screen description
-         │       ├── handle_command(command)  — routes to run_task or analyze_screen
-         │       ├── _two_pass_click(params)  — DPI-aware precise element clicking
-         │       ├── _find_and_close_tab()    — two-pass tab locate + Ctrl+W
-         │       ├── _hud_activate/status/done/hide/restore() — JarvisHUD bridge
-         │       └── _jarvis_speak/_jarvis_listen() — JARVIS voice bridge
-         │
-         ├── AIBrain              — Groq vision + planning (vision/vision/ai_brain.py)
-         │       ├── plan_next_action()        — PLANNER_SYSTEM_PROMPT + vision model
-         │       ├── find_element()            — FIND_ELEMENT_PROMPT + grid screenshot
-         │       └── analyze_screen()          — vision model screen description
-         │
-         ├── ScreenMonitor        — background screen capture (vision/vision/monitor.py)
-         │       ├── start()                   — daemon thread, 1 capture/sec
-         │       ├── get_latest()              — cached base64 screenshot
-         │       └── get_latest_with_grid()    — fresh capture with 50px coord grid
-         │
-         ├── ActionExecutor (FRIDAY) — mouse/keyboard actions (vision/vision/actions.py)
-         │       ├── _detect_dpi_scale()       — GetDeviceCaps(LOGPIXELSX) / 96
-         │       ├── _click/_right_click/_double_click() — smooth move + DPI convert
-         │       ├── _open_app/_open_url()     — app launch + Brave URL open
-         │       ├── _close_app/_close_tab/_close_window() — taskkill / Ctrl+W / Alt+F4
-         │       └── _type/_press/_scroll/_wait() — keyboard and scroll actions
-         │
-         └── whatsapp_listener    — winsdk toast notification reader (whatsapp_listener.py)
+python jarvis.py
+    ↓
+JarvisEngine.__init__()
+  → startup_guard.install_guard()     — patches jarvis_say() to defer output
+  → orchestrator.start()              — registers all 11 agents
+  → context_engine.start()           — silent background polling begins
+  → persistent_memory.on_startup()   — loads sessions.json (silent)
+  → proactive_intelligence.start()   — starts scheduler (gated, silent)
+  → whatsapp_intelligence.monitor_loop() — starts (gated, silent)
+    ↓
+startup_orchestrator.run(jarvis)
+  Phase 1: Core Init          → silent
+  Phase 2: Voice Ready        → silent
+  Phase 3: Context Init       → waits for first context poll
+  Phase 4: Memory Restore     → waits for sessions.json load
+  Phase 5: Boot Greeting      → 🔊 cinematic greeting (synchronous TTS)
+  Phase 6: Startup Animation  → brief visual pause
+  Phase 7: Daily Briefing     → 🔊 weather + news + trends (once/day)
+  Phase 8: Pending Tasks      → 🔊 task reminders
+  Phase 9: Proactive          → 🔊 behavior insight + resume suggestion
+  Phase 10: Background        → YouTube watcher starts
+  Phase 11: Notifications     → WhatsApp monitor unlocked
+  Phase 12: Ambient           → proactive intelligence unlocked
+  Phase 13: Idle Listening    → 🔊 "Ready, Boss."
+    ↓
+startup_guard.remove_guard()  — restores original jarvis_say()
+    ↓
+Main input loop begins
 ```
 
 ---
@@ -246,26 +215,18 @@ JarvisEngine.__init__()
     ↓
 monitor_loop() — tries winsdk notification listener first:
     ↓
-whatsapp_listener.listen_notifications(callback)
+modules/whatsapp_listener.py — listen_notifications(callback)
   → UserNotificationListener.current.request_access_async()
       ├─ ALLOWED → poll get_notifications_async(TOAST) every 1s
       │            filter app name contains "whatsapp"
       │            extract texts via ToastGeneric binding
-      │            _parse_notification(texts):
-      │              direct: texts[0]=sender, texts[1]=message
-      │              group:  texts[0]=group, texts[1]="Sender: msg"
       │            dedup by notification ID + (sender, message) deque
       │            → callback(sender, message)
-      │                → _on_wa_notification(sender, message)
-      │                    → print announce to terminal (GREEN)
-      │                    → threading.Thread(target=speak, ...) — non-blocking
-      │                    → generate_reply(sender, message)
-      │                    → set _pending_reply + _pending_timestamp
-      │                    → print suggestion (MAGENTA) + speak in thread
+      │                → handle_new_message(sender, new_count)
+      │                    [gated: only fires after boot completes]
       └─ DENIED → fall back to Chrome title polling (2s interval)
                   _extract_unread_count(title) — count-delta detection
                   fires only when count INCREASES
-                  resets when count drops to 0
     ↓
 User types "send it"
     ↓
@@ -293,7 +254,7 @@ jarvis_hud.py — Tk thread running mainloop()
     • Arc reactor animation
     • Clock, JARVIS label, STANDBY badge
     • Command input bar at bottom
-    • hud_position.json loaded → window placed at saved position
+    • logs/hud_position.json loaded → window placed at saved position
     ↓
 User types in HUD command input → presses Enter
   → set_command_callback fires handle_command(text) in daemon thread
@@ -308,10 +269,12 @@ During query automation:
 Drag:
   ButtonPress-1 on canvas/root → _on_drag_start (stores x_root, y_root)
   B1-Motion → _on_drag_motion (delta from x_root, clamp to screen)
-  ButtonRelease-1 → _on_drag_end (saves position to hud_position.json)
+  ButtonRelease-1 → _on_drag_end (saves position to logs/hud_position.json)
 ```
 
 ---
+
+## Data Flow: Translation
 
 ```
 User: "translate hello to hindi"
@@ -361,11 +324,11 @@ LAYER 1: starts with "take screenshot" → is_manual_command = True
 ActionExecutor.execute_manual()
   → _SCREENSHOT_TRIGGERS match → _take_screenshot(command)
       │
-      ├─ shared_hud.root.withdraw()       — hide HUD
+      ├─ shared_hud.root.withdraw()         — hide HUD
       ├─ shared_hud.root.update_idletasks() — flush Tk event queue
-      ├─ time.sleep(0.15)                 — wait for compositor
-      ├─ pyautogui.screenshot()           — capture full screen (HUD excluded)
-      ├─ shared_hud.root.deiconify()      — restore HUD (always, even on failure)
+      ├─ time.sleep(0.15)                   — wait for compositor
+      ├─ pyautogui.screenshot()             — capture full screen (HUD excluded)
+      ├─ shared_hud.root.deiconify()        — restore HUD (always, even on failure)
       ├─ os.makedirs("screenshots/", exist_ok=True)
       ├─ screenshot.save("screenshots/screenshot_YYYY-MM-DD_HH-MM-SS.png")
       └─ jarvis_say("Screenshot captured, Boss. Saved as ...")
@@ -373,22 +336,14 @@ ActionExecutor.execute_manual()
 JarvisLogger.log_action({ intent: "screenshot", file: filepath, success: True })
 ```
 
-Also reachable via AI routing when `intent == "screenshot"` is returned by IntentRouter.
-
 ---
 
 ## Data Flow: Daily Briefing
 
 ```
-First launch of the day
+Startup Orchestrator — Phase 7
     ↓
-BehaviorTracker.handle_daily_start(memory)
-  → memory.last_active_date != today → proceed
-  → Set last_active_date = today, save
-  → start_time_analysis()
-  → daily_insight()
-    ↓
-run_briefing()  [in main()]
+run_briefing()
   → daily_briefing()
       ├── SearchManager.answer_with_realtime("weather today Ahmedabad")
       ├── SearchManager.answer_with_realtime("latest news India today")
@@ -398,7 +353,6 @@ run_briefing()  [in main()]
               → get_new_videos(memory, all_videos)
               → announce up to 3 new videos
               → mark_seen(memory, all_videos)
-              → _pending_videos = new_videos[:3]
   → TaskReminder.announce_pending_tasks(memory)
       → get_pending_tasks(): date <= today AND completed=false
       → sorted: oldest date first, then by id
@@ -447,7 +401,7 @@ SystemActions.close_app(target) (AI Routed)
 
 ---
 
-## Memory Schema (memory.json)
+## Memory Schema (`logs/memory.json`)
 
 ```json
 {
@@ -509,7 +463,7 @@ python jarvis.py --run "play lofi"
 - No terminal UI
 - Executes single command and exits
 - Used by Windows Task Scheduler
-- Logs to `logs.json`
+- Logs to `logs/logs.json`
 
 ---
 
@@ -522,7 +476,6 @@ LAYER -0: cmd_lower.startswith("friday ") → True
   task = "open word and type hello world"
     ↓
 JarvisEngine._vision_agent is None → first use:
-  sys.path.insert(0, "vision/")
   from vision.agent import VisionAgent
   _vision_agent = VisionAgent(voice_enabled=False)
   _vision_agent.start()  → ScreenMonitor.start() (1 capture/sec)
@@ -532,45 +485,19 @@ _vision_agent.run_task("open word and type hello world")
   shared_hud.activate(query="FRIDAY: open word...", platforms=[])
     ↓
   Step 1:
-    shared_hud.hide_for_screenshot()
     screenshot_b64 = monitor.get_latest()
-    shared_hud.restore_after_screenshot()
     AIBrain.plan_next_action(task, screenshot, step=1, history=[])
       → Groq vision model → { action: "open_app", params: {name: "word"} }
     ActionExecutor.execute("open_app", {name: "word"})
-      → subprocess.Popen("start winword", shell=True)
-      → time.sleep(2)
-    task_actions.append("open_app({name: word}) → Opened word")
-    shared_hud.set_progress(4)   # 1/20 * 90 = 4%
     ↓
-  Step 2:
-    screenshot_b64 = monitor.get_latest()  # Word start screen visible
-    AIBrain.plan_next_action(...)
-      → { action: "screenshot", params: {} }  # confirm Word loaded
-    ↓
-  Step 3:
-    AIBrain.plan_next_action(...)
-      → { action: "click_element",
-          params: {description: "Blank document template"} }
-    _two_pass_click({description: "Blank document template"})
-      → monitor.get_latest_with_grid()  # fresh capture with 50px grid
-      → AIBrain.find_element(grid_b64, "Blank document template")
-          → Groq vision → { found: true, x: 320, y: 210 }
-      → dpi_scale = GetDeviceCaps(LOGPIXELSX) / 96  (e.g. 1.25)
-      → log_x = 320 / 1.25 = 256, log_y = 210 / 1.25 = 168
-      → pyautogui.moveTo(256, 168, duration=0.4)
-      → pyautogui.click(256, 168)
-    ↓
-  Step 4–N: type verification, type("hello world"), done()
+  Step 2–N: verify, click, type, done()
     ↓
   result.startswith("DONE:")
     _jarvis_speak("Typed hello world in Word.")
     shared_hud.update_answer("Typed hello world in Word.")
-    shared_hud.set_progress(100)
     shared_hud.close(delay=4.0)
-    _session_history.append("[TASK: open word...] → Done: Typed hello world")
 ```
 
 ---
 
-**Last updated:** 2026-05-08
+**Last updated:** 2026-05-10

@@ -26,6 +26,7 @@ coverage.xml
 .cache
 nosetests.xml
 pytest_cache/
+logs/test_reports/
 
 # ── Virtual environments ──────────────────────────────────────────────────────
 .venv/
@@ -46,10 +47,17 @@ secrets.json
 *api_key*
 
 # ── JARVIS runtime data (user-specific, generated at runtime) ─────────────────
-memory.json
-logs.json
-routines.json
-hud_position.json
+# All JSON data files now live under logs/
+logs/memory.json
+logs/logs.json
+logs/routines.json
+logs/hud_position.json
+logs/sessions.json
+logs/sessions.json.tmp
+
+# ── JARVIS event + diagnostic logs ───────────────────────────────────────────
+logs/event_history.jsonl
+logs/test_reports/
 
 # ── JARVIS screenshots (captured at runtime) ──────────────────────────────────
 screenshots/
@@ -73,6 +81,9 @@ vision/logs/
 .vscode/
 .idea/
 *.kiro/
+
+# ── Context Engine runtime ────────────────────────────────────────────────────
+context_timeline.json
 
 # ── OS generated ──────────────────────────────────────────────────────────────
 .DS_Store

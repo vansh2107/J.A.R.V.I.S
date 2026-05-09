@@ -349,8 +349,32 @@ run(channels: list)
 
 ---
 
+## 🤖 Multi-Agent Integration
+
+The YouTube Subscription system is now managed by the **WorkflowAgent** and **ActionAgent**.
+
+- **WorkflowAgent**: Coordinates background polling and startup catch-up sequences.
+- **ActionAgent**: Handles the `play it` command and physical browser automation for opening videos.
+- **NotificationAgent**: Formats and delivers the video alerts via voice and HUD.
+- **MemoryAgent**: Tracks `youtube_seen_videos` and channel IDs in `memory.json`.
+
+---
+
+## Storage & Implementation
+
+- **Logic**: `modules/youtube.py` and `agents/workflow_agent.py`
+- **RSS**: Managed via `feedparser` in background daemon threads.
+- **Agent**: `agents/workflow_agent.py`
+
+---
+
+## Configuration
+
+Channel IDs and seen-video caps are managed in `memory.json` and handled by the `MemoryAgent`.
+
+---
+
 **See also:**
-- [RSSextractor.py](../RSSextractor.py) — Channel ID extraction tool
+- [Architecture](ARCHITECTURE.md) — Multi-agent coordination flow
 - [Daily Briefing](DAILY_BRIEFING.md) — Full startup sequence
-- [Behavior Tracking](BEHAVIOR_TRACKING.md) — Daily tracking system
-- [Architecture](ARCHITECTURE.md) — Command pipeline and data flows
+- [Behavior Tracking](BEHAVIOR_TRACKING.md) — Daily tracking system managed by MemoryAgent

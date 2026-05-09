@@ -140,19 +140,32 @@ Without these keys, each section falls back to its error message gracefully.
 
 ---
 
-## Relationship to Behavior Tracking
+## 🤖 Multi-Agent Integration
 
-The daily briefing is part of the first-launch sequence managed by `BehaviorTracker.handle_daily_start()`. The full first-launch sequence is:
+The Daily Briefing is now coordinated by the **WorkflowAgent** and **SearchAgent**.
 
-1. Set `memory.day_start_time` and `memory.last_active_date`
-2. `start_time_analysis()` — early/late/on-time feedback
-3. `daily_insight()` — preferred browser, total songs, favourite track
-4. `daily_briefing()` — weather, news, trending ← this feature
-5. `TaskReminder.announce_pending_tasks()` — pending task list ← runs after briefing
+- **WorkflowAgent**: Triggers the briefing sequence on first launch and manages section transitions.
+- **SearchAgent**: Fetches and summarizes the weather, news, and trending data.
+- **ProactiveAgent**: Gathers behavioral insights (start times) for the pre-briefing analysis.
+- **MemoryAgent**: Provides the task list for the post-briefing announcement.
+
+---
+
+## Storage & Implementation
+
+- **Logic**: `modules/briefing.py` and `agents/workflow_agent.py`
+- **Memory**: Gated by `memory.json` → `last_active_date`.
+- **Agent**: `agents/workflow_agent.py`
+
+---
+
+## Configuration
+
+Section queries and character caps are managed in `modules/briefing.py`.
 
 ---
 
 **See also:**
-- [Behavior Tracking](BEHAVIOR_TRACKING.md) — Full first-launch sequence
-- [Architecture](ARCHITECTURE.md) — SearchManager and real-time data flow
+- [Architecture](ARCHITECTURE.md) — Multi-agent coordination flow
+- [Behavior Tracking](BEHAVIOR_TRACKING.md) — First-launch sequence managed by MemoryAgent
 - [Task Reminder](TASK_REMINDER.md) — Pending task announcement after briefing

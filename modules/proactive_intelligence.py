@@ -1,0 +1,650 @@
+
+"""
+proactive_intelligence.py - J.A.R.V.I.S Proactive Intelligence System
+
+Adds what the existing systems lack:
+  1. AttentionManager   - tracks focus state, gates ALL proactive alerts
+  2. FocusTracker       - measures sustained focus duration per workflow
+  3. IgnoreTracker      - learns which suggestions user ignores, reduces frequency
+  4. PredictiveEngine   - predicts likely next actions from habit patterns
+  5. ProactiveScheduler - orchestrates all proactive behaviors with priority + cooldown
+
+Reuses:
+  - context_engine.bus (event bus)
+  - persistent_memory.HabitAnalyzer (habit data)
+  - context_engine.get_context() (live state)
+  - existing _COOLDOWN system in context_engine
+
+Does NOT duplicate:
+  - Battery alerts (context_engine already handles)
+  - Coding streak (context_engine already handles)
+  - Distraction detection (context_engine already handles)
+  - SuggestionEngine post-command suggestions (jarvis.py already handles)
+  - Resume suggestion on startup (persistent_memory already handles)
+  - Daily insight (BehaviorTracker already handles)
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import defaultdict, deque
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+# ---------------------------------------------------------------------------
+# PRIORITY LEVELS
+# ---------------------------------------------------------------------------
+
+class Priority:
+    CRITICAL = 0   # battery critical, system overheating
+    HIGH     = 1   # important reminders, resource warnings
+    MEDIUM   = 2   # workflow suggestions, break reminders
+    LOW      = 3   # optional hints, companion app suggestions
+    SILENT   = 4   # suppressed entirely
+
+
+# ---------------------------------------------------------------------------
+# ATTENTION STATE
+# ---------------------------------------------------------------------------
+
+class AttentionState:
+    """
+    Represents the user's current attention/focus state.
+    Controls which priority levels are allowed to interrupt.
+    """
+    FOCUSED    = "focused"     # deep work — only CRITICAL allowed
+    WORKING    = "working"     # normal work — HIGH+ allowed
+    IDLE       = "idle"        # idle — all allowed
+    GAMING     = "gaming"      # fullscreen game — only CRITICAL allowed
+    MEETING    = "meeting"     # call/meeting — only CRITICAL allowed
+    RELAXED    = "relaxed"     # browsing/social — all allowed
+
+    # Minimum priority level allowed to interrupt each state
+    _INTERRUPT_THRESHOLD: Dict[str, int] = {
+        "focused":  Priority.CRITICAL,
+        "working":  Priority.HIGH,
+        "idle":     Priority.LOW,
+        "gaming":   Priority.CRITICAL,
+        "meeting":  Priority.CRITICAL,
+        "relaxed":  Priority.LOW,
+    }
+
+    @staticmethod
+    def min_priority_for(state: str) -> int:
+        return AttentionState._INTERRUPT_THRESHOLD.get(state, Priority.MEDIUM)
+
+
+# ---------------------------------------------------------------------------
+# ATTENTION MANAGER
+# ---------------------------------------------------------------------------
+
+class AttentionManager:
+    """
+    Tracks the user's current attention state.
+    Acts as the gating layer for ALL proactive alerts.
+    Infers state from context_engine data — no new tracking.
+    """
+
+    def __init__(self):
+        self._state = AttentionState.IDLE
+        self._state_since = time.time()
+        self._lock = threading.Lock()
+
+    def update(self, snap) -> str:
+        """
+        Infer attention state from a ContextSnapshot.
+        Returns the new state string.
+        """
+        if snap is None:
+            return self._state
+
+        wf  = (snap.workflow or "").lower()
+        app = (snap.active_app or "").lower()
+        win = (snap.active_window or "").lower()
+
+        new_state = AttentionState.IDLE
+
+        # Gaming: fullscreen game detected
+        if wf == "gaming" or any(k in app for k in
+                ("valorant","minecraft","steam","fortnite","pubg","gta","roblox")):
+            new_state = AttentionState.GAMING
+
+        # Meeting: video call detected
+        elif wf == "meeting" or any(k in app for k in
+                ("zoom","teams","meet","webex")):
+            new_state = AttentionState.MEETING
+
+        # Focused: deep coding/designing/writing with low idle
+        elif wf in ("coding","designing","writing","data work") and                 (snap.idle_seconds or 0) < 30:
+            new_state = AttentionState.FOCUSED
+
+        # Working: any productive workflow
+        elif wf in ("coding","designing","writing","data work","studying","email"):
+            new_state = AttentionState.WORKING
+
+        # Relaxed: social/entertainment
+        elif wf in ("browsing social","watching","listening","gaming"):
+            new_state = AttentionState.RELAXED
+
+        # Idle
+        elif snap.idle:
+            new_state = AttentionState.IDLE
+
+        else:
+            new_state = AttentionState.WORKING
+
+        with self._lock:
+            if new_state != self._state:
+                self._state = new_state
+                self._state_since = time.time()
+
+        return new_state
+
+    def get_state(self) -> str:
+        with self._lock:
+            return self._state
+
+    def state_duration_minutes(self) -> float:
+        with self._lock:
+            return (time.time() - self._state_since) / 60.0
+
+    def allows(self, priority: int) -> bool:
+        """Return True if the given priority level is allowed to interrupt."""
+        threshold = AttentionState.min_priority_for(self._state)
+        return priority <= threshold
+
+
+# ---------------------------------------------------------------------------
+# FOCUS TRACKER
+# ---------------------------------------------------------------------------
+
+class FocusTracker:
+    """
+    Tracks sustained focus duration per workflow.
+    Fires break reminders for any workflow (not just coding).
+    Coding streak is already handled by context_engine — this covers the rest.
+    """
+
+    # Minutes of sustained focus before suggesting a break (per workflow)
+    _BREAK_THRESHOLDS: Dict[str, int] = {
+        "coding":    120,   # context_engine handles 180min; we suggest at 120
+        "designing": 90,
+        "writing":   90,
+        "studying":  60,
+        "data work": 90,
+    }
+
+    # Cooldown between break suggestions per workflow (seconds)
+    _BREAK_COOLDOWN = 3600  # 1 hour
+
+    def __init__(self):
+        self._focus_start: Dict[str, float] = {}
+        self._last_break_suggestion: Dict[str, float] = {}
+        self._current_workflow = ""
+
+    def update(self, workflow: str) -> Optional[Tuple[str, int]]:
+        """
+        Update focus tracking. Returns (workflow, minutes) if break is due,
+        else None.
+        """
+        if not workflow or workflow == "idle":
+            self._focus_start.clear()
+            self._current_workflow = ""
+            return None
+
+        now = time.time()
+
+        # Workflow changed — reset timer for old workflow
+        if workflow != self._current_workflow:
+            self._current_workflow = workflow
+            self._focus_start[workflow] = now
+            return None
+
+        # Check if break is due
+        threshold_mins = self._BREAK_THRESHOLDS.get(workflow)
+        if threshold_mins is None:
+            return None
+
+        start = self._focus_start.get(workflow, now)
+        elapsed_mins = (now - start) / 60.0
+
+        if elapsed_mins >= threshold_mins:
+            # Check cooldown
+            last = self._last_break_suggestion.get(workflow, 0.0)
+            if now - last >= self._BREAK_COOLDOWN:
+                self._last_break_suggestion[workflow] = now
+                self._focus_start[workflow] = now  # reset timer
+                return (workflow, int(elapsed_mins))
+
+        return None
+
+
+# ---------------------------------------------------------------------------
+# IGNORE TRACKER
+# ---------------------------------------------------------------------------
+
+class IgnoreTracker:
+    """
+    Tracks which suggestion types the user ignores.
+    Reduces frequency of ignored suggestions automatically.
+    A suggestion is "ignored" if JARVIS fires it but no related command follows.
+    """
+
+    _IGNORE_THRESHOLD = 3    # after 3 ignores, halve frequency
+    _MAX_IGNORE_MULT  = 8.0  # max multiplier on cooldown (8x = very rare)
+
+    def __init__(self):
+        self._ignore_counts: Dict[str, int] = defaultdict(int)
+        self._accept_counts: Dict[str, int] = defaultdict(int)
+        self._last_suggestion: Optional[str] = None
+        self._last_suggestion_time: float = 0.0
+        self._lock = threading.Lock()
+
+    def record_suggestion(self, suggestion_key: str) -> None:
+        with self._lock:
+            self._last_suggestion = suggestion_key
+            self._last_suggestion_time = time.time()
+
+    def record_command(self, command: str) -> None:
+        """Call after every user command to check if last suggestion was acted on."""
+        with self._lock:
+            if self._last_suggestion and                     (time.time() - self._last_suggestion_time) < 120:
+                # User issued a command within 2 min of suggestion — accepted
+                self._accept_counts[self._last_suggestion] += 1
+                self._last_suggestion = None
+            elif self._last_suggestion and                     (time.time() - self._last_suggestion_time) >= 120:
+                # No related command — ignored
+                self._ignore_counts[self._last_suggestion] += 1
+                self._last_suggestion = None
+
+    def get_cooldown_multiplier(self, suggestion_key: str) -> float:
+        """Return cooldown multiplier based on ignore history. 1.0 = normal."""
+        with self._lock:
+            ignores = self._ignore_counts.get(suggestion_key, 0)
+            accepts = self._accept_counts.get(suggestion_key, 0)
+            net = ignores - accepts
+            if net <= 0:
+                return 1.0
+            mult = 2.0 ** min(net // self._IGNORE_THRESHOLD, 3)
+            return min(mult, self._MAX_IGNORE_MULT)
+
+    def is_suppressed(self, suggestion_key: str) -> bool:
+        """Return True if this suggestion is effectively suppressed (8x cooldown)."""
+        return self.get_cooldown_multiplier(suggestion_key) >= self._MAX_IGNORE_MULT
+
+
+# ---------------------------------------------------------------------------
+# PREDICTIVE ENGINE
+# ---------------------------------------------------------------------------
+
+class PredictiveEngine:
+    """
+    Predicts likely next actions from habit patterns.
+    Uses persistent_memory.HabitAnalyzer — no new data collection.
+    """
+
+    def __init__(self):
+        self._cache: Optional[Dict] = None
+        self._cache_ts: float = 0.0
+
+    def _get_habits(self) -> Dict:
+        now = time.time()
+        if self._cache is None or (now - self._cache_ts) > 600:
+            try:
+                from modules import persistent_memory
+                self._cache = persistent_memory.get_habit_insights()
+                self._cache_ts = now
+            except Exception:
+                self._cache = {}
+        return self._cache or {}
+
+    def predict_companion_apps(self, current_app: str) -> List[str]:
+        """Return apps likely to be opened alongside current_app."""
+        habits = self._get_habits()
+        cooc = habits.get("cooccurrence", {})
+        return cooc.get(current_app.lower().strip(), [])[:3]
+
+    def predict_workflow_for_time(self) -> Optional[str]:
+        """Return the workflow typically done at this time of day."""
+        habits = self._get_habits()
+        h = datetime.now().hour
+        if 6 <= h < 12:    bucket = "morning"
+        elif 12 <= h < 18: bucket = "afternoon"
+        elif 18 <= h < 22: bucket = "evening"
+        else:               bucket = "night"
+        return habits.get("time_patterns", {}).get(bucket)
+
+    def should_suggest_music(self, workflow: str) -> bool:
+        """
+        Return True if user habitually plays music during this workflow.
+        Checks if any music app co-occurs with coding/designing/writing.
+        """
+        habits = self._get_habits()
+        cooc = habits.get("cooccurrence", {})
+        music_apps = {"spotify", "youtube", "gaana", "jiosaavn", "soundcloud"}
+        # Check if any music app co-occurs with workflow-related apps
+        wf_apps = {
+            "coding":    ["kiro","vscode","code","jarvis"],
+            "designing": ["figma","canva","photoshop"],
+            "writing":   ["word","notion","docs"],
+        }
+        for app in wf_apps.get(workflow, []):
+            companions = cooc.get(app, [])
+            if any(m in companions for m in music_apps):
+                return True
+        return False
+
+    def predict_system_risk(self, snap) -> Optional[Tuple[str, int]]:
+        """
+        Predict system resource risks.
+        Returns (risk_type, severity) or None.
+        """
+        if snap is None:
+            return None
+        if not snap.charging and (snap.battery or 100) <= 15:
+            return ("battery", Priority.HIGH)
+        if (snap.cpu or 0) >= 90:
+            return ("cpu", Priority.HIGH)
+        if (snap.ram or 0) >= 90:
+            return ("ram", Priority.MEDIUM)
+        return None
+
+
+
+# ---------------------------------------------------------------------------
+# PROACTIVE SCHEDULER (Central Orchestrator)
+# ---------------------------------------------------------------------------
+
+class ProactiveScheduler:
+    """
+    Central orchestrator for all proactive intelligence.
+    - Polls context every 10s (lightweight, not 2s like context_engine)
+    - Gates all alerts through AttentionManager
+    - Applies IgnoreTracker cooldown multipliers
+    - Fires new proactive scenarios not covered by existing systems
+    - Wires into context_engine.bus for event-driven triggers
+    """
+
+    _POLL_INTERVAL = 10.0  # seconds
+
+    # Cooldowns for new scenarios (seconds)
+    _COOLDOWNS: Dict[str, float] = {
+        "break_reminder":       3600.0,   # 1h between break suggestions
+        "music_suggestion":     7200.0,   # 2h between music hints
+        "system_cpu":           300.0,    # 5min between CPU warnings
+        "system_ram":           300.0,    # 5min between RAM warnings
+        "late_night":           3600.0,   # 1h between late-night warnings
+        "predicted_workflow":   86400.0,  # 24h between time-based predictions
+        "companion_app":        1800.0,   # 30min between companion hints
+    }
+
+    def __init__(self, jarvis_say_fn: Callable, memory=None):
+        self._say         = jarvis_say_fn
+        self._memory      = memory
+        self._attention   = AttentionManager()
+        self._focus       = FocusTracker()
+        self._ignore      = IgnoreTracker()
+        self._predictor   = PredictiveEngine()
+        self._last_fired: Dict[str, float] = {}
+        self._stop_evt    = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._wired       = False
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        self._wire_events()
+        self._thread = threading.Thread(
+            target=self._loop, daemon=True, name="ProactiveIntelligence"
+        )
+        self._thread.start()
+        logging.debug("ProactiveIntelligence: started")
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def notify_command(self, command: str) -> None:
+        """Call after every user command for ignore tracking."""
+        self._ignore.record_command(command)
+
+    # ── Event wiring ──────────────────────────────────────────────────────
+
+    def _wire_events(self) -> None:
+        if self._wired:
+            return
+        try:
+            from modules import context_engine
+            context_engine.bus.subscribe("UserActive", self._on_user_active)
+            context_engine.bus.subscribe("AppChanged",  self._on_app_changed)
+            self._wired = True
+        except Exception as exc:
+            logging.debug(f"ProactiveIntelligence: event wire failed: {exc}")
+
+    def _on_user_active(self, event: str, data: Any) -> None:
+        """When user returns from idle, check if a workflow prediction is useful."""
+        try:
+            predicted = self._predictor.predict_workflow_for_time()
+            if not predicted or predicted in ("general", "idle"):
+                return
+            if not self._can_fire("predicted_workflow"):
+                return
+            from modules import context_engine
+            snap = context_engine.get_context()
+            if snap and snap.workflow and snap.workflow != "idle":
+                return  # already in a workflow, no need to predict
+            self._fire(
+                "predicted_workflow",
+                f"Based on your habits, you usually {predicted} around this time, Boss.",
+                Priority.LOW
+            )
+        except Exception as exc:
+            logging.debug(f"ProactiveIntelligence._on_user_active: {exc}")
+
+    def _on_app_changed(self, event: str, data: Any) -> None:
+        """When app changes, check for companion app suggestion."""
+        try:
+            new_app = (data or {}).get("to", "")
+            if not new_app:
+                return
+            companions = self._predictor.predict_companion_apps(new_app)
+            if not companions:
+                return
+            key = f"companion_app_{new_app}"
+            if not self._can_fire(key):
+                return
+            if self._ignore.is_suppressed(key):
+                return
+            c = companions[0]
+            self._fire(
+                key,
+                f"You usually open {c} alongside {new_app}, Boss.",
+                Priority.LOW,
+                suggestion_key=key
+            )
+        except Exception as exc:
+            logging.debug(f"ProactiveIntelligence._on_app_changed: {exc}")
+
+    # ── Main poll loop ─────────────────────────────────────────────────────
+
+    def _loop(self) -> None:
+        while not self._stop_evt.is_set():
+            try:
+                self._tick()
+            except Exception as exc:
+                logging.debug(f"ProactiveIntelligence._loop: {exc}")
+            self._stop_evt.wait(self._POLL_INTERVAL)
+
+    def _tick(self) -> None:
+        # Gate: do not fire proactive alerts during startup boot sequence
+        try:
+            from core.startup_orchestrator import startup_orchestrator as _so
+            if not _so.is_boot_complete():
+                return
+        except Exception:
+            pass
+
+        try:
+            from modules import context_engine
+            snap = context_engine.get_context()
+        except Exception:
+            return
+
+        if snap is None:
+            return
+
+        # Update attention state
+        self._attention.update(snap)
+
+        # 1. Break reminder (any sustained focus workflow)
+        wf = snap.workflow or "idle"
+        break_due = self._focus.update(wf)
+        if break_due:
+            wf_name, elapsed = break_due
+            # Skip if context_engine already handles coding streak at 180min
+            if not (wf_name == "coding" and elapsed >= 180):
+                self._fire(
+                    "break_reminder",
+                    f"You've been {wf_name} for {elapsed} minutes, Boss. Consider a short break.",
+                    Priority.MEDIUM
+                )
+
+        # 2. Music suggestion during focused work (habit-based)
+        if wf in ("coding","designing","writing") and                 not snap.media_playing and                 self._predictor.should_suggest_music(wf):
+            self._fire(
+                "music_suggestion",
+                f"You usually play music while {wf}, Boss. Want me to start something?",
+                Priority.LOW
+            )
+
+        # 3. System resource warnings (CPU/RAM — battery handled by context_engine)
+        risk = self._predictor.predict_system_risk(snap)
+        if risk:
+            risk_type, priority = risk
+            if risk_type == "cpu":
+                self._fire("system_cpu",
+                    f"CPU is at {snap.cpu}%, Boss. System is under heavy load.",
+                    priority)
+            elif risk_type == "ram":
+                self._fire("system_ram",
+                    f"RAM usage is at {snap.ram}%, Boss. Consider closing some apps.",
+                    priority)
+
+        # 4. Late-night check (BehaviorTracker.late_night_check is defined but never called)
+        h = datetime.now().hour
+        if 0 <= h < 4 and not snap.idle:
+            self._fire(
+                "late_night",
+                "It's past midnight and you're still active, Boss. You should rest.",
+                Priority.MEDIUM
+            )
+
+    # ── Firing logic ──────────────────────────────────────────────────────
+
+    def _can_fire(self, key: str) -> bool:
+        """Check cooldown for a given alert key."""
+        base_cooldown = self._COOLDOWNS.get(key, 300.0)
+        # Apply ignore multiplier if applicable
+        mult = self._ignore.get_cooldown_multiplier(key)
+        cooldown = base_cooldown * mult
+        now = time.time()
+        return (now - self._last_fired.get(key, 0.0)) >= cooldown
+
+    def _fire(self, key: str, message: str, priority: int,
+              suggestion_key: Optional[str] = None) -> None:
+        """
+        Fire a proactive alert if:
+        1. Cooldown has passed
+        2. Attention state allows this priority
+        3. Not suppressed by ignore tracker
+        """
+        if not self._can_fire(key):
+            return
+        if not self._attention.allows(priority):
+            logging.debug(f"ProactiveIntelligence: suppressed [{key}] — attention={self._attention.get_state()}")
+            return
+
+        self._last_fired[key] = time.time()
+
+        # Track for ignore detection
+        sk = suggestion_key or key
+        self._ignore.record_suggestion(sk)
+
+        # Color by priority
+        try:
+            import jarvis as _j
+            color_map = {
+                Priority.CRITICAL: _j.Colors.RED,
+                Priority.HIGH:     _j.Colors.YELLOW,
+                Priority.MEDIUM:   _j.Colors.CYAN,
+                Priority.LOW:      _j.Colors.MAGENTA,
+            }
+            color = color_map.get(priority, _j.Colors.CYAN)
+            self._say(message, color)
+        except Exception:
+            self._say(message, "")
+
+    def get_attention_state(self) -> str:
+        return self._attention.get_state()
+
+    def get_status(self) -> Dict[str, Any]:
+        return {
+            "attention_state":    self._attention.get_state(),
+            "attention_duration": round(self._attention.state_duration_minutes(), 1),
+            "focus_workflow":     self._focus._current_workflow,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Module-level singleton
+# ---------------------------------------------------------------------------
+
+_scheduler: Optional[ProactiveScheduler] = None
+
+
+def start(jarvis_say_fn: Callable, memory=None) -> None:
+    """Initialize and start the proactive intelligence system."""
+    global _scheduler
+    _scheduler = ProactiveScheduler(jarvis_say_fn, memory)
+    _scheduler.start()
+
+
+def stop() -> None:
+    global _scheduler
+    if _scheduler:
+        _scheduler.stop()
+
+
+def notify_command(command: str) -> None:
+    """Call after every user command for ignore tracking."""
+    if _scheduler:
+        _scheduler.notify_command(command)
+
+
+def get_attention_state() -> str:
+    """Return current attention state string."""
+    if _scheduler:
+        return _scheduler.get_attention_state()
+    return AttentionState.IDLE
+
+
+def get_status() -> Dict[str, Any]:
+    """Return current proactive intelligence status."""
+    if _scheduler:
+        return _scheduler.get_status()
+    return {}
+
+
+def allows_interrupt(priority: int = Priority.MEDIUM) -> bool:
+    """Return True if current attention state allows an interrupt at given priority."""
+    if _scheduler:
+        return _scheduler._attention.allows(priority)
+    return True
+

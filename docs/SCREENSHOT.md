@@ -67,28 +67,21 @@ Filename format: `screenshot_YYYY-MM-DD_HH-MM-SS.png`
 
 ## Architecture
 
-The feature is implemented as a single module-level helper `_take_screenshot()` in `jarvis.py`, called from two places:
+The screenshot capability is now managed by the **VisionAgent**.
 
-- **`ActionExecutor.execute_manual()`** — triggered by manual keyword detection (`"screenshot"`, `"take screenshot"`, etc.)
-- **`ActionExecutor.execute()`** — triggered when the AI router returns `intent == "screenshot"`
-
-The HUD hide/restore uses two methods added to `JarvisHUD`:
-
-```python
-shared_hud.hide_for_screenshot()    # withdraw() via after()
-shared_hud.restore_after_screenshot()  # deiconify() via after()
-```
-
-`_take_screenshot()` calls `root.withdraw()` / `root.deiconify()` directly (synchronously) rather than via `after()`, because it needs to block until the hide is complete before sleeping and capturing.
+- **VisionAgent**: Provides high-level capture actions (`capture`, `analyze_screen`).
+- **ActionAgent**: Can trigger a simple capture via `VisionAgent`.
+- **HUD Integration**: The HUD continues to hide automatically during capture to ensure it is not visible in the screenshot.
 
 ---
 
-## Dependencies
+## Storage & Implementation
 
-Uses `pyautogui.screenshot()` — already in `requirements.txt`. No new dependencies.
+- **Logic**: `vision/screen.py` and `vision/memory.py`
+- **Agent**: `agents/vision_agent.py`
 
 ---
 
 **See also:**
+- [Vision System](VISION_SYSTEM.md) — advanced real-time awareness and OCR
 - [Architecture](ARCHITECTURE.md) — Command pipeline
-- [Examples](EXAMPLES.md) — Real-world usage

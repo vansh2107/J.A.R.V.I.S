@@ -126,63 +126,30 @@ Every translation is logged to `logs.json`:
 
 ---
 
-## Technical Reference
+## 🤖 Multi-Agent Integration
 
-### TranslationEngine Class
+The Translation system is now managed by the **ReasoningAgent** and **SearchAgent**.
 
-```python
-TranslationEngine.translate(text: str, target: str = "english") -> tuple
-# Returns: (translated_text, detected_lang_code)
-# On failure: (error_message, None)
-
-TranslationEngine._resolve_lang_code(lang_name: str) -> str
-# Converts "hindi" → "hi", "french" → "fr", etc.
-```
-
-### Intent Router Prompt Examples
-
-```
-Input: "translate hello to hindi"
-Output: {"type":"command","intent":"translate","entities":{"text":"hello","target_language":"hindi"},"confidence":95}
-
-Input: "translate bonjour"
-Output: {"type":"command","intent":"translate","entities":{"text":"bonjour"},"confidence":90}
-```
+- **ReasoningAgent**: Detects the `translate` intent and extracts the source text and target language.
+- **SearchAgent**: Executes the network request to the translation API.
+- **NotificationAgent**: Can be used to translate incoming WhatsApp messages automatically.
 
 ---
 
-## Use Cases
+## Storage & Implementation
 
-### 1. Quick Word Lookup
-```
-> translate ephemeral
-JARVIS: "ephemeral" in English is "ephemeral"
-        (already English — or use target language)
+- **Logic**: `modules/translation.py` and `agents/search_agent.py`
+- **API**: Google Translate (via `translate.googleapis.com`).
+- **Agent**: `agents/search_agent.py`
 
-> translate ephemeral to hindi
-JARVIS: "ephemeral" in Hindi is "क्षणिक"
-```
+---
 
-### 2. Multilingual Messaging
-```
-> translate I will be late to spanish
-JARVIS: "I will be late" in Spanish is "Llegaré tarde"
-```
+## Configuration
 
-### 3. Reading Foreign Text
-```
-> translate 你好世界
-JARVIS: "你好世界" in English is "Hello World"
-```
-
-### 4. Learning Languages
-```
-> translate good morning to japanese
-JARVIS: "good morning" in Japanese is "おはようございます"
-```
+Language codes and default targets are managed in `modules/translation.py`.
 
 ---
 
 **See also:**
-- [Architecture](ARCHITECTURE.md) — How intent routing works
-- [Examples](EXAMPLES.md) — More command examples
+- [Architecture](ARCHITECTURE.md) — System design and data flows
+- [EXAMPLES.md](EXAMPLES.md) — Real-world usage examples

@@ -193,47 +193,30 @@ Note: `open_platforms` from the AI is **overridden to `True`** for all `real_tim
 
 ---
 
-## Key Rules
+## 🤖 Multi-Agent Integration
 
-- Max **2 platforms** per query — never more
-- **`real_time` queries always open platforms** — `open_platforms` override is unconditional
-- **`factual` queries answered inline** — no browser for high-confidence stable answers
-- **Response validated** — `INSUFFICIENT_DATA` triggers yellow warning, never silent bad output
-- YouTube only for `explanation` or `entertainment` — never for `real_time`/`factual`
-- Instagram only for `social` domain entertainment queries
-- Confidence threshold **85%** unchanged
+The Query Automation system is now managed by the **SearchAgent**.
+
+- **SearchAgent**: Coordinates real-time searching, AI summarization, and platform automation.
+- **ReasoningAgent**: Determines the `intent_type` and `domain` of the query.
+- **ActionAgent**: Handles the physical browser automation for opening platforms.
 
 ---
 
-## JARVIS Feedback
+## Storage & Implementation
 
-```
-"Opening Google Sports and CREX for that, Boss."   ← sports query
-"Opening Google for that, Boss."                   ← weather query
-"Opening Google Finance and Google for that, Boss." ← finance query
-"Opening Google News and Google for that, Boss."   ← politics/news query
-"Opening WebMD for that, Boss."                    ← medical query
-"Opening Stack Overflow and YouTube for that, Boss." ← coding explanation
-```
+- **Logic**: `modules/search.py` and `agents/search_agent.py`
+- **API**: Uses Serper API for real-time grounding.
+- **Agent**: `agents/search_agent.py`
 
 ---
 
-## Logging
+## Configuration
 
-Every query automation logs `live_data_ok` so you can track Serper reliability:
-
-```json
-{
-  "command": "ipl score today",
-  "intent": "query_automation_with_answer",
-  "intent_type": "real_time",
-  "domain": "sports",
-  "live_data_ok": true,
-  "success": true,
-  "timestamp": "2026-05-04 15:32:11"
-}
-```
+Platform mappings and domain keywords are managed in `modules/search.py`.
 
 ---
 
-**Last updated:** 2026-05-04
+**See also:**
+- [Architecture](ARCHITECTURE.md) — System design and data flows
+- [EXAMPLES.md](EXAMPLES.md) — Real-world usage examples

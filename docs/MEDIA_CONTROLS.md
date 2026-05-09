@@ -353,18 +353,33 @@ Edit `memory.json`:
 }
 ```
 
-### Add Web App Shortcuts
-Edit `jarvis.py` → `SystemActions.WEB_APPS`:
-```python
-WEB_APPS = {
-    "myapp": "https://myapp.com",
-    "custom": "https://custom.site.com",
-}
-```
+## 🤖 Multi-Agent Integration
+
+Media and App controls are now primarily managed by the **ActionAgent** and **VisionAgent**.
+
+- **ActionAgent**: Executes deterministic commands (open, close, pause, skip) and browser automation.
+- **VisionAgent**: Provides visual grounding for UI interactions (e.g., clicking the "Play" button if media keys fail).
+- **ReasoningAgent**: Extracts song names, app names, and intent from natural language.
+- **ContextAgent**: Infers the active workflow to determine if media should be paused (e.g., during a meeting).
+
+---
+
+## Storage & Implementation
+
+- **Logic**: `modules/media.py` and `agents/action_agent.py`
+- **Automation**: Uses `pyautogui` and `winrt` for OS-level controls.
+- **Agent**: `agents/action_agent.py`
+
+---
+
+## Configuration
+
+Pre-mapped web apps and browser preferences are managed in `modules/media.py` and synced to `memory.json` by the `MemoryAgent`.
 
 ---
 
 **See also:**
+- [Architecture](ARCHITECTURE.md) — Multi-agent coordination flow
 - [Routines](ROUTINES.md) — Automate sequences of commands
 - [Scheduling](SCHEDULING.md) — Schedule commands to run automatically
-- [Query Automation](QUERY_AUTOMATION_SYSTEM.md) — Automatic platform opening for queries
+- [Query Automation](QUERY_AUTOMATION.md) — Automatic platform opening for queries

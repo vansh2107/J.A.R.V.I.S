@@ -441,84 +441,30 @@ View `logs.json` to see scheduled task execution history.
 
 ---
 
-## API Reference
+## 🤖 Multi-Agent Integration
 
-### SchedulerEngine Methods
+The Scheduling system is now integrated with the **WorkflowAgent** and **ActionAgent**.
 
-```python
-# Schedule task
-SchedulerEngine.schedule(
-    task_name: str,
-    time_str: str,
-    command: str,
-    days: Optional[str] = None,
-    day_keyword: Optional[str] = None
-) -> Tuple[bool, str]
+- **WorkflowAgent**: Handles scheduled routines and sequences.
+- **ActionAgent**: Executes individual scheduled commands.
+- **Task Scheduler**: Windows native service used for persistence.
 
-# Delete task
-SchedulerEngine.delete(task_name: str) -> Tuple[bool, str]
+---
 
-# List tasks
-SchedulerEngine.list_tasks() -> List[str]
+## Storage & Implementation
 
-# Parse time
-SchedulerEngine._parse_time(raw: str) -> Optional[str]
-
-# Parse days
-SchedulerEngine._parse_days(text: str) -> Tuple[Optional[str], Optional[str], str]
-
-# Flexible parser (NEW)
-SchedulerEngine._parse_schedule_flexible(text: str) -> Tuple[...]
-```
+- **Logic**: `modules/executor.py` (for `--run` handling) and `modules/routine.py` (for routine scheduling).
+- **Agent**: `agents/workflow_agent.py` and `agents/action_agent.py`.
 
 ---
 
 ## Configuration
 
-### Python Path
-Edit `jarvis.py` → `SchedulerEngine._python_path()`:
-```python
-@staticmethod
-def _python_path() -> str:
-    return sys.executable  # Current Python interpreter
-```
-
-### Script Path
-Edit `jarvis.py` → `SchedulerEngine._script_path()`:
-```python
-@staticmethod
-def _script_path() -> str:
-    return os.path.abspath(__file__)  # This script
-```
-
-### Task Prefix
-Edit `jarvis.py` → `SchedulerEngine.TASK_PREFIX`:
-```python
-TASK_PREFIX = "JARVIS_"  # All tasks start with this
-```
-
----
-
-## Windows Task Scheduler Integration
-
-### View Tasks
-1. Open Task Scheduler (Win + R → `taskschd.msc`)
-2. Navigate to Task Scheduler Library
-3. Look for tasks starting with `JARVIS_`
-
-### Manual Task Creation
-```bash
-schtasks /create /tn "JARVIS_test" /tr "python jarvis.py --run \"play lofi\"" /sc daily /st 21:00
-```
-
-### Manual Task Deletion
-```bash
-schtasks /delete /tn "JARVIS_test" /f
-```
+Scheduled tasks are registered as standard Windows tasks. Settings like task prefixes and Python paths are managed in the relevant module files.
 
 ---
 
 **See also:**
 - [Routines](ROUTINES.md) — Create command sequences to schedule
 - [Media Controls](MEDIA_CONTROLS.md) — Commands you can schedule
-- [Query Automation](QUERY_AUTOMATION_SYSTEM.md) — Queries work in scheduled tasks too
+- [Vision System](VISION_SYSTEM.md) — Visual awareness in scheduled tasks

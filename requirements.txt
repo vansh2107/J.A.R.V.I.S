@@ -1,67 +1,76 @@
 # JARVIS Assistant - Python Dependencies
+# Install: pip install -r requirements.txt
 
-# Windows API
+# ── Windows API ───────────────────────────────────────────────────────────────
 pywin32==311
 psutil==7.2.2
 
-# Automation
+# ── Automation ────────────────────────────────────────────────────────────────
 pyautogui==0.9.54
 pyperclip==1.11.0
 keyboard==0.13.5
 pygetwindow==0.0.9
 
-# Screen capture (VISION / FRIDAY)
+# ── Screen capture (Vision / FRIDAY) ─────────────────────────────────────────
 mss==10.2.0
 Pillow==12.2.0
+opencv-python==4.13.0.92
 
-# Audio Control
+# ── OCR (Vision / FRIDAY) ────────────────────────────────────────────────────
+# Requires Tesseract-OCR installed separately:
+# https://github.com/UB-Mannheim/tesseract/wiki
+pytesseract==0.3.13
+
+# ── Windows UI Automation (Vision / FRIDAY accessibility tree) ───────────────
+uiautomation==2.0.18
+
+# ── Audio control ─────────────────────────────────────────────────────────────
 pycaw==20251023
 comtypes==1.4.16
 
-# HTTP Requests
+# ── HTTP requests ─────────────────────────────────────────────────────────────
 requests==2.33.1
+httpx==0.28.1
 
-# Environment Variables
+# ── Environment variables ─────────────────────────────────────────────────────
 python-dotenv==1.2.2
 
-# Web Scraping (for search features)
+# ── Web scraping ──────────────────────────────────────────────────────────────
 beautifulsoup4==4.14.3
 
-# YouTube search (direct video URL resolution)
+# ── YouTube (RSS feed + video URL resolution) ─────────────────────────────────
+feedparser==6.0.11
 yt-dlp==2026.3.17
 
-# YouTube RSS feed parsing (no API key required)
-feedparser==6.0.11
-
-# Windows Notification Listener (WhatsApp real-time detection)
+# ── Windows notification listener (WhatsApp real-time detection) ──────────────
 # Primary: winrt (modern, actively maintained)
 winrt-Windows.UI.Notifications==3.2.1
 winrt-Windows.UI.Notifications.Management==3.2.1
 # Fallback: winsdk (older, kept for compatibility)
 winsdk==1.0.0b10
 
-# Scheduling
+# ── Scheduling ────────────────────────────────────────────────────────────────
 schedule==1.2.2
 
-# ── FRIDAY / VISION System ────────────────────────────────────────────────────
-
-# AI Models
+# ── AI models ─────────────────────────────────────────────────────────────────
 groq==1.2.0
-httpx==0.28.1
 openai==2.32.0
 google-generativeai==0.8.6
 
-# Voice output (TTS)
+# ── Voice output (TTS) ────────────────────────────────────────────────────────
 pyttsx3==2.99
 
-# Voice input (STT)
+# ── Voice input (STT) ─────────────────────────────────────────────────────────
 SpeechRecognition==3.16.1
 faster-whisper==1.2.1
-pyaudio==0.2.14
+PyAudio==0.2.14
 
-# Numerical / vision utilities
+# ── Data analysis (DataAnalyzer — optional, loaded inside try/except) ─────────
 numpy==2.4.4
-opencv-python==4.13.0.92
+pandas==3.0.2
+matplotlib==3.10.3
+scikit-learn==1.6.1
+openpyxl==3.1.5
 
-# Web automation (for browser control)
+# ── Web automation (browser control) ─────────────────────────────────────────
 selenium==4.43.0

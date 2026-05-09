@@ -90,16 +90,26 @@ The AI output is stripped of any `bad_keywords` (e.g., "play music", "open chrom
 
 ---
 
-## Technical Reference
+## 🤖 Multi-Agent Integration
 
-### Memory Additions
-The `JarvisMemory` dynamically tracks:
-- `memory.recent_intents`
-- `memory.patterns`
-- `memory.session_mode`
+The Suggestion Engine is now integrated with the **ProactiveAgent** and **ReasoningAgent**.
 
-### Disabling Suggestions
-Comment out the suggestion blocks in `ActionExecutor.execute_action()` inside `jarvis.py`.
+- **ProactiveAgent**: Gathers post-execution context and determines if a suggestion is appropriate.
+- **ReasoningAgent**: Generates dynamic AI suggestions via `ChatManager`.
+- **MemoryAgent**: Provides behavior patterns and session history.
+
+---
+
+## Storage & Implementation
+
+- **Logic**: `modules/behavior.py` and `agents/proactive_agent.py`
+- **Agent**: `agents/proactive_agent.py`
+
+---
+
+## Configuration
+
+Suggestions are governed by the `ProactiveAgent`. To disable or adjust frequencies, refer to the agent configuration.
 
 ---
 

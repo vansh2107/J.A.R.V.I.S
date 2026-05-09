@@ -8,45 +8,123 @@ Complete overview of JARVIS documentation organization.
 
 ```
 J.A.R.V.I.S/
-├── README.md                    # Main entry point
+├── README.md                    # Feature overview & quick start
+├── jarvis.py                    # Primary production entry point
+├── jarvis_hud.py                # Persistent HUD widget
+├── MULTI_AGENT_ARCHITECTURE.md  # Distributed system design
 ├── DOCUMENTATION_STRUCTURE.md   # This file
-├── RSSextractor.py              # YouTube channel ID extraction tool
 │
-├── docs/
-│   ├── INDEX.md                 # Documentation index
-│   ├── QUERY_AUTOMATION.md      # Query automation system
-│   ├── MEDIA_CONTROLS.md        # Media and app controls
-│   ├── ROUTINES.md              # Routines system
-│   ├── SCHEDULING.md            # Scheduling system
-│   ├── BEHAVIOR_TRACKING.md     # Behavior tracking
-│   ├── DAILY_BRIEFING.md        # Morning briefing system
-│   ├── TASK_REMINDER.md         # Persistent daily task reminders
-│   ├── YOUTUBE_SUBSCRIPTIONS.md # YouTube RSS subscription updates
-│   ├── TRANSLATION.md           # Multi-language translation
-│   ├── DATA_ANALYSIS.md         # CSV/Excel analysis
-│   ├── REPLY_SYSTEM.md          # WhatsApp send + intelligence
-│   ├── SUGGESTION_ENGINE.md     # Post-execution suggestions
-│   ├── VOICE_AND_RATE_LIMITING.md # Voice I/O and rate limits
+├── core/                        # Central system
+│   ├── agent.py                 # Base agent class
+│   ├── ambient.py               # Ambient intelligence
+│   ├── dialogue_state.py        # Dialogue & Task Stack
+│   ├── emotional.py             # Emotional intelligence layer
+│   ├── event_bus.py             # Message bus
+│   ├── multimodal.py            # Multimodal input handling
+│   ├── operational.py           # Operational awareness
+│   ├── orchestrator.py          # Central coordinator
+│   ├── personality.py           # Adaptive tone & behavior
+│   ├── startup_guard.py         # Boot-time output deferral
+│   ├── startup_orchestrator.py  # 13-phase sequential boot pipeline
+│   └── system_integration.py   # OS & hardware integration
+│
+├── agents/                      # Specialized intelligent agents
+│   ├── action_agent.py          # Execution
+│   ├── context_agent.py         # Awareness
+│   ├── memory_agent.py          # Persistence
+│   ├── notification_agent.py    # Monitoring
+│   ├── proactive_agent.py       # Anticipation
+│   ├── reasoning_agent.py       # Brain / Planning
+│   ├── search_agent.py          # Research
+│   ├── security_agent.py        # Safety & access control
+│   ├── testing_agent.py         # Testing infrastructure (stub)
+│   ├── vision_agent.py          # Screen perception
+│   ├── voice_agent.py           # Speech output
+│   └── workflow_agent.py        # Sequences
+│
+├── vision/                      # Vision System (Desktop Awareness)
+│   ├── __init__.py
+│   ├── accessibility.py         # UI Automation integration
+│   ├── actions.py               # Screen actions (click, type)
+│   ├── agent.py                 # Vision agent coordinator
+│   ├── ai_brain.py              # Vision AI integration
+│   ├── config.py                # Vision configuration
+│   ├── context.py               # Visual context analyzer
+│   ├── memory.py                # Screenshot memory system
+│   ├── monitor.py               # Background screen monitor
+│   ├── ocr.py                   # OCR engine
+│   └── screen.py                # Screen capture service
+│
+├── modules/                     # Decoupled utility logic
+│   ├── ai.py                    # Intent & Chat
+│   ├── behavior.py              # Habit engine
+│   ├── colors.py                # Terminal color constants
+│   ├── context_engine.py        # World model & workflow inference
+│   ├── executor.py              # Command execution
+│   ├── main.py                  # Multi-agent-only entry point
+│   ├── media.py                 # Media controls
+│   ├── parser.py                # Command parsing
+│   ├── persistent_memory.py     # Long-term memory persistence
+│   ├── proactive_intelligence.py# Proactive alert logic
+│   ├── routine.py               # Sequence engine
+│   ├── RSSextractor.py          # YouTube RSS channel ID tool
+│   ├── search.py                # Search wrappers
+│   ├── system.py                # OS operations
+│   ├── whatsapp.py              # Messaging
+│   └── whatsapp_listener.py     # Background notification listener
+│
+├── logs/                        # Runtime data (local, never transmitted)
+│   ├── event_history.jsonl      # Event bus history
+│   ├── hud_position.json        # HUD window position
+│   ├── logs.json                # Command & action logs
+│   ├── memory.json              # Persistent memory & preferences
+│   ├── routines.json            # Saved routines
+│   └── sessions.json            # Session snapshots
+│
+├── testing/                     # Testing infrastructure (stub)
+│   └── __init__.py
+│
+├── screenshots/                 # Captured screenshots (auto-saved)
+│
+├── docs/                        # Deep-dive documentation
+│   ├── INDEX.md                 # Doc index
+│   ├── ARCHITECTURE.md          # System design & data flows
+│   ├── IMPLEMENTATION.md        # Technical implementation details
 │   ├── COMMAND_PRIORITY.md      # Command routing priority
-│   ├── FILE_OPENER.md           # File and folder opening
-│   ├── SCREENSHOT.md            # Screenshot capture with HUD exclusion
-│   ├── VISION.md                # FRIDAY screen automation agent
-│   ├── ARCHITECTURE.md          # System architecture
-│   ├── IMPLEMENTATION.md        # Implementation details
-│   └── EXAMPLES.md              # Real-world examples
+│   ├── EXAMPLES.md              # Real-world usage examples
+│   ├── AMBIENT_INTELLIGENCE.md  # Presence & Focus awareness
+│   ├── BEHAVIOR_TRACKING.md     # Habit tracking
+│   ├── CONTEXT_ENGINE.md        # World model & workflow detection
+│   ├── CONVERSATIONAL_CONTINUITY.md # Dialogue & Multi-turn
+│   ├── DAILY_BRIEFING.md        # Morning briefing
+│   ├── DATA_ANALYSIS.md         # CSV/Excel analysis
+│   ├── DIALOGUE_STACK.md        # Technical task management
+│   ├── EMOTIONAL_INTELLIGENCE.md# Stress-aware tone adaptation
+│   ├── EVENT_BUS.md             # Technical event bus
+│   ├── FILE_OPENER.md           # File & folder opening
+│   ├── MEDIA_CONTROLS.md        # Media & app commands
+│   ├── OPERATIONAL_AWARENESS.md # Execution tracking & health
+│   ├── PERSISTENT_MEMORY.md     # Long-term memory
+│   ├── PERSONALITY_LAYER.md     # Adaptive tone & humor
+│   ├── PROACTIVE_INTELLIGENCE.md# Attention-aware proactive alerts
+│   ├── QUERY_AUTOMATION.md      # Intent-based platform automation
+│   ├── REPLY_SYSTEM.md          # WhatsApp send + intelligence
+│   ├── ROUTINES.md              # Named command sequences
+│   ├── SCHEDULING.md            # Windows Task Scheduler integration
+│   ├── SCREENSHOT.md            # Screen capture with HUD exclusion
+│   ├── SUGGESTION_ENGINE.md     # Post-execution suggestions
+│   ├── SYSTEM_INTEGRATION.md    # Deep OS & hardware control
+│   ├── TASK_REMINDER.md         # Persistent daily task reminders
+│   ├── TRANSLATION.md           # Multi-language translation
+│   ├── VISION_SYSTEM.md         # Vision system, OCR, visual grounding
+│   ├── VOICE_AND_RATE_LIMITING.md # Voice I/O, mute, rate limits
+│   ├── VOICE_VISION_INTEGRATION.md # Multimodal grounding
+│   └── YOUTUBE_SUBSCRIPTIONS.md # YouTube subscription updates
 │
-├── vision/
-│   └── vision/
-│       ├── __init__.py          # Package exports
-│       ├── agent.py             # VisionAgent orchestrator
-│       ├── ai_brain.py          # Groq vision + planning
-│       ├── actions.py           # Mouse/keyboard action executor
-│       ├── config.py            # Config loader (root .env aware)
-│       ├── monitor.py           # Background screen capture thread
-│       └── screen.py            # Screenshot + grid overlay
-│
-└── tests/
-    └── test_query_automation.py # Test suite
+├── .env                         # API keys (never commit)
+├── .env.example                 # API key template
+├── .gitignore
+└── requirements.txt
 ```
 
 ---
@@ -55,8 +133,7 @@ J.A.R.V.I.S/
 
 ### 1. Entry Point
 **File:** `README.md`  
-**Purpose:** Quick start and feature overview  
-**Length:** ~150 lines
+**Purpose:** Quick start and feature overview
 
 ### 2. Feature Guides
 **Files:** `docs/QUERY_AUTOMATION.md`, `docs/MEDIA_CONTROLS.md`, etc.  
@@ -76,13 +153,11 @@ J.A.R.V.I.S/
 
 ### 4. Examples & Tutorials
 **File:** `docs/EXAMPLES.md`  
-**Purpose:** Real-world usage scenarios  
-**Content:** Before/after comparisons, use cases
+**Purpose:** Real-world usage scenarios
 
 ### 5. Navigation
 **File:** `docs/INDEX.md`  
-**Purpose:** Documentation index and search  
-**Content:** Complete file listing, topic navigation
+**Purpose:** Documentation index and search
 
 ---
 
@@ -104,7 +179,7 @@ J.A.R.V.I.S/
 - INDEX.md provides central navigation
 
 ### 4. Consistent Structure
-All feature guides follow same structure
+All feature guides follow the same structure.
 
 ---
 
@@ -125,7 +200,7 @@ All feature guides follow same structure
 **Developers:**
 1. `docs/ARCHITECTURE.md`
 2. `docs/IMPLEMENTATION.md`
-3. `tests/` folder
+3. `testing/` folder
 
 ---
 
@@ -136,7 +211,7 @@ All feature guides follow same structure
 - Routines: `docs/ROUTINES.md`
 - Scheduling: `docs/SCHEDULING.md`
 - Tasks: `docs/TASK_REMINDER.md`
-- Vision: `docs/VISION.md`
+- Vision: `docs/VISION_SYSTEM.md`
 
 **Automation:**
 - Query: `docs/QUERY_AUTOMATION.md`
@@ -183,12 +258,11 @@ All feature guides follow same structure
 1. Create feature doc: `docs/NEW_FEATURE.md`
 2. Update `README.md`: Add summary + link
 3. Update `docs/INDEX.md`: Add to navigation and feature matrix
-4. Update `DOCUMENTATION_STRUCTURE.md`: Add to file tree and stats
+4. Update `DOCUMENTATION_STRUCTURE.md`: Add to file tree
 5. Cross-link: Add "See Also" to related docs
-6. Update `docs/ARCHITECTURE.md`: Add to component map and relevant data flows
+6. Update `docs/ARCHITECTURE.md`: Add to component map and data flows
 7. Update `docs/IMPLEMENTATION.md`: Add implementation details
 8. Update `docs/EXAMPLES.md`: Add real-world examples
-9. Update `docs/BEHAVIOR_TRACKING.md` / `docs/COMMAND_PRIORITY.md` if the feature touches those systems
 
 ### Updating Existing Docs
 1. Edit feature doc
@@ -209,7 +283,7 @@ All feature guides follow same structure
 - [ ] Proper markdown formatting
 
 ### For README
-- [ ] Concise (< 200 lines)
+- [ ] Concise
 - [ ] Links to all features
 - [ ] Quick start included
 - [ ] Configuration explained
@@ -218,25 +292,23 @@ All feature guides follow same structure
 - [ ] Complete command reference
 - [ ] Multiple examples
 - [ ] Troubleshooting section
-- [ ] API reference
 - [ ] "See Also" section
 
 ---
 
 ## 📊 Documentation Stats
 
-| Type | Files | Lines | Audience |
-|------|-------|-------|----------|
-| Entry Point | 1 | ~220 | Everyone |
-| Feature Guides | 17 | ~4,500 | Users |
-| Technical Docs | 2 | ~900 | Developers |
-| Examples | 1 | ~500 | Users |
-| Navigation | 1 | ~300 | Everyone |
-| Tools | 1 | ~200 | Users |
-| **Total** | **23** | **~6,620** | **All** |
+| Type | Files | Audience |
+|------|-------|----------|
+| Entry Point | 1 | Everyone |
+| Feature Guides | 20 | Users |
+| Technical Docs | 3 | Developers |
+| Examples | 1 | Users |
+| Navigation | 1 | Everyone |
+| **Total** | **26+** | **All** |
 
 ---
 
-**Documentation Status:** ✅ Complete
-**Last Updated:** 2026-05-08
-**Coverage:** 100%
+**Documentation Status:** ✅ Current  
+**Last Updated:** 2026-05-10  
+**Coverage:** All features documented

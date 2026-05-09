@@ -1,66 +1,57 @@
-# Command Priority System
+## 🤖 Multi-Agent Priority Hierarchy
 
-## 🎯 Objective
-
-Force media and manual commands to ALWAYS override AI/query routing.
-
----
-
-## ⚡ Priority Hierarchy
+In the new architecture, the **Orchestrator** manages task routing through layers of specialized agents.
 
 ```
 USER INPUT
     ↓
 ┌─────────────────────────────────────────┐
-│ LAYER -1: WHATSAPP REPLY CONFIRMATION   │
-│ • "send it" / "send reply" / "yes send" │
-│ • "cancel" / "don't send" / "discard"   │
-│ • Expiry check (60s)                    │
-│ • Intercepts BEFORE everything else     │
-└─────────────────────────────────────────┘
-    ↓ [only if not a WA confirmation]
-┌─────────────────────────────────────────┐
-│ LAYER -1c: TASK DELETION CONFIRMATION   │
-│ • "yes" / "yeah" / "confirm"            │
-│ • "no" / "cancel" / "keep it"           │
-│ • Resolves pending task delete          │
-│ • Intercepts before Layer 0             │
-└─────────────────────────────────────────┘
-    ↓ [only if not a task confirmation]
-┌─────────────────────────────────────────┐
-│ LAYER 0: SPECIAL COMMANDS               │
-│ • Logout phrases                        │
-│ • Task reminder commands                │
-│ • Routine / Scheduler commands          │
+│ LAYER -1: VISION PRE-PROCESSING         │
+│ • VisionAgent analyzes screen if needed │
+│ • Resolves "click that" or "read this"  │
 └─────────────────────────────────────────┘
     ↓
 ┌─────────────────────────────────────────┐
-│ LAYER 1: MANUAL COMMAND DETECTION       │
-│ (HIGHEST PRIORITY - BEFORE AI)          │
-│                                         │
-│ ✅ Media Commands:                      │
-│    • play, song, video, music           │
-│                                         │
-│ ✅ App Commands:                        │
-│    • open, launch, start, close         │
-│                                         │
-│ ✅ Media Control:                       │
-│    • pause, resume, next, previous      │
-│                                         │
-│ ✅ System Control:                      │
-│    • mute, unmute, volume               │
-│                                         │
-│ ✅ Routines & Scheduling:               │
-│    • set routine, activate, schedule    │
+│ LAYER 0: CONFIRMATION & GATING          │
+│ • NotificationAgent (WhatsApp replies)  │
+│ • MemoryAgent (Task deletions)          │
+│ • ProactiveAgent (Attention gating)     │
 └─────────────────────────────────────────┘
-    ↓ [ONLY IF NOT MANUAL]
+    ↓
 ┌─────────────────────────────────────────┐
-│ LAYER 2: AI ROUTING                     │
-│ • Query automation                      │
-│ • Chat responses                        │
-│ • Information queries                   │
+│ LAYER 1: DETERMINISTIC ROUTING          │
+│ • WorkflowAgent (Routines & Schedules)  │
+│ • ActionAgent (Media & App controls)    │
+│ • Direct keyword matches (Manual path)  │
+└─────────────────────────────────────────┘
+    ↓
+┌─────────────────────────────────────────┐
+│ LAYER 2: PROBABILISTIC REASONING        │
+│ • ReasoningAgent (Intent classification)│
+│ • SearchAgent (Queries & Translation)   │
+│ • ChatManager (Natural conversation)    │
 └─────────────────────────────────────────┘
 ```
+
+---
+
+## 🔥 Orchestration Rules
+
+### 1. Deterministic Overrides
+The `Orchestrator` checks for known keywords (e.g., `play`, `open`, `schedule`) before calling the `ReasoningAgent`. This ensures that common commands execute with 0ms AI overhead.
+
+### 2. Vision Grounding
+If a command contains visual pronouns (e.g., "this," "that," "there"), the `Orchestrator` immediately triggers the `VisionAgent` to provide coordinates or context to the `ReasoningAgent`.
+
+### 3. Asynchronous Confirmation
+Confirmations for WhatsApp or Task deletions are handled by the `EventBus`. The `Orchestrator` subscribes to these events and yields execution until the user provides a "yes/no" response.
+
+---
+
+**See also:**
+- [Architecture](ARCHITECTURE.md) — System design and data flows
+- [IMPLEMENTATION.md](IMPLEMENTATION.md) — Technical details
+- [MULTI_AGENT_ARCHITECTURE.md](../MULTI_AGENT_ARCHITECTURE.md) — Detailed agent map
 
 ---
 

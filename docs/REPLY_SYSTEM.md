@@ -4,6 +4,15 @@ Unified documentation for all platform-specific messaging integrations in JARVIS
 
 ---
 
+## 💬 Dialogue Continuity in Messaging
+
+The Reply System is now integrated with the **Conversational Continuity** layer. This enables:
+- **Reference Resolution**: "Reply to him" now automatically resolves to the last active contact or visible chat.
+- **Intent Correction**: "Reply to John... no wait, Adish" cancels the previous draft and starts a new one for the correct contact.
+- **Refinement Loops**: After a draft is suggested, you can say "make it more professional" or "add a smiley" to iterate on the message before sending.
+
+---
+
 ## Platforms
 
 | Platform | Status | Method |
@@ -324,45 +333,24 @@ WhatsAppIntelligence.PRIVACY_MODE = True
 | Send fails (contact mismatch) | Error message, pending cleared |
 | Reply expired | Cleared silently, message shown on next command |
 
-### Code Locations
+### Implementation Details
+
+The Reply System is now integrated into the Multi-Agent Architecture via the **NotificationAgent**.
 
 | Component | Location |
 |-----------|----------|
-| `whatsapp_listener.py` | Project root — Windows Notification Listener |
-| `WhatsAppIntelligence` class | `jarvis.py` — before `JarvisEngine` |
-| Monitor thread launch | `JarvisEngine.__init__()` |
-| Confirmation intercept | `JarvisEngine.handle_command()` — Layer -1 |
-| `WhatsAppMessenger.send()` | `jarvis.py` — `WhatsAppMessenger` class |
+| `whatsapp_listener.py` | Windows Notification Listener service |
+| `modules/whatsapp.py` | Core WhatsApp messaging logic |
+| `agents/notification_agent.py` | Agent orchestrating the reply flow |
 
 ---
 
-## Adding a New Platform
+## 🤖 Multi-Agent Integration
 
-When adding Gmail, Telegram, Instagram DM, etc., follow this pattern:
-
-1. **Parser** — add `CommandParser.parse_<platform>()` returning `{ target, message, valid }`
-2. **Messenger class** — add `<Platform>Messenger` with a `send(target, message)` method
-3. **Handler** — add detection block at the top of `execute_manual`
-4. **Keywords** — add trigger words to `MANUAL_KEYWORDS`
-5. **Override** — add `"<platform>" in cmd_lower` to `is_manual_command` in `handle_command`
-6. **Document** — add a section here following the same structure
-
-### Suggested Command Patterns (future)
-
-```
-# Gmail
-send email to <name> that <subject> | <body>
-reply to <name> on gmail that <message>
-
-# Telegram
-reply to <name> on telegram that <message>
-telegram <name> that <message>
-
-# Instagram DM
-dm <name> on instagram that <message>
-reply to <name> on instagram that <message>
-```
+- **NotificationAgent**: Monitors incoming messages and coordinates suggestions.
+- **ActionAgent**: Executes browser automation for sending.
+- **ReasoningAgent**: Generates intelligent reply suggestions.
 
 ---
 
-**Last updated:** 2026-05-04
+**Last updated:** 2026-05-09

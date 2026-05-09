@@ -175,65 +175,30 @@ Every analysis is logged to `logs.json`:
 
 ---
 
-## Technical Reference
+## 🤖 Multi-Agent Integration
 
-### DataAnalyzer Class
+The Data Analysis system is now managed by the **ActionAgent**.
 
-```python
-DataAnalyzer.load_file(file_path: str) -> (DataFrame | None, error_str | None)
-# Loads CSV or Excel. Returns (df, None) on success, (None, error) on failure.
-
-DataAnalyzer.analyze(df) -> (insights: list[str], numeric_cols: list[str])
-# Returns insight strings and list of numeric column names.
-
-DataAnalyzer.generate_chart(df, numeric_cols, filename="chart.png") -> str | None
-# Saves line chart PNG. Returns filename or None if no numeric data.
-
-DataAnalyzer.predict(df, numeric_cols) -> float | None
-# Returns predicted next value or None if insufficient data.
-```
-
-### Availability Guard
-
-```python
-_DATA_LIBS_AVAILABLE = True  # Set to False if pandas/matplotlib/sklearn missing
-```
-
-All methods check this flag and return a clean error if libraries are absent.
+- **ActionAgent**: Coordinates with the `DataAnalyzer` module to process files and generate insights.
+- **ReasoningAgent**: Extracts the file name and confirms the `analyze_data` intent.
+- **VisionAgent**: Can be used to "see" the generated charts and describe them visually.
 
 ---
 
-## Use Cases
+## Storage & Implementation
 
-### 1. Sales Analysis
-```
-> analyze monthly_sales.csv
-JARVIS: Dataset: 12 rows, 3 columns.
-        Revenue: avg=42000, max=78000, min=18000
-        Chart saved: monthly_sales_chart.png
-        Predicted next Revenue: 51200.0
-```
+- **Logic**: `modules/data_analysis.py` (legacy integration) and `agents/action_agent.py`
+- **Output**: `chart.png` is generated in the same directory as the source file.
+- **Agent**: `agents/action_agent.py`
 
-### 2. Expense Tracking
-```
-> analyze expenses.xlsx
-JARVIS: Dataset: 365 rows, 6 columns.
-        Amount: avg=1250.5, max=8500, min=50
-        Chart saved: chart.png
-        Predicted next Amount: 1380.25
-```
+---
 
-### 3. Student Grades
-```
-> analyze grades.csv
-JARVIS: Dataset: 30 rows, 4 columns.
-        Score: avg=72.3, max=98, min=45
-        Chart saved: chart.png
-        Predicted next Score: 74.1
-```
+## Configuration
+
+Minimum row counts and chart settings are managed in `modules/data_analysis.py`.
 
 ---
 
 **See also:**
-- [Architecture](ARCHITECTURE.md) — Intent routing system
+- [Architecture](ARCHITECTURE.md) — System design and data flows
 - [IMPLEMENTATION.md](IMPLEMENTATION.md) — Technical details

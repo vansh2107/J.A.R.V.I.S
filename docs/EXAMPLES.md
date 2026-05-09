@@ -2,6 +2,23 @@
 
 Practical examples covering every feature. Each section shows exact input and expected output.
 
+- [Media & Music](#media--music)
+- [App & Website Control](#app--website-control)
+- [Conversational Continuity](#conversational-continuity)
+- [File & Folder Opening](#file--folder-opening)
+- [Translation](#translation)
+- [Data Analysis](#data-analysis)
+- [WhatsApp Messaging](#whatsapp-messaging)
+- [Vision System](#vision-system)
+- [Routines](#routines)
+- [Scheduling](#scheduling)
+- [Behavior Tracking](#behavior-tracking)
+- [Daily Briefing](#daily-briefing)
+- [Task Reminder](#task-reminder)
+- [YouTube Subscriptions](#youtube-subscriptions)
+- [Proactive Intelligence](#proactive-intelligence)
+- [Suggestion Engine](#suggestion-engine)
+
 ---
 
 ## Media & Music
@@ -59,6 +76,53 @@ JARVIS: Closing current tab, Boss.
 JARVIS: Switching to Kiro, Boss.
 [Focuses existing Kiro window]
 ```
+
+---
+
+## Conversational Continuity
+
+JARVIS maintains dialogue state, resolves references (this, that, it), and handles interruptions.
+
+#### Reference Resolution & Context Carry-forward
+```
+> search for 'Interstellar' on youtube
+JARVIS: Showing results for 'Interstellar' on YouTube, Boss.
+
+> play it
+JARVIS: Playing 'Interstellar' on YouTube, Boss.
+[Resolves 'it' to 'Interstellar' from previous turn]
+
+> close it
+JARVIS: Closing YouTube, Boss.
+[Resolves 'it' to active app/context]
+```
+
+#### Intent Correction
+```
+> open spotify
+JARVIS: Opening Spotify...
+> no wait, youtube
+JARVIS: Cancelling Spotify... Opening YouTube, Boss.
+```
+
+#### Interruption & Resumption
+```
+> compose an email to John
+JARVIS: Sure, what's the subject?
+> wait, what time is it?
+JARVIS: It's 10:30 PM.
+JARVIS: Resuming your email to John... What's the subject?
+```
+
+#### Vision Continuity
+```
+> what's on my screen?
+JARVIS: I see a VS Code window and a Spotify popup.
+> close that popup
+JARVIS: Closing the Spotify popup, Boss.
+```
+
+---
 
 ---
 
@@ -545,6 +609,30 @@ JARVIS: Processing...
 
 ---
 
+---
+
+## Vision System
+
+```
+> what's on my screen?
+JARVIS: You have VS Code open with 'jarvis.py', a browser tab with YouTube, and Spotify in the background.
+
+> read the error message in the terminal
+JARVIS: The error says: "IndentationError: expected an indented block at line 42".
+
+> find the 'Submit' button on this page
+JARVIS: Found the 'Submit' button at coordinates (450, 720), Boss.
+
+> click the blue icon in the center
+JARVIS: Clicking the blue icon at (640, 480), Boss.
+[Cursor moves and clicks precisely]
+
+> read the text in this window
+JARVIS: The window contains: "Welcome to J.A.R.V.I.S. Multi-Agent System..."
+```
+
+---
+
 **See also:**
 - [Media Controls](MEDIA_CONTROLS.md)
 - [Query Automation](QUERY_AUTOMATION.md)
@@ -554,6 +642,7 @@ JARVIS: Processing...
 - [Data Analysis](DATA_ANALYSIS.md)
 - [Daily Briefing](DAILY_BRIEFING.md)
 - [Task Reminder](TASK_REMINDER.md)
+- [Vision System](VISION_SYSTEM.md)
 - [Reply System](REPLY_SYSTEM.md)
 - [Suggestion Engine](SUGGESTION_ENGINE.md)
 - [Screenshot](SCREENSHOT.md)

@@ -40,7 +40,7 @@ _R_OUTER    = 70           # outermost ring radius
 _R_CORE     = 28           # core circle radius
 
 _DRAG_HANDLE_H    = 30                  # height of the drag handle bar at top
-_DRAG_HANDLE_FILE = "hud_position.json" # persisted window position
+_DRAG_HANDLE_FILE = "logs/hud_position.json" # persisted window position
 
 
 class JarvisHUD:
@@ -654,7 +654,7 @@ class JarvisHUD:
         # ── Footer label ──────────────────────────────────────────────────────
         self.canvas.create_text(
             _W - 16, h - 8,
-            text="STARK TECH v4.2",
+            text="STARK TECH v7",
             fill=self.cyan_dim, font=("Courier", 7), anchor="se"
         )
 

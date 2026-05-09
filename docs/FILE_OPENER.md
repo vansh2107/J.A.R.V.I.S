@@ -206,124 +206,30 @@ When multiple files match, opens the most recently modified one.
 
 ---
 
-## 🔧 Technical Details
+## 🤖 Multi-Agent Integration
 
-### Cache Structure
-```python
-_cache: Dict[str, List[Tuple[str, float]]] = {}
-# filename_lower → [(full_path, mtime), ...]
+The File Opener system is now managed by the **ActionAgent**.
 
-Example:
-{
-  "jarvis.py": [
-    ("C:\\Users\\User\\Desktop\\jarvis.py", 1714567890.0),
-    ("C:\\Users\\User\\Documents\\jarvis.py", 1714567800.0)
-  ],
-  "jarvis": [
-    ("C:\\Users\\User\\Desktop\\jarvis.py", 1714567890.0),
-    ("C:\\Users\\User\\Documents\\jarvis.py", 1714567800.0)
-  ]
-}
-```
-
-### Fuzzy Matching Algorithm
-1. **Exact match:** Check if query exists in cache
-2. **Extension hint:** Check if query has extension pattern
-3. **Substring match:** Check if query is substring of cached name (score = 1.0)
-4. **Difflib ratio:** Use SequenceMatcher for similarity (threshold = 0.6)
-5. **Best match:** Return highest scoring match
-
-### Path Display
-```python
-# Shorten paths for readability
-"C:\\Users\\User\\Desktop\\file.txt" → "~/Desktop/file.txt"
-```
+- **ActionAgent**: Coordinates with the `FileOpener` module to locate and open files.
+- **ReasoningAgent**: Extracts the file name and intent from user commands.
+- **ContextAgent**: Provides context if a file name is ambiguous (e.g., "open my project").
 
 ---
 
-## 📝 Code Changes Summary
+## Storage & Implementation
 
-### Files Modified:
-1. **jarvis.py**
-   - Added `FileOpener` class (~250 lines)
-   - Updated `SystemActions.open_app()` (~30 lines)
-   - Updated `JarvisEngine.__init__()` (~2 lines)
-
-### Total Lines Added: ~280 lines
-
-### No Breaking Changes:
-- ✅ All existing functionality preserved
-- ✅ LocalAppCache still works
-- ✅ Web app opening still works
-- ✅ URL opening still works
-- ✅ Command execution still works
+- **Logic**: `modules/file_opener.py` (legacy integration) and `agents/action_agent.py`
+- **Cache**: Built asynchronously at startup via `FileOpener.build()`.
+- **Agent**: `agents/action_agent.py`
 
 ---
 
-## 🎯 Success Criteria
+## Configuration
 
-✅ **Search common user directories** - Desktop, Documents, Downloads, etc.  
-✅ **Search all drives** - C:, D:, E:, etc. (up to 5 levels)  
-✅ **Fuzzy filename matching** - "jarvis" finds "jarvis.py", "jarvis_v2.py"  
-✅ **Partial name matching** - "project report" finds "Project_Report_Final.docx"  
-✅ **Extension hints** - "jarvis py" prioritizes .py files  
-✅ **Folder opening** - "downloads" opens Downloads folder  
-✅ **os.startfile() usage** - Windows uses correct default app  
-✅ **Cache scan results** - Fast subsequent lookups  
-✅ **Integrated as PRIORITY 1.5** - After executables, before web apps  
-✅ **Clear feedback** - "Found jarvis.py in ~/Desktop. Opening now, Boss."  
-✅ **Handle ambiguity** - "Found 3 matches. Opening most recent one."  
-✅ **Prioritize recency** - Most recently modified file wins  
-✅ **Strip filler words** - "my", "the", "a", etc. removed  
+File scanning depths and excluded directories are managed in `modules/file_opener.py`.
 
 ---
 
-## 🚀 Usage Examples
-
-### Opening Files
-```bash
-> open jarvis.py
-> open resume.pdf
-> open project report
-> open budget spreadsheet
-> open meeting notes
-> open vacation photos
-```
-
-### Opening Folders
-```bash
-> open downloads
-> open desktop
-> open my documents
-> open pictures folder
-> open projects
-```
-
-### Opening Drives
-```bash
-> open d drive
-> open e drive
-> open d:
-```
-
-### With Extension Hints
-```bash
-> open jarvis py
-> open resume pdf
-> open budget excel
-> open notes txt
-```
-
----
-
-## 🎉 Result
-
-JARVIS now has **comprehensive file and folder opening capabilities** that work seamlessly with natural language input. The system is:
-
-- **Fast** - Background scanning, cached lookups
-- **Smart** - Fuzzy matching, recency priority, filler word removal
-- **Safe** - Excludes system directories, only scans user files
-- **Integrated** - Works alongside existing app opening logic
-- **User-friendly** - Clear feedback, handles ambiguity gracefully
-
-**Mission Accomplished!** 🎯
+**See also:**
+- [Architecture](ARCHITECTURE.md) — System design and data flows
+- [EXAMPLES.md](EXAMPLES.md) — Real-world usage examples

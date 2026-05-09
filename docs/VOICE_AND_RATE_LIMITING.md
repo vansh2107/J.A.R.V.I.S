@@ -135,55 +135,31 @@ If the estimate would exceed limits, the call is skipped before it's made.
 
 ---
 
-## JarvisLearner (Adaptive Learning)
+## 🤖 Multi-Agent Integration
 
-After every 1-in-3 manual commands, JARVIS analyzes recent logs and updates preferences automatically.
+Voice and Rate Limiting are now managed by the **ReasoningAgent**, **SearchAgent**, and **ProactiveAgent**.
 
-### Rules
-
-**Rule 1 — Browser preference:**  
-If the last 5 browser-related actions all used the same browser, JARVIS updates `memory.last_browser` to that browser and announces the change.
-
-**Rule 2 — Platform preference:**  
-If one music platform dominates recent history, JARVIS updates `memory.last_platform`.
-
-```
-JARVIS: Learning: Setting preferred browser to Brave.
-JARVIS: Learning: Adapting preferred platform to Spotify.
-```
-
-### Trigger
-
-```python
-if random.randint(1, 3) == 1:
-    JarvisLearner.update_preferences_from_logs(self.memory)
-```
-
-Runs after manual commands only — not after AI-routed commands or queries.
+- **ReasoningAgent**: Estimates token usage before sending a prompt to the AI provider.
+- **SearchAgent**: Handles fallback logic between primary AI (Groq/xAI) and local AI (Ollama) upon rate limit exhaustion.
+- **ProactiveAgent**: Gathers behavioral data to trigger `JarvisLearner` adaptive updates.
+- **ActionAgent**: Executes the `mute`/`unmute` system commands.
 
 ---
 
-## resolve_browser() Rule
+## Storage & Implementation
 
-All browser selection in JARVIS goes through a single function:
+- **Logic**: `modules/voice.py` and `agents/search_agent.py` (for rate limits).
+- **Limits**: Stored and tracked in `memory.json`.
+- **Agent**: `agents/search_agent.py`
 
-```python
-resolve_browser(intent: str, entities: dict) -> str
-```
+---
 
-| Condition | Browser |
-|-----------|---------|
-| `entities["browser"]` is set | Use that browser |
-| `intent == "play_song"` | **Brave** (music-only rule) |
-| Everything else | **Chrome** (default) |
+## Configuration
 
-This rule is applied in:
-- Manual `play` handler
-- AI `play_song` handler  
-- `QueryAutomation.execute_automation()` browser selection
+Rate limits (RPM, TPM, RPD, TPD) and token estimation multipliers are managed in `modules/search.py`.
 
 ---
 
 **See also:**
-- [Architecture](ARCHITECTURE.md) — AI routing and fallback chain
-- [Behavior Tracking](BEHAVIOR_TRACKING.md) — Memory and preference storage
+- [Architecture](ARCHITECTURE.md) — Fallback chain and provider auto-detection
+- [Behavior Tracking](BEHAVIOR_TRACKING.md) — Learning and preference storage

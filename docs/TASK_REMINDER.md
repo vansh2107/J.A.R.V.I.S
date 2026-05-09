@@ -146,68 +146,20 @@ Completed tasks remain in the list (for history). Only `completed: false` tasks 
 
 ---
 
-## Architecture Integration
+## 🤖 Multi-Agent Integration
 
-The task reminder system is a minimal extension of the existing JARVIS architecture:
+The Task Reminder system is now integrated into the Multi-Agent Architecture.
 
-| Component | Role |
-|-----------|------|
-| `JarvisMemory.tasks` | Persistent storage via existing `memory.json` |
-| `JarvisMemory.save_memory()` | Reused for all task persistence |
-| `TaskReminder` class | All task logic (add, get pending, complete, delete) |
-| `BehaviorTracker.get_today_date()` | Logical date (respects midnight boundary) |
-| `run_briefing()` | Calls `TaskReminder.announce_pending_tasks()` after briefing |
-| `JarvisEngine.handle_command()` | Handles `set tasks`, `show tasks`, `task N is done` |
-| `JarvisEngine._pending_task_delete` | Confirmation state (same pattern as WhatsApp reply) |
-| `live_input()` | Reused for interactive task entry (same as routine creation) |
-| `jarvis_say()` | All output goes through the standard voice+print pipeline |
-
-**Nothing new was created for persistence, scheduling, or confirmation flow.** All existing systems are reused.
+- **MemoryAgent**: Manages the storage and retrieval of tasks in `memory.json`.
+- **WorkflowAgent**: Can trigger task entries as part of larger routines.
+- **ContextAgent**: Determines the logical "today" date for rollover logic.
 
 ---
 
-## Command Reference
+## Storage & Implementation
 
-| Command | Action |
-|---------|--------|
-| `set tasks for tomorrow` | Enter tasks interactively for tomorrow |
-| `set tasks for today` | Enter tasks for today |
-| `set tasks for DD-MM-YYYY` | Enter tasks for a specific date |
-| `show tasks` / `list tasks` / `my tasks` | Show all pending tasks |
-| `task N is done` | Mark task N as done (asks for confirmation) |
-| `task-N is done` | Same, hyphen format |
-| `mark task N done` | Same, alternate phrasing |
-| `yes` (after confirmation) | Confirm task deletion |
-| `no` (after confirmation) | Cancel, keep the task |
-
----
-
-## Failure Handling
-
-| Situation | Response |
-|-----------|----------|
-| Invalid date format | "Invalid date format, Boss. Try: set tasks for tomorrow, today, or DD-MM-YYYY." |
-| No tasks entered (just "done") | "No tasks recorded, Boss." |
-| Invalid task index | "I couldn't find that task, Boss." |
-| No pending tasks on `show tasks` | "No pending tasks for today, Boss." |
-| No pending tasks at briefing | Silent — no announcement |
-
----
-
-## Sorting
-
-Pending tasks are sorted:
-1. **Oldest date first** — overdue tasks appear before today's tasks
-2. **By ID within the same date** — preserves creation order
-
----
-
-## Relationship to Other Systems
-
-- **Daily Briefing** — Task announcement runs immediately after `daily_briefing()` in `run_briefing()`
-- **Memory System** — Tasks live in `memory.json`, saved via `save_memory()`
-- **Behavior Tracking** — Uses `BehaviorTracker.get_today_date()` for the logical day boundary
-- **Routine Engine** — Task entry uses the same `live_input()` interactive loop pattern
+- **Logic**: `TaskReminder` class (legacy) and `agents/memory_agent.py`
+- **Data**: `memory.json` (Project root)
 
 ---
 

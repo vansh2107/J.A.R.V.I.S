@@ -433,48 +433,27 @@ JARVIS: ❌ No matching step found
 
 ---
 
-## API Reference
+## 🤖 Multi-Agent Integration
 
-### RoutineEngine Methods
+The Routines system is now managed by the **WorkflowAgent**.
 
-```python
-# Create routine
-RoutineEngine.create(name: str, steps: List[str]) -> bool
+- **WorkflowAgent**: Responsible for sequence detection, validation, and multi-step coordination.
+- **ActionAgent**: Executes individual steps of the routine.
+- **EventBus**: Publishes `WorkflowStarted` and `WorkflowCompleted` events.
 
-# Execute routine
-RoutineEngine.execute(name: str, engine, memory) -> bool
+---
 
-# List routines
-RoutineEngine.list_routines() -> List[str]
+## Storage & Implementation
 
-# Delete routine
-RoutineEngine.delete(name: str) -> Tuple[bool, str]
-
-# Remove step
-RoutineEngine.remove_step_by_text(name: str, text: str) -> Tuple[bool, str]
-
-# Update step
-RoutineEngine.update_step_by_text(name: str, old: str, new: str) -> Tuple[bool, str]
-
-# Add step
-RoutineEngine.add_step_by_text(name: str, step: str) -> Tuple[bool, str]
-```
+- **Logic**: `modules/routine.py`
+- **Agent**: `agents/workflow_agent.py`
+- **Data**: `routines.json` (Project root)
 
 ---
 
 ## Configuration
 
-### Fuzzy Match Threshold
-Edit `jarvis.py` → `RoutineEngine`:
-```python
-FUZZY_THRESHOLD = 40  # 40% similarity required
-```
-
-### Step Delay
-Edit `jarvis.py` → `RoutineEngine.execute()`:
-```python
-time.sleep(1)  # Delay between steps (seconds)
-```
+Routines are governed by the `WorkflowAgent`. To adjust settings like step delays or fuzzy matching, refer to `modules/routine.py`.
 
 ---
 

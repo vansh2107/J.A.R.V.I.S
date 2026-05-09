@@ -6,7 +6,79 @@ Complete guide to all JARVIS features and technical documentation.
 
 ## User Guides
 
+### System Architecture
+
+#### [Multi-Agent Architecture](../MULTI_AGENT_ARCHITECTURE.md)
+Complete overview of the distributed intelligence system, 11 agents, and orchestrator.
+
 ### Core Features
+
+#### Startup Orchestration
+13-phase sequential boot pipeline that eliminates race conditions between agents and background services.
+- Strict phase ordering: Core Init → Voice Ready → Context Init → Memory Restore → Boot Greeting → Startup Animation → Daily Briefing → Pending Tasks → Proactive Suggestions → Background Activation → Notification Activation → Ambient Activation → Idle Listening
+- Startup Guard defers non-critical `jarvis_say()` output during boot
+- Events published: `SystemBootStarted`, `GreetingCompleted`, `BriefingCompleted`, `StartupSequenceCompleted`
+- Implementation: `core/startup_orchestrator.py`, `core/startup_guard.py`
+
+#### [Context Engine](CONTEXT_ENGINE.md)
+Real-time world model — continuously tracks your digital environment and infers context.
+- Active app, window title, browser tab detection
+- Media playback state via Windows SMTC (Spotify, YouTube, VLC)
+- Workflow inference: coding, gaming, studying, watching, designing, and more
+- Vague command resolution: `pause this`, `open what I was working on`, `continue my coding session`
+- Proactive alerts: low battery, coding streaks, distraction detection
+- Event bus: AppChanged, MediaStarted, WorkflowChanged, UserIdle, BatteryLow
+
+#### [Persistent Memory](PERSISTENT_MEMORY.md)
+Long-term memory that persists across restarts — habits, sessions, projects.
+- Session snapshots saved on shutdown, restored on startup
+- Habit analysis from logs: app co-occurrence, time-of-day patterns, preferred browser
+- Named project memory: auto-detects and saves active project from window title
+- Resume suggestions: "You were coding 8h ago, Boss. Want to resume?"
+- Companion app hints: "You usually open jarvis.docx alongside kiro, Boss."
+- Powers: `continue where I left off`, `resume yesterday's work`, `open my coding setup`
+
+#### [System Integration](SYSTEM_INTEGRATION.md)
+Deep operational control and awareness across the OS, apps, files, and devices.
+- Smart App Launching: Focus existing window or launch new instance
+- Process Management: List running apps, kill processes, force-terminate distractions
+- IDE Integration: Deep VS Code support for projects and files
+- Window Control: Focus, minimize, and restore windows by title
+- Hardware Control: System volume and hardware state awareness
+
+#### [Operational Awareness](OPERATIONAL_AWARENESS.md)
+Continuous self-monitoring and transparent execution tracking for intelligent operational reliability.
+- Execution Tracing: Full-stack lifecycle tracking of every command via correlation IDs
+- Agent Heartbeats: Real-time health, status, and latency monitoring of all specialized agents
+- Failure Analysis: Intelligent root-cause identification and clear, actionable feedback
+- System Health: Aggregated CPU, RAM, and event bus telemetry
+- Transparency: Step-by-step communication of complex multi-agent workflows
+
+#### [Emotional Intelligence](EMOTIONAL_INTELLIGENCE.md)
+Controlled, restrained emotional adaptation for friction-less interaction.
+- Frustration Detection: Analyzes command repetition and failures to infer stress
+- Adaptive Tone: Switches to `analytical` and `concise` modes during frustration
+- Urgency Awareness: Detects rushed states and reduces verbosity to 1-5 words
+- Emotional Restraint: Strict professional boundaries — no manipulative or fake empathy
+- Interaction Pacing: Adjusts timing and interruptions based on inferred mood
+
+#### [Proactive Intelligence](PROACTIVE_INTELLIGENCE.md)
+Attention-aware proactive assistant — observes, infers, and assists at the right moment.
+- Attention state tracking: focused / working / gaming / meeting / idle / relaxed
+- All alerts gated by attention state — no interruptions during gaming or meetings
+- Break reminders: designing (90min), writing (90min), studying (60min), coding (120min)
+- Music suggestion: hints when you habitually play music during a workflow
+- System warnings: CPU ≥ 90%, RAM ≥ 90%
+- Late-night check: warns after midnight if still active
+- Ignore learning: reduces suggestion frequency if you repeatedly ignore it
+
+#### [Ambient Intelligence](AMBIENT_INTELLIGENCE.md)
+Continuous environmental, presence, and focus awareness for natural companion behavior.
+- Presence detection: `active`, `idle`, `away`, `returned`
+- Focus awareness: `deep_work`, `focused`, `casual`
+- Interruption sensitivity: Knows when it's okay to speak
+- Adaptive behavior: Automatically adjusts tone, verbosity, and notifications
+- Smart silence: Chooses quiet adaptation over invasive commentary
 
 #### [Media & App Controls](MEDIA_CONTROLS.md)
 Play music, open/close apps, control playback.
@@ -61,7 +133,7 @@ Persistent daily task reminder system.
 #### [YouTube Subscriptions](YOUTUBE_SUBSCRIPTIONS.md)
 New video alerts from subscribed YouTube channels — startup + background polling.
 - RSS feeds via `feedparser` — no API key, no quota
-- `RSSextractor.py` tool to get channel IDs from any YouTube URL
+- `modules/RSSextractor.py` tool to get channel IDs from any YouTube URL
 - Announces up to 3 unseen videos per cycle
 - Say `play it` to open the first one
 
@@ -77,13 +149,15 @@ Analyze CSV and Excel files.
 - Trend chart (PNG, auto-opened)
 - Linear regression prediction
 
-#### [FRIDAY / Vision](VISION.md)
-Screen automation agent — control your PC by describing what to do.
-- Activated by prefixing any command with `friday`
-- Continuous 1-second screen monitor with live cursor tracking
-- Two-pass DPI-aware clicking with dense coordinate grid
-- Supports 20 actions: click, type, open app/URL, close, scroll, and more
-- Uses shared JarvisHUD and JARVIS voice — no second overlay
+#### [Vision System](VISION_SYSTEM.md)
+Real-time desktop awareness — understand screen content, OCR, and visual grounding.
+- Continuous screen monitoring with cursor tracking
+- Windows UI Automation (Accessibility Tree) integration
+- Hybrid OCR (Tesseract + AI Vision)
+- Visual grounding: "Click the blue button"
+- Workflow inference from screen context
+- Screenshot memory management with auto-cleanup
+- Multi-monitor support
 
 #### [Reply System](REPLY_SYSTEM.md)
 Send WhatsApp messages and receive intelligent reply suggestions.
@@ -177,13 +251,12 @@ Practical usage scenarios for every feature.
 > analyze report.xlsx
 ```
 
-**Use FRIDAY to automate screen tasks**
-→ [FRIDAY / Vision](VISION.md)
+**Use the Vision System for desktop awareness**
+→ [Vision System](VISION_SYSTEM.md)
 ```
-> friday open word and type hello world
-> friday what's on screen
-> friday close the spotify tab
-> friday open youtube and search lofi
+> what's on my screen?
+> read the error message
+> click the 'Submit' button
 ```
 
 **Send a WhatsApp message**
@@ -238,6 +311,10 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 
 | Feature | Command | AI Needed | API Key |
 |---------|---------|-----------|---------|
+| **Startup Orchestration** | Auto (boot sequence) | No | No |
+| **Context Engine** | `pause this` / `open what I was working on` | No | No |
+| **Persistent Memory** | `continue where I left off` / `resume yesterday's work` | No | No |
+| **Proactive Intelligence** | Auto (background) — break reminders, focus alerts, music hints | No | No |
 | Play music | `play <song>` | No | No |
 | Open app | `open <app>` | No | No |
 | Close app/tab | `close <app>` | No | No |
@@ -253,7 +330,9 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | Task reminder | Auto after briefing + `set tasks for` | No | No |
 | YouTube subscriptions | Auto on startup + every 30 min | No | **No** |
 | Screenshot | `take screenshot` / `capture screen` | No | No |
-| **FRIDAY / Vision** | `friday <task>` | **Yes** | **Yes (Groq)** |
+| **Vision System** | `what's on screen?` / `click ...` | **Yes** | **Yes (Groq)** |
+| **Voice + Vision** | `Click this` / `Read here` | **Yes** | **Yes (Groq)** |
+| **Ambient Intelligence** | Auto (background) — presence, focus, silent adaptation | No | No |
 | Routines | `set/activate routine` | No | No |
 | Scheduling | `schedule <cmd> <day> <time>` | No | No |
 | Suggestions | Auto after every command | No | No |
@@ -274,7 +353,7 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 1. [Query Automation](QUERY_AUTOMATION.md) — Smart search
 2. [Translation](TRANSLATION.md) — Multi-language
 3. [Data Analysis](DATA_ANALYSIS.md) — File insights
-4. [FRIDAY / Vision](VISION.md) — Screen automation
+4. [Vision System](VISION_SYSTEM.md) — Desktop awareness
 5. [Suggestion Engine](SUGGESTION_ENGINE.md) — Behavior-driven suggestions
 6. [Daily Briefing](DAILY_BRIEFING.md) — Morning briefing
 7. [Behavior Tracking](BEHAVIOR_TRACKING.md) — Customize baselines
@@ -292,30 +371,42 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 
 | File | Topic |
 |------|-------|
+| [AMBIENT_INTELLIGENCE.md](AMBIENT_INTELLIGENCE.md) | Continuous environment, presence, and focus awareness |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data flows, component map |
 | [BEHAVIOR_TRACKING.md](BEHAVIOR_TRACKING.md) | Daily tracking, usage patterns |
 | [COMMAND_PRIORITY.md](COMMAND_PRIORITY.md) | Command routing priority |
+| [CONTEXT_ENGINE.md](CONTEXT_ENGINE.md) | World model, workflow detection, vague command resolution |
+| [CONVERSATIONAL_CONTINUITY.md](CONVERSATIONAL_CONTINUITY.md) | Persistent multi-turn dialogue, reference resolution |
 | [DAILY_BRIEFING.md](DAILY_BRIEFING.md) | Morning briefing system |
 | [DATA_ANALYSIS.md](DATA_ANALYSIS.md) | CSV/Excel analysis, charts, prediction |
+| [DIALOGUE_STACK.md](DIALOGUE_STACK.md) | Technical task stack & interruption management |
+| [EMOTIONAL_INTELLIGENCE.md](EMOTIONAL_INTELLIGENCE.md) | Stress-aware tone and interaction adaptation |
+| [EVENT_BUS.md](EVENT_BUS.md) | Scalable, real-time asynchronous communication |
 | [EXAMPLES.md](EXAMPLES.md) | Real-world usage examples |
 | [FILE_OPENER.md](FILE_OPENER.md) | File and folder opening |
 | [IMPLEMENTATION.md](IMPLEMENTATION.md) | Technical implementation details |
 | [INDEX.md](INDEX.md) | This file |
 | [MEDIA_CONTROLS.md](MEDIA_CONTROLS.md) | Media playback and app management |
+| [OPERATIONAL_AWARENESS.md](OPERATIONAL_AWARENESS.md) | Self-aware execution tracking and health monitoring |
+| [PERSISTENT_MEMORY.md](PERSISTENT_MEMORY.md) | Long-term session memory, habits, project memory, session restore |
+| [PERSONALITY_LAYER.md](PERSONALITY_LAYER.md) | Adaptive tone, humor, and behavioral consistency |
+| [PROACTIVE_INTELLIGENCE.md](PROACTIVE_INTELLIGENCE.md) | Attention management, focus tracking, proactive alerts, ignore learning |
 | [QUERY_AUTOMATION.md](QUERY_AUTOMATION.md) | Intent-based platform automation |
 | [REPLY_SYSTEM.md](REPLY_SYSTEM.md) | WhatsApp and messaging |
 | [ROUTINES.md](ROUTINES.md) | Named command sequences |
 | [SCHEDULING.md](SCHEDULING.md) | Windows Task Scheduler integration |
 | [SCREENSHOT.md](SCREENSHOT.md) | Screen capture with HUD exclusion |
 | [SUGGESTION_ENGINE.md](SUGGESTION_ENGINE.md) | Post-execution behavior suggestions |
+| [SYSTEM_INTEGRATION.md](SYSTEM_INTEGRATION.md) | Deep OS, app, and hardware control |
 | [TASK_REMINDER.md](TASK_REMINDER.md) | Persistent daily task reminders with rollover |
 | [TRANSLATION.md](TRANSLATION.md) | Multi-language translation |
-| [VISION.md](VISION.md) | FRIDAY screen automation agent |
+| [VISION_SYSTEM.md](VISION_SYSTEM.md) | Vision system, OCR, accessibility, visual grounding |
 | [VOICE_AND_RATE_LIMITING.md](VOICE_AND_RATE_LIMITING.md) | Voice I/O, mute, rate limits |
+| [VOICE_VISION_INTEGRATION.md](VOICE_VISION_INTEGRATION.md) | Spoken commands referencing on-screen content |
 | [YOUTUBE_SUBSCRIPTIONS.md](YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription video updates |
 
 ---
 
-**Last updated:** 2026-05-08
-**Total docs:** 20 files
+**Last updated:** 2026-05-10  
+**Total docs:** 33 files  
 **Coverage:** All features documented
