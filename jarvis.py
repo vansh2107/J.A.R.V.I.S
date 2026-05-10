@@ -36,6 +36,8 @@ from collections import Counter
 from modules import context_engine
 from modules import persistent_memory
 from modules import proactive_intelligence
+from modules.action_context import action_ctx, ActionType, PendingAction
+from core import self_healing
 from datetime import datetime
 from typing import Optional, Tuple, Dict, List
 from dotenv import load_dotenv
@@ -4926,6 +4928,12 @@ class ActionExecutor:
                 "success": True, "app": target, "browser": browser,
             })
 
+            # Update action context session state
+            if SystemActions.is_url(target.lower()):
+                action_ctx.update_ctx(last_opened_url=target, active_app=target)
+            else:
+                action_ctx.update_ctx(active_app=target)
+
             # Companion app suggestion
             try:
                 companions = persistent_memory.suggest_companion_apps(target)
@@ -4994,6 +5002,9 @@ class ActionExecutor:
                 memory.last_platform = platform
                 memory.last_browser = browser if browser else memory.last_browser
                 memory.save_memory()
+
+            # Update action context so "play it" / "play that" works
+            action_ctx.update_ctx(active_media=song_query.strip())
 
             # # NEW: Log the action
             JarvisLogger.log_action({
@@ -5071,16 +5082,37 @@ class ActionExecutor:
             entities = ai_data.get("entities", {})
             
             if intent == "open_app":
-                app = entities.get("app")
-                platform = entities.get("platform")
-                
+                app      = entities.get("app")
+                platform = entities.get("platform", "")
+                browser  = entities.get("browser", "")
+
+                # Resolve browser: entity may come as "browser" or "platform"
+                # e.g. "open youtube in brave" → browser="brave" or platform="brave"
+                resolved_browser = None
+                for candidate in (browser, platform):
+                    c = str(candidate).lower().strip()
+                    if c in SystemActions.BROWSERS:
+                        resolved_browser = c
+                        break
+
                 if app:
-                    # # UPDATED: Feedback before execution
-                    feedback = ActionExecutor.COMMAND_FEEDBACK["open"].format(app=app.capitalize())
-                    jarvis_say(feedback, Colors.CYAN)
-                    
-                    SystemActions.open_app(app, browser_name=platform)
-                    if memory: 
+                    try:
+                        from modules.launcher import LauncherOrchestrator
+                        # force_browser=True when a browser was explicitly named
+                        result = LauncherOrchestrator.launch(
+                            raw_command  = command,
+                            target       = app,
+                            force_browser= bool(resolved_browser),
+                            browser_name = resolved_browser,
+                            skip_files   = True,
+                            memory       = memory,
+                        )
+                        jarvis_say(result["feedback"], Colors.CYAN)
+                    except Exception as e:
+                        logging.warning(f"LauncherOrchestrator in execute() failed: {e}")
+                        jarvis_say(ActionExecutor.COMMAND_FEEDBACK["open"].format(app=app.capitalize()), Colors.CYAN)
+                        SystemActions.open_app(app, browser_name=resolved_browser or platform or None)
+                    if memory:
                         memory.last_app = app
                         memory.save_memory()
                     return
@@ -6525,6 +6557,26 @@ class WhatsAppIntelligence:
                     cls._pending_timestamp = time.time()
                 else:
                     return  # lost the race — don't overwrite
+
+            # Register in ActionContextManager so follow-up resolution works
+            def _wa_execute(action: PendingAction) -> tuple:
+                success, feedback = WhatsAppMessenger.send(
+                    action.target, action.payload.get("message", "")
+                )
+                return success, feedback
+
+            action_ctx.set_pending(PendingAction(
+                type=ActionType.WHATSAPP_REPLY,
+                target=sender,
+                payload={"message": suggestion},
+                source="whatsapp_intelligence",
+                description=f"Reply to {sender}: \"{suggestion[:40]}\"",
+                execute_fn=_wa_execute,
+                confidence=0.98,
+            ))
+            # Also update session context so "reply to him" works later
+            action_ctx.update_ctx(last_sender=sender, active_chat=sender)
+
             jarvis_say(
                 f"Suggested reply to {sender}: \"{suggestion}\"  —  say 'send it' to confirm.",
                 Colors.MAGENTA
@@ -6774,6 +6826,14 @@ class JarvisEngine:
             daemon=True
         ).start()
 
+        # Self-Healing Infrastructure — starts monitoring after boot completes.
+        # Registers all background services with the watchdog via event subscription.
+        threading.Thread(
+            target=self_healing.start,
+            args=(self,),
+            daemon=True,
+        ).start()
+
         # NOTE: BehaviorTracker.handle_daily_start() is intentionally NOT called
         # here. It is called by StartupOrchestrator in Phase 9 (proactive
         # suggestions) so its jarvis_say() output appears in the correct order.
@@ -6844,6 +6904,20 @@ class JarvisEngine:
         context_engine.bus.subscribe("CodingStreak",     on_coding_streak)
         context_engine.bus.subscribe("DistractionAlert", on_distraction)
 
+        # Keep action_ctx session context in sync with live system state
+        def on_app_changed(event, data):
+            new_app = (data or {}).get("to", "")
+            if new_app:
+                action_ctx.update_ctx(active_app=new_app)
+
+        def on_browser_tab_changed(event, data):
+            tab = (data or {}).get("tab", "")
+            if tab:
+                action_ctx.update_ctx(active_browser_tab=tab)
+
+        context_engine.bus.subscribe("AppChanged",         on_app_changed)
+        context_engine.bus.subscribe("BrowserTabChanged",  on_browser_tab_changed)
+
     def _build_ai_context(self, recent_events: str = "") -> Dict:
         """Build context dict for AI calls: conversation history + memory summary."""
         mem_summary = persistent_memory.get_memory_summary()
@@ -6911,6 +6985,104 @@ class JarvisEngine:
             return
 
         # =======================================================================
+        # LAYER -1A: ACTION CONTEXT RESOLUTION  ← runs before everything else
+        # Resolves vague follow-up commands ("send it", "open it", "play that",
+        # "reply to him", "close it") against structured pending actions and
+        # session context — NO AI call needed, high-confidence direct execution.
+        # =======================================================================
+        _ctx_resolved = action_ctx.resolve(cmd_lower)
+        if _ctx_resolved:
+            _category, _action, _confidence = _ctx_resolved
+
+            if _category == "confirm":
+                # Execute the pending action directly
+                success, feedback = _action.execute()
+                action_ctx.clear_pending()
+                # Also clear the legacy _pending_task_delete if it was a task confirmation
+                if _action.type == ActionType.TASK_CONFIRMATION:
+                    self._pending_task_delete = None
+                if success:
+                    jarvis_say(feedback or "Done, Boss.", Colors.GREEN)
+                    self._record_turn(command, feedback or "Done.")
+                else:
+                    jarvis_say(feedback or "That didn't work, Boss.", Colors.RED)
+                    self._record_turn(command, feedback or "Failed.")
+                return
+
+            elif _category == "cancel":
+                action_ctx.clear_pending()
+                # Also clear legacy pending task delete
+                self._pending_task_delete = None
+                jarvis_say("Alright, cancelled, Boss.", Colors.YELLOW)
+                self._record_turn(command, "Cancelled.")
+                return
+
+            elif _category == "play_it":
+                # Play last media — use URL if available, else re-search by name
+                url  = _action.payload.get("url", "")
+                name = _action.target
+                if url:
+                    SystemActions.open_url(url, browser_name="brave")
+                    resp = f"Playing '{name}', Boss." if name else "Playing, Boss."
+                    jarvis_say(resp, Colors.CYAN)
+                    self._record_turn(command, resp)
+                    return
+                elif name:
+                    # Re-search for the song by name
+                    platform = self.memory.last_platform if self.memory else "youtube"
+                    browser  = self.memory.last_browser  if self.memory else "brave"
+                    resp = f"Playing '{name}' again, Boss."
+                    jarvis_say(resp, Colors.CYAN)
+                    MediaSearcher.play_song(name, platform=platform, browser_exec=browser)
+                    self._record_turn(command, resp)
+                    return
+                # Fall through to normal routing if nothing to play
+
+            elif _category == "open_it":
+                # Re-open last entity
+                if _action.type == ActionType.BROWSER_TARGET:
+                    SystemActions.open_url(_action.target)
+                    resp = f"Opening {_action.target}, Boss."
+                    jarvis_say(resp, Colors.CYAN)
+                    self._record_turn(command, resp)
+                    return
+                elif _action.type == ActionType.FILE_OPEN:
+                    try:
+                        import os as _os
+                        _os.startfile(_action.target)
+                        resp = f"Opening {_action.target}, Boss."
+                        jarvis_say(resp, Colors.CYAN)
+                        self._record_turn(command, resp)
+                        return
+                    except Exception:
+                        pass
+                elif _action.type == ActionType.APP_LAUNCH and _action.target:
+                    SystemActions.open_app(_action.target)
+                    resp = f"Opening {_action.target.capitalize()}, Boss."
+                    jarvis_say(resp, Colors.CYAN)
+                    self._record_turn(command, resp)
+                    return
+
+            elif _category == "close_it":
+                target = _action.target or None
+                success, result = SystemActions.close_app(target)
+                resp = (f"Closed {target or 'current app'}, Boss."
+                        if success else f"Couldn't close {target or 'that'}, Boss.")
+                jarvis_say(resp, Colors.GREEN if success else Colors.RED)
+                self._record_turn(command, resp)
+                return
+
+            elif _category == "reply_it":
+                # User said "reply to him/her" — prompt for message
+                sender = _action.target
+                jarvis_say(
+                    f"What would you like to say to {sender}, Boss?",
+                    Colors.CYAN
+                )
+                self._record_turn(command, f"Asking for reply message to {sender}.")
+                return
+
+        # =======================================================================
         # LAYER -1: WHATSAPP REPLY CONFIRMATION (must intercept before everything)
         # =======================================================================
         if WhatsAppIntelligence.handle_confirmation(cmd_lower):
@@ -6924,6 +7096,7 @@ class JarvisEngine:
                 task = self._pending_task_delete
                 TaskReminder.delete_task_by_id(self.memory, task["id"])
                 self._pending_task_delete = None
+                action_ctx.clear_pending()
                 resp = "Task deleted successfully, Boss."
                 jarvis_say(resp, Colors.GREEN)
                 self._record_turn(command, resp)
@@ -6931,12 +7104,14 @@ class JarvisEngine:
                 return
             elif cmd_lower in ("no", "nope", "cancel", "keep it", "don't", "dont"):
                 self._pending_task_delete = None
+                action_ctx.clear_pending()
                 resp = "Alright, task kept, Boss."
                 jarvis_say(resp, Colors.YELLOW)
                 self._record_turn(command, resp)
                 return
             # Any other input — fall through and clear the pending state
             self._pending_task_delete = None
+            action_ctx.clear_pending()
 
         # =======================================================================
         # LAYER -1b: YOUTUBE "PLAY IT" (intercept before everything)
@@ -7022,6 +7197,48 @@ class JarvisEngine:
                 command   = _resolved
                 cmd_lower = _resolved.lower().strip()
 
+        # -- Open / Launch / Start intercept ----------------------------------
+        # Catches all "open X", "open X in browser", "launch X", "start X"
+        # before the AI router — zero latency, no API call needed.
+        if cmd_lower.startswith(("open ", "launch ", "start ")):
+            _parsed     = CommandParser.parse_open(command)
+            _target     = _parsed["app"]
+            _browser    = _parsed["browser"]
+            _is_browser = _parsed["force_browser"]
+            _skip_files = _parsed["skip_files"]
+            if _target:
+                try:
+                    from modules.launcher import LauncherOrchestrator
+                    _result = LauncherOrchestrator.launch(
+                        raw_command  = command,
+                        target       = _target,
+                        force_browser= _is_browser,
+                        browser_name = _browser,
+                        skip_files   = _skip_files,
+                        memory       = self.memory,
+                    )
+                    jarvis_say(_result["feedback"], Colors.CYAN)
+                    try:
+                        shared_hud.mark_success() if _result["success"] else shared_hud.mark_error()
+                    except Exception:
+                        pass
+                except Exception as _e:
+                    logging.warning(f"Open intercept failed, falling back to AI: {_e}")
+                    # Fall through to AI routing below
+                else:
+                    if self.memory:
+                        if _browser:
+                            BehaviorTracker.track_browser(self.memory, _browser)
+                        if not SystemActions.is_url(_target):
+                            BehaviorTracker.track_app(self.memory, _target)
+                        self.memory.last_app = _target
+                        self.memory.save_memory()
+                    JarvisLogger.log_action({
+                        "command": command, "intent": "open_app",
+                        "success": True, "app": _target, "browser": _browser,
+                    })
+                    return
+
         # -- Media Control Intercept ------------------------------------------
         # Catches: pause, resume, play (as control), skip, next, previous
         # Must run BEFORE AI routing so these never reach the LLM.
@@ -7091,6 +7308,50 @@ class JarvisEngine:
         )
         if any(cmd_lower == t or cmd_lower.startswith(t) for t in _time_triggers):
             jarvis_say(SystemActions.get_time_info("time"), Colors.CYAN)
+            return
+
+        # System health / self-healing status
+        _health_triggers = (
+            "system health", "system status", "health status",
+            "service status", "show health", "diagnostics",
+            "self healing status", "watchdog status",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _health_triggers):
+            try:
+                status = self_healing.get_status()
+                services = status.get("services", {})
+                res = status.get("resources", {})
+                lines = [
+                    f"System: {'SAFE MODE' if status['safe_mode'] else 'NORMAL'}",
+                    f"CPU: {res.get('cpu', 0)}%  RAM: {res.get('ram', 0)}%",
+                ]
+                for svc, h in services.items():
+                    lines.append(
+                        f"{svc}: {h['status'].upper()} "
+                        f"(restarts: {h['restart_count']})"
+                    )
+                jarvis_say("\n".join(lines), Colors.CYAN)
+            except Exception as _e:
+                jarvis_say(f"Could not retrieve health status: {_e}", Colors.RED)
+            return
+
+        # Action context status
+        if cmd_lower in ("context status", "action context", "pending action", "what's pending"):
+            st = action_ctx.status()
+            p  = st["pending"]
+            c  = st["context"]
+            lines = []
+            if p["type"]:
+                lines.append(f"Pending: {p['type']} → {p['target']} ({p['age_seconds']}s old)")
+            else:
+                lines.append("No pending action.")
+            if c["active_app"]:
+                lines.append(f"Active app: {c['active_app']}")
+            if c["active_media"]:
+                lines.append(f"Active media: {c['active_media']}")
+            if c["last_sender"]:
+                lines.append(f"Last sender: {c['last_sender']}")
+            jarvis_say("\n".join(lines), Colors.CYAN)
             return
 
         # Date
@@ -7262,6 +7523,21 @@ class JarvisEngine:
             confirm_msg = f"So Boss, \"{task['text']}\" is done, right? Should I remove it from task reminders?"
             jarvis_say(confirm_msg, Colors.CYAN)
             self._record_turn(command, confirm_msg)
+
+            # Register in action_ctx so "yes" / "confirm" resolves it
+            _task_ref = task  # capture for closure
+            def _task_delete_execute(action: PendingAction) -> tuple:
+                TaskReminder.delete_task_by_id(self.memory, action.payload["task_id"])
+                return True, f"Task '{action.target}' deleted, Boss."
+            action_ctx.set_pending(PendingAction(
+                type=ActionType.TASK_CONFIRMATION,
+                target=task["text"],
+                payload={"task_id": task["id"]},
+                source="task_reminder",
+                description=f"Delete task: {task['text']}",
+                execute_fn=_task_delete_execute,
+                confidence=0.97,
+            ))
             return
 
         # -- Routine Engine ----------------------------------------------------
@@ -7506,6 +7782,7 @@ class JarvisEngine:
                 jarvis_say("Searching the web, Boss...", Colors.CYAN)
                 response = SearchManager.answer_with_realtime(command)
                 jarvis_say(response, Colors.MAGENTA)
+                action_ctx.update_ctx(last_search_query=command)
                 JarvisLogger.log_action({"command": command, "intent": "web_search", "success": True})
                 return
 

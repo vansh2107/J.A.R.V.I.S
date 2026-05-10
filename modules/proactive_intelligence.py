@@ -478,6 +478,12 @@ class ProactiveScheduler:
         while not self._stop_evt.is_set():
             try:
                 self._tick()
+                # Signal liveness to self-healing watchdog
+                try:
+                    from core import self_healing as _sh
+                    _sh.heartbeat("ProactiveIntelligence")
+                except Exception:
+                    pass
             except Exception as exc:
                 logging.debug(f"ProactiveIntelligence._loop: {exc}")
             self._stop_evt.wait(self._POLL_INTERVAL)

@@ -1060,7 +1060,7 @@ class JarvisHUD:
         # ── Footer label ──────────────────────────────────────────────────────
         self.canvas.create_text(
             _W - 16, h - 4,
-            text="STARK TECH v7",
+            text="STARK TECH",
             fill=self.cyan_dim, font=("Courier", 7), anchor="se"
         )
 

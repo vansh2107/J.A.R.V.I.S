@@ -4,12 +4,17 @@ Unified documentation for all platform-specific messaging integrations in JARVIS
 
 ---
 
-## 💬 Dialogue Continuity in Messaging
+## Action Context Integration
 
-The Reply System is now integrated with the **Conversational Continuity** layer. This enables:
-- **Reference Resolution**: "Reply to him" now automatically resolves to the last active contact or visible chat.
-- **Intent Correction**: "Reply to John... no wait, Adish" cancels the previous draft and starts a new one for the correct contact.
-- **Refinement Loops**: After a draft is suggested, you can say "make it more professional" or "add a smiley" to iterate on the message before sending.
+The Reply System is integrated with the **Action Context Memory** system. When JARVIS suggests a reply, it registers a `PendingAction` so follow-up commands resolve instantly:
+
+```
+JARVIS: Suggested reply to Jilay Sg: "Etlu thi khabar padi che" — say 'send it' to confirm.
+> send it
+JARVIS: Reply sent to Jilay Sg.
+```
+
+This works because Layer -1A in `handle_command` checks `action_ctx` before anything else. See [Action Context](ACTION_CONTEXT.md) for full details.
 
 ---
 
@@ -208,15 +213,16 @@ JARVIS: Reply cancelled, Boss.
 | Command | Action |
 |---------|--------|
 | `send it` | Send the pending reply |
+| `send this` / `send that` | Send the pending reply |
 | `send reply` | Send the pending reply |
-| `yes send` | Send the pending reply |
-| `confirm send` | Send the pending reply |
-| `send now` | Send the pending reply |
-| `cancel` | Discard the pending reply |
-| `don't send` | Discard the pending reply |
-| `discard` | Discard the pending reply |
+| `yes send` / `confirm send` / `send now` | Send the pending reply |
+| `do it` / `go ahead` / `proceed` | Send the pending reply |
+| `yes` / `yeah` / `sure` / `confirm` | Send (only when pending reply exists) |
+| `don't send` / `cancel reply` | Discard the pending reply |
+| `never mind` / `forget it` / `abort` | Discard the pending reply |
+| `no` / `cancel` | Discard (only when pending reply exists) |
 
-These are intercepted at **Layer -1** — before logout detection, before routine handling, before everything else in `handle_command`.
+These are intercepted at **Layer -1A** (action context) — before WhatsApp confirmation, before logout detection, before everything else in `handle_command`.
 
 ### Detection Method
 

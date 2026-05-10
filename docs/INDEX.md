@@ -54,6 +54,16 @@ Continuous self-monitoring and transparent execution tracking for intelligent op
 - System Health: Aggregated CPU, RAM, and event bus telemetry
 - Transparency: Step-by-step communication of complex multi-agent workflows
 
+#### [Self-Healing Infrastructure](SELF_HEALING.md)
+Autonomous failure detection, recovery, and long-runtime stability.
+- Watchdog: monitors all background services every 5 s, restarts dead threads automatically
+- Recovery levels: silent → log → notify user → safe mode → critical (5 escalation tiers)
+- Safe mode: slows non-critical services when CPU/RAM is strained
+- RetryExecutor: exponential-backoff retry for any callable
+- StateSnapshot: crash-recovery state persistence to `logs/snapshots.json`
+- ResourceGuard: CPU/RAM threshold monitoring, auto safe-mode activation
+- Command: `system health` / `diagnostics`
+
 #### [Emotional Intelligence](EMOTIONAL_INTELLIGENCE.md)
 Controlled, restrained emotional adaptation for friction-less interaction.
 - Frustration Detection: Analyzes command repetition and failures to infer stress
@@ -86,6 +96,39 @@ Play music, open/close apps, control playback.
 - Smart tab reuse, auto-minimize
 - 55+ pre-mapped web apps
 - Intent-aware close (tab vs app vs process)
+
+#### [Intelligent Launcher](LAUNCHER.md)
+Intent-classified app, file, and URL opening.
+- Classifies every "open X" into APP / FILE / WEB / FOLLOWUP before executing
+- URL detection at Priority 0.5 — domain names never reach file search
+- 7-step app launch priority: LocalAppCache → WINDOWS_APPS → legacy path → web fallback
+- Follow-up memory: "open it" re-opens the last entity
+- Commands: `open spotify app`, `open lovable.dev in chrome`, `open it`
+
+#### [Action Context Memory](ACTION_CONTEXT.md)
+Structured short-term operational memory for follow-up command resolution.
+- Pending actions: WHATSAPP_REPLY, TASK_CONFIRMATION, MEDIA_PLAY, APP_LAUNCH, FILE_OPEN, and more
+- Follow-up phrases: "send it", "open it", "play that", "close it", "reply to him"
+- Expiry-aware: each action type has its own timeout (1–10 min)
+- Priority rules: high-priority confirmations protected from being overwritten
+- Session context: active app, media, chat, URL, file — kept live by context engine events
+- Command: `context status` / `pending action`
+
+#### [HUD](HUD.md)
+Persistent always-on overlay widget with state machine, system stats, and mic button.
+- 6-state machine: IDLE → LISTENING → THINKING → EXECUTING → SUCCESS → ERROR → IDLE
+- Always-visible stats bar: CPU, GPU, battery with colour-coded fill bars
+- Mic button: click to speak, auto-submits without confirmation
+- Transient layer clears automatically after SUCCESS/ERROR
+- Drag to reposition, position saved across restarts
+
+#### [Voice Input](VOICE_INPUT.md)
+Shared voice engine used by both terminal (Ctrl+L) and HUD mic button.
+- Single `VoiceInputManager` singleton — no duplicate STT logic
+- Terminal mode: captures speech, puts in buffer for manual confirmation
+- HUD mode: captures speech, auto-submits instantly
+- States: ADJUSTING → LISTENING → PROCESSING → IDLE/ERROR
+- Spam prevention: only one session at a time
 
 #### [File & Folder Opening](FILE_OPENER.md)
 Open any file or folder on your PC.
@@ -315,6 +358,11 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | **Context Engine** | `pause this` / `open what I was working on` | No | No |
 | **Persistent Memory** | `continue where I left off` / `resume yesterday's work` | No | No |
 | **Proactive Intelligence** | Auto (background) — break reminders, focus alerts, music hints | No | No |
+| **Self-Healing** | Auto (background) + `system health` | No | No |
+| **Action Context Memory** | `send it` / `open it` / `play that` / `close it` | No | No |
+| **HUD** | Always-on overlay + mic button | No | No |
+| **Voice Input** | Ctrl+L / HUD mic button | No | No |
+| **Intelligent Launcher** | `open X` / `open X in Y` / `open X app` | No | No |
 | Play music | `play <song>` | No | No |
 | Open app | `open <app>` | No | No |
 | Close app/tab | `close <app>` | No | No |
@@ -328,10 +376,10 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | Info query | `ipl score today` | Yes | Yes |
 | Daily briefing | Auto on first launch | Yes | Yes |
 | Task reminder | Auto after briefing + `set tasks for` | No | No |
-| YouTube subscriptions | Auto on startup + every 30 min | No | **No** |
+| YouTube subscriptions | Auto on startup + every 30 min | No | No |
 | Screenshot | `take screenshot` / `capture screen` | No | No |
-| **Vision System** | `what's on screen?` / `click ...` | **Yes** | **Yes (Groq)** |
-| **Voice + Vision** | `Click this` / `Read here` | **Yes** | **Yes (Groq)** |
+| **Vision System** | `what's on screen?` / `click ...` | Yes | Yes (Groq) |
+| **Voice + Vision** | `Click this` / `Read here` | Yes | Yes (Groq) |
 | **Ambient Intelligence** | Auto (background) — presence, focus, silent adaptation | No | No |
 | Routines | `set/activate routine` | No | No |
 | Scheduling | `schedule <cmd> <day> <time>` | No | No |
@@ -371,10 +419,11 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 
 | File | Topic |
 |------|-------|
+| [ACTION_CONTEXT.md](ACTION_CONTEXT.md) | Structured action memory, follow-up resolution, pending actions |
 | [AMBIENT_INTELLIGENCE.md](AMBIENT_INTELLIGENCE.md) | Continuous environment, presence, and focus awareness |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data flows, component map |
 | [BEHAVIOR_TRACKING.md](BEHAVIOR_TRACKING.md) | Daily tracking, usage patterns |
-| [COMMAND_PRIORITY.md](COMMAND_PRIORITY.md) | Command routing priority |
+| [COMMAND_PRIORITY.md](COMMAND_PRIORITY.md) | Command routing priority — all layers |
 | [CONTEXT_ENGINE.md](CONTEXT_ENGINE.md) | World model, workflow detection, vague command resolution |
 | [CONVERSATIONAL_CONTINUITY.md](CONVERSATIONAL_CONTINUITY.md) | Persistent multi-turn dialogue, reference resolution |
 | [DAILY_BRIEFING.md](DAILY_BRIEFING.md) | Morning briefing system |
@@ -384,8 +433,10 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | [EVENT_BUS.md](EVENT_BUS.md) | Scalable, real-time asynchronous communication |
 | [EXAMPLES.md](EXAMPLES.md) | Real-world usage examples |
 | [FILE_OPENER.md](FILE_OPENER.md) | File and folder opening |
+| [HUD.md](HUD.md) | Persistent overlay widget, state machine, stats bar, mic button |
 | [IMPLEMENTATION.md](IMPLEMENTATION.md) | Technical implementation details |
 | [INDEX.md](INDEX.md) | This file |
+| [LAUNCHER.md](LAUNCHER.md) | Intent-classified app, file, and URL opening |
 | [MEDIA_CONTROLS.md](MEDIA_CONTROLS.md) | Media playback and app management |
 | [OPERATIONAL_AWARENESS.md](OPERATIONAL_AWARENESS.md) | Self-aware execution tracking and health monitoring |
 | [PERSISTENT_MEMORY.md](PERSISTENT_MEMORY.md) | Long-term session memory, habits, project memory, session restore |
@@ -396,17 +447,19 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | [ROUTINES.md](ROUTINES.md) | Named command sequences |
 | [SCHEDULING.md](SCHEDULING.md) | Windows Task Scheduler integration |
 | [SCREENSHOT.md](SCREENSHOT.md) | Screen capture with HUD exclusion |
+| [SELF_HEALING.md](SELF_HEALING.md) | Autonomous failure detection, recovery, safe mode, watchdog |
 | [SUGGESTION_ENGINE.md](SUGGESTION_ENGINE.md) | Post-execution behavior suggestions |
 | [SYSTEM_INTEGRATION.md](SYSTEM_INTEGRATION.md) | Deep OS, app, and hardware control |
 | [TASK_REMINDER.md](TASK_REMINDER.md) | Persistent daily task reminders with rollover |
 | [TRANSLATION.md](TRANSLATION.md) | Multi-language translation |
 | [VISION_SYSTEM.md](VISION_SYSTEM.md) | Vision system, OCR, accessibility, visual grounding |
 | [VOICE_AND_RATE_LIMITING.md](VOICE_AND_RATE_LIMITING.md) | Voice I/O, mute, rate limits |
+| [VOICE_INPUT.md](VOICE_INPUT.md) | Shared voice engine, HUD mic button, terminal Ctrl+L |
 | [VOICE_VISION_INTEGRATION.md](VOICE_VISION_INTEGRATION.md) | Spoken commands referencing on-screen content |
 | [YOUTUBE_SUBSCRIPTIONS.md](YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription video updates |
 
 ---
 
-**Last updated:** 2026-05-10  
-**Total docs:** 33 files  
+**Last updated:** 2026-05-11  
+**Total docs:** 39 files  
 **Coverage:** All features documented

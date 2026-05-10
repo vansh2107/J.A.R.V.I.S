@@ -283,6 +283,12 @@ class ContextEngine:
         while not self._stop_evt.is_set():
             try:
                 self._refresh()
+                # Signal liveness to self-healing watchdog
+                try:
+                    from core import self_healing as _sh
+                    _sh.heartbeat("ContextEngine")
+                except Exception:
+                    pass
             except Exception as exc:
                 logging.debug(f"ContextEngine._loop error: {exc}")
             self._stop_evt.wait(_POLL_INTERVAL)
