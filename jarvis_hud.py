@@ -1,13 +1,10 @@
 """
-jarvis_hud.py — Persistent always-on JARVIS HUD widget.
+jarvis_hud.py — Persistent always-on JARVIS HUD widget with state machine.
 
-Behaviour:
-  • Anchored bottom-right, always-on-top, no taskbar entry, no title bar.
-  • Idle state  : 380 × 220 px — arc reactor animation + clock + command input.
-  • Active state: 380 × 420 px — expands to show query / platforms / answer.
-  • close()       → collapses back to idle after 5 s (does NOT destroy window).
-  • force_close() → actually destroys the window.
-  • set_command_callback(fn) → fn(text) called when user presses Enter.
+States: IDLE → LISTENING → THINKING → EXECUTING → SUCCESS → ERROR → IDLE
+  • Persistent layer : reactor animation, clock, stats bar, command input
+  • Transient layer  : query text, platforms, answer, progress bar
+  • Auto-reset       : transient layer clears after SUCCESS/ERROR with smooth fade
 """
 
 import json
@@ -22,25 +19,104 @@ try:
 except ImportError:
     TKINTER_AVAILABLE = False
 
+# ── HUD State Machine ─────────────────────────────────────────────────────────
+
+from enum import Enum, auto
+
+class HUDState(Enum):
+    IDLE      = auto()
+    LISTENING = auto()
+    THINKING  = auto()
+    EXECUTING = auto()
+    SUCCESS   = auto()
+    ERROR     = auto()
+
+# State → (status label, status color, radar speed multiplier)
+_STATE_PROFILE = {
+    HUDState.IDLE:      ("STANDBY",    "#00d4ff", 1.0),
+    HUDState.LISTENING: ("LISTENING",  "#00ff99", 1.4),
+    HUDState.THINKING:  ("THINKING",   "#ffaa00", 2.0),
+    HUDState.EXECUTING: ("EXECUTING",  "#ffaa00", 2.5),
+    HUDState.SUCCESS:   ("COMPLETE",   "#00ff99", 1.2),
+    HUDState.ERROR:     ("ERROR",      "#ff3300", 1.2),
+}
+
+# How long SUCCESS / ERROR stays visible before auto-reset (seconds)
+_RESET_DELAY_SUCCESS = 2.0
+_RESET_DELAY_ERROR   = 3.0
+
 # ── Layout constants ──────────────────────────────────────────────────────────
-_W          = 380          # fixed width
-_H_IDLE     = 220          # collapsed height
-_H_ACTIVE   = 420          # expanded height
+_W          = 420          # fixed width (wider for stats)
+_H_IDLE     = 260          # collapsed height (taller for stats bar)
+_H_ACTIVE   = 500          # expanded height (extra room: stats + content)
 _MARGIN     = 12           # gap from screen edge
 _FPS        = 30
 _FRAME_MS   = 1000 // _FPS
 _EXPAND_MS  = 300          # height animation duration
 _IDLE_DELAY = 5.0          # seconds before collapsing after close()
 
-# Arc reactor geometry (scaled for 380 px width)
-_CX         = _W // 2      # 190
-_CY_IDLE    = 95           # reactor centre-y in idle state
-_CY_ACTIVE  = 175          # reactor centre-y in active state
+# Arc reactor geometry (scaled for 420 px width)
+_CX         = _W // 2      # 210
+_CY_IDLE    = 100          # reactor centre-y in idle state
+_CY_ACTIVE  = 100          # reactor stays fixed — content flows below stats bar
 _R_OUTER    = 70           # outermost ring radius
 _R_CORE     = 28           # core circle radius
 
+# Stats bar is always pinned just below the reactor in idle zone
+_STATS_BAR_Y = _CY_IDLE + _R_OUTER + 18   # ~188 — separator line top
+_STATS_BAR_H = 52                          # label + value + fill-bar
+# Active content starts below the stats bar with a gap
+_CONTENT_Y   = _STATS_BAR_Y + _STATS_BAR_H + 10  # ~250
+
 _DRAG_HANDLE_H    = 30                  # height of the drag handle bar at top
 _DRAG_HANDLE_FILE = "logs/hud_position.json" # persisted window position
+
+# ── System stats polling ──────────────────────────────────────────────────────
+_stats_cache = {"cpu": 0.0, "gpu": 0.0, "battery": 0, "charging": False}
+_stats_lock  = threading.Lock()
+
+def _poll_stats():
+    """Background thread: refresh CPU / GPU / battery every 2 s."""
+    while True:
+        try:
+            import psutil
+            cpu = psutil.cpu_percent(interval=None)
+            bat = psutil.sensors_battery()
+            bat_pct     = int(bat.percent)    if bat else 0
+            bat_charging = bat.power_plugged  if bat else False
+        except Exception:
+            cpu, bat_pct, bat_charging = 0.0, 0, False
+
+        gpu = 0.0
+        try:
+            import subprocess, re
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=utilization.gpu",
+                 "--format=csv,noheader,nounits"],
+                timeout=2, stderr=subprocess.DEVNULL
+            ).decode().strip()
+            gpu = float(out.split("\n")[0].strip())
+        except Exception:
+            try:
+                import wmi
+                w = wmi.WMI(namespace="root\\OpenHardwareMonitor")
+                for s in w.Sensor():
+                    if s.SensorType == "Load" and "GPU" in s.Name:
+                        gpu = float(s.Value)
+                        break
+            except Exception:
+                gpu = 0.0
+
+        with _stats_lock:
+            _stats_cache["cpu"]      = cpu
+            _stats_cache["gpu"]      = gpu
+            _stats_cache["battery"]  = bat_pct
+            _stats_cache["charging"] = bat_charging
+
+        time.sleep(2)
+
+# Start stats polling once at module load
+threading.Thread(target=_poll_stats, daemon=True, name="HUD-Stats").start()
 
 
 class JarvisHUD:
@@ -48,29 +124,37 @@ class JarvisHUD:
     def __init__(self):
         self.root   = None
         self.canvas = None
-        self._cmd_var    = None   # StringVar for command entry
-        self._cmd_entry  = None   # Entry widget
-        self._cmd_cb     = None   # callback(text) on Enter
+        self._cmd_var    = None
+        self._cmd_entry  = None
+        self._cmd_cb     = None
 
-        # Content
-        self.query    = ""
-        self.platforms = []
-        self.answer   = ""
-        self.progress = 0
-        self.status   = "STANDBY"
+        # ── Persistent layer (never cleared) ─────────────────────────────────
+        self.status       = "STANDBY"
         self.status_color = "#00d4ff"
 
-        # State flags
-        self._active      = False   # True = expanded
+        # ── Transient layer (cleared on reset) ───────────────────────────────
+        self.query     = ""
+        self.platforms = []
+        self.answer    = ""
+        self.progress  = 0
+
+        # ── State machine ─────────────────────────────────────────────────────
+        self._hud_state   = HUDState.IDLE
+        self._reset_timer: threading.Timer = None   # auto-reset after SUCCESS/ERROR
+        self._flash_text  = ""                      # "TASK COMPLETE" flash
+        self._flash_until = 0.0                     # epoch time when flash expires
+        self._radar_speed = 1.0                     # multiplier for scan_angle speed
+
+        # ── Window state ──────────────────────────────────────────────────────
+        self._active       = False
         self._force_closed = False
-        self._idle_timer  = None    # threading.Timer for auto-collapse
-        self._ready       = threading.Event()
+        self._idle_timer   = None
+        self._ready        = threading.Event()
 
-        # Current window height (animated)
-        self._cur_height  = _H_IDLE
-        self._tgt_height  = _H_IDLE
+        self._cur_height = _H_IDLE
+        self._tgt_height = _H_IDLE
 
-        # Animation state
+        # ── Animation state ───────────────────────────────────────────────────
         self.rotation   = 0.0
         self.scan_angle = 0.0
         self.ring_spin  = [0.0, 0.0, 0.0]
@@ -78,7 +162,7 @@ class JarvisHUD:
         self.tick       = 0
         self._anim_id   = None
 
-        # Colours
+        # ── Colours ───────────────────────────────────────────────────────────
         self.bg_color  = "#020b14"
         self.cyan      = "#00d4ff"
         self.cyan_dim  = "#004466"
@@ -89,18 +173,72 @@ class JarvisHUD:
 
         self.max_answer_chars = 200
 
-        # Drag state
-        self._drag_data = {
-            "x":        0,      # cursor x at drag start (relative to window)
-            "y":        0,      # cursor y at drag start (relative to window)
-            "dragging": False,  # True while left button is held
-        }
+        # ── Mic button state ──────────────────────────────────────────────────
+        self._mic_state   = "idle"      # idle | adjusting | listening | processing | error
+        self._mic_pulse   = 0.0         # 0-1 glow animation value
+        self._mic_btn     = None        # Canvas widget tag for hit-testing
+        self._mic_canvas  = None        # separate tk.Canvas for the mic button
+
+        # ── Drag state ────────────────────────────────────────────────────────
+        self._drag_data = {"x": 0, "y": 0, "dragging": False}
+
+    # ── Public API ────────────────────────────────────────────────────────────
 
     # ── Public API ────────────────────────────────────────────────────────────
 
     def set_command_callback(self, fn):
         """Register fn(text) to be called when the user submits a command."""
         self._cmd_cb = fn
+
+    # ── State Machine API ─────────────────────────────────────────────────────
+
+    def set_state(self, state: HUDState) -> None:
+        """Transition to a new HUD state. Thread-safe."""
+        label, color, speed = _STATE_PROFILE[state]
+        self._hud_state   = state
+        self.status       = label
+        self.status_color = color
+        self._radar_speed = speed
+
+        # Cancel any pending auto-reset
+        if self._reset_timer:
+            self._reset_timer.cancel()
+            self._reset_timer = None
+
+        # Schedule auto-reset after terminal states
+        if state == HUDState.SUCCESS:
+            self._flash_text  = "✓ TASK COMPLETE"
+            self._flash_until = time.time() + 1.5
+            self._reset_timer = threading.Timer(_RESET_DELAY_SUCCESS, self.reset_to_idle)
+            self._reset_timer.daemon = True
+            self._reset_timer.start()
+        elif state == HUDState.ERROR:
+            self._flash_text  = "✗ TASK FAILED"
+            self._flash_until = time.time() + 2.0
+            self._reset_timer = threading.Timer(_RESET_DELAY_ERROR, self.reset_to_idle)
+            self._reset_timer.daemon = True
+            self._reset_timer.start()
+        else:
+            self._flash_text  = ""
+            self._flash_until = 0.0
+
+    def reset_to_idle(self) -> None:
+        """Clear transient layer and return to IDLE state."""
+        # Clear transient content
+        self.query     = ""
+        self.platforms = []
+        self.answer    = ""
+        self.progress  = 0
+        self._flash_text  = ""
+        self._flash_until = 0.0
+        # Apply IDLE profile
+        label, color, speed = _STATE_PROFILE[HUDState.IDLE]
+        self._hud_state   = HUDState.IDLE
+        self.status       = label
+        self.status_color = color
+        self._radar_speed = speed
+        # Collapse window
+        self._collapse_to_idle()
 
     def show_persistent(self):
         """Start the HUD window once. Call this at JARVIS startup."""
@@ -120,15 +258,22 @@ class JarvisHUD:
         self.platforms = platforms or []
         self.answer    = ""
         self.progress  = 0
-        self.status    = "SCANNING"
-        self.status_color = "#ffaa00"
         self._cancel_idle_timer()
         self._set_active(True)
+        self.set_state(HUDState.THINKING)
 
     def update_status(self, status, color=None):
         self.status = status
         if color:
             self.status_color = color
+
+    def mark_success(self) -> None:
+        """Call after a command completes successfully — triggers auto-reset."""
+        self.set_state(HUDState.SUCCESS)
+
+    def mark_error(self) -> None:
+        """Call after a command fails — triggers auto-reset."""
+        self.set_state(HUDState.ERROR)
 
     def update_platforms(self, platforms):
         self.platforms = platforms
@@ -140,16 +285,16 @@ class JarvisHUD:
         self.progress = max(0, min(100, int(progress)))
 
     def close(self, delay=0.0):
-        """Collapse to idle after `delay` seconds. Does NOT destroy window."""
+        """Signal command completion. Triggers SUCCESS state → auto-reset."""
         if not TKINTER_AVAILABLE:
             return
         if delay > 0:
             self._cancel_idle_timer()
-            self._idle_timer = threading.Timer(delay, self._collapse_to_idle)
+            self._idle_timer = threading.Timer(delay, self.reset_to_idle)
             self._idle_timer.daemon = True
             self._idle_timer.start()
         else:
-            self._collapse_to_idle()
+            self.reset_to_idle()
 
     def hide_for_screenshot(self):
         """Temporarily hide the HUD window so it is excluded from screenshots.
@@ -180,9 +325,11 @@ class JarvisHUD:
     # ── Internal state helpers ────────────────────────────────────────────────
 
     def _collapse_to_idle(self):
-        self.status       = "STANDBY"
-        self.status_color = self.cyan
         self._set_active(False)
+        # Only reset status if we're already in IDLE (don't override SUCCESS flash)
+        if self._hud_state == HUDState.IDLE:
+            self.status       = "STANDBY"
+            self.status_color = self.cyan
 
     def _set_active(self, active: bool):
         self._active     = active
@@ -277,13 +424,29 @@ class JarvisHUD:
             pass
 
     def _build_command_input(self):
-        """Build the command entry bar at the bottom of the HUD."""
+        """Build the command entry bar + mic button at the bottom of the HUD."""
         bar = tk.Frame(self.root, bg="#010d1a", height=36)
         bar.pack(side="bottom", fill="x")
         bar.pack_propagate(False)
 
         self._cmd_var = tk.StringVar()
 
+        # ── Mic button (right side, 36×36 canvas) ────────────────────────────
+        _MIC_W = 38
+        self._mic_canvas = tk.Canvas(
+            bar,
+            width=_MIC_W, height=34,
+            bg="#010d1a",
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self._mic_canvas.pack(side="right", padx=(0, 4), pady=1)
+        self._mic_canvas.bind("<ButtonPress-1>", self._on_mic_click)
+        self._mic_canvas.bind("<Enter>",  lambda e: self._mic_canvas.config(cursor="hand2"))
+        self._mic_canvas.bind("<Leave>",  lambda e: None)
+        self._draw_mic_button()   # initial draw
+
+        # ── Text entry (fills remaining space) ───────────────────────────────
         self._cmd_entry = tk.Entry(
             bar,
             textvariable=self._cmd_var,
@@ -297,17 +460,209 @@ class JarvisHUD:
             highlightcolor=self.cyan,
             highlightbackground="#003344",
         )
-        self._cmd_entry.pack(fill="both", expand=True, padx=6, pady=6)
+        self._cmd_entry.pack(side="left", fill="both", expand=True, padx=(6, 2), pady=6)
 
         # Placeholder
         self._set_placeholder()
         self._cmd_entry.bind("<FocusIn>",  self._on_entry_focus_in)
         self._cmd_entry.bind("<FocusOut>", self._on_entry_focus_out)
         self._cmd_entry.bind("<Return>",   self._on_entry_submit)
-
-        # Give initial focus to the entry, but do NOT re-steal it on every
-        # root FocusIn — that would cancel drag events mid-motion.
         self._cmd_entry.focus_set()
+
+    # ── Mic button drawing & interaction ─────────────────────────────────────
+
+    # Mic icon paths (relative to button centre 19, 17)
+    _MIC_BODY = [  # rounded rectangle body
+        (14, 6), (14, 17), (14, 22), (24, 22), (24, 17), (24, 6),
+    ]
+
+    def _draw_mic_button(self) -> None:
+        """Redraw the mic button canvas based on current _mic_state."""
+        c = self._mic_canvas
+        c.delete("all")
+
+        state = self._mic_state
+        cx, cy = 19, 17   # button centre
+
+        # ── Colour scheme per state ───────────────────────────────────────────
+        if state == "idle":
+            ring_col  = "#004466"
+            icon_col  = "#00d4ff"
+            bg_col    = "#010d1a"
+            glow_r    = 0
+        elif state == "adjusting":
+            ring_col  = "#005566"
+            icon_col  = "#00aacc"
+            bg_col    = "#010d1a"
+            glow_r    = 0
+        elif state == "listening":
+            p         = self._mic_pulse
+            ring_col  = self._lerp_color("#003344", "#00ff99", p)
+            icon_col  = "#00ff99"
+            bg_col    = self._lerp_color("#010d1a", "#001a0a", p * 0.6)
+            glow_r    = int(4 + p * 6)
+        elif state == "processing":
+            p         = self._mic_pulse
+            ring_col  = self._lerp_color("#332200", "#ffaa00", p)
+            icon_col  = "#ffaa00"
+            bg_col    = "#010d1a"
+            glow_r    = int(2 + p * 4)
+        else:  # error
+            ring_col  = "#ff3300"
+            icon_col  = "#ff3300"
+            bg_col    = "#010d1a"
+            glow_r    = 0
+
+        # Background
+        c.create_rectangle(0, 0, 38, 34, fill=bg_col, outline="")
+
+        # Outer glow ring (listening / processing only)
+        if glow_r > 0:
+            c.create_oval(
+                cx - 14 - glow_r, cy - 14 - glow_r,
+                cx + 14 + glow_r, cy + 14 + glow_r,
+                outline=ring_col, width=1,
+            )
+
+        # Button circle border
+        c.create_oval(cx - 13, cy - 13, cx + 13, cy + 13,
+                      outline=ring_col, width=1, fill="#010d1a")
+
+        # ── Mic icon ──────────────────────────────────────────────────────────
+        # Body: rounded rect (approximated with oval + rect)
+        c.create_oval(cx - 5, cy - 11, cx + 5, cy - 3,
+                      fill=icon_col, outline="")
+        c.create_rectangle(cx - 5, cy - 7, cx + 5, cy + 1,
+                           fill=icon_col, outline="")
+        c.create_oval(cx - 5, cy - 3, cx + 5, cy + 5,
+                      fill=icon_col, outline="")
+
+        # Stand arc (bottom of mic)
+        c.create_arc(cx - 9, cy - 4, cx + 9, cy + 12,
+                     start=0, extent=-180,
+                     outline=icon_col, width=2, style="arc")
+
+        # Stem line
+        c.create_line(cx, cy + 8, cx, cy + 12,
+                      fill=icon_col, width=2)
+
+        # Base line
+        c.create_line(cx - 5, cy + 12, cx + 5, cy + 12,
+                      fill=icon_col, width=2)
+
+        # Listening: pulsing rings around the icon
+        if state == "listening":
+            p = self._mic_pulse
+            for i, r in enumerate([16, 20]):
+                alpha = max(0.0, p - i * 0.3)
+                if alpha > 0:
+                    col = self._lerp_color("#010d1a", "#00ff99", alpha * 0.5)
+                    c.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                  outline=col, width=1)
+
+        # Processing: spinning arc
+        if state == "processing":
+            import math as _math
+            angle = (self._mic_pulse * 360) % 360
+            c.create_arc(cx - 15, cy - 15, cx + 15, cy + 15,
+                         start=angle, extent=120,
+                         outline=icon_col, width=2, style="arc")
+
+        # Error: X overlay
+        if state == "error":
+            c.create_line(cx - 6, cy - 6, cx + 6, cy + 6,
+                          fill="#ff3300", width=2)
+            c.create_line(cx + 6, cy - 6, cx - 6, cy + 6,
+                          fill="#ff3300", width=2)
+
+    def _on_mic_click(self, _event=None) -> None:
+        """Handle mic button click — start voice capture."""
+        from modules.voice_input import voice_manager, MicState
+
+        # Prevent double-click spam
+        if voice_manager.is_active:
+            return
+
+        # Wire state changes to button redraws
+        def _on_state(state: str):
+            self._mic_state = state
+            # Update entry border colour to signal listening
+            if self.root:
+                try:
+                    if state == MicState.LISTENING:
+                        self._cmd_entry.config(highlightbackground="#00ff99",
+                                               highlightcolor="#00ff99")
+                        self._cmd_var.set("Listening...")
+                        self._cmd_entry.config(fg="#00ff99")
+                    elif state == MicState.PROCESSING:
+                        self._cmd_entry.config(highlightbackground="#ffaa00",
+                                               highlightcolor="#ffaa00")
+                        self._cmd_var.set("Processing...")
+                        self._cmd_entry.config(fg="#ffaa00")
+                    elif state == MicState.ERROR:
+                        self._cmd_entry.config(highlightbackground="#ff3300",
+                                               highlightcolor="#ff3300")
+                        self._cmd_var.set("Voice input failed")
+                        self._cmd_entry.config(fg="#ff3300")
+                        # Reset entry after 2 s
+                        def _reset_entry():
+                            import time as _t; _t.sleep(2)
+                            if self.root:
+                                self._set_placeholder()
+                                self._cmd_entry.config(
+                                    highlightbackground="#003344",
+                                    highlightcolor=self.cyan)
+                        threading.Thread(target=_reset_entry, daemon=True).start()
+                    else:  # idle
+                        self._cmd_entry.config(highlightbackground="#003344",
+                                               highlightcolor=self.cyan)
+                except Exception:
+                    pass
+
+        voice_manager.set_state_callback(_on_state)
+
+        def _on_result(text: str):
+            """Auto-submit: inject text and fire command immediately."""
+            if not text:
+                return
+            # Show recognised text briefly
+            if self.root:
+                try:
+                    self._cmd_var.set(text)
+                    self._cmd_entry.config(fg=self.cyan,
+                                           highlightbackground="#003344",
+                                           highlightcolor=self.cyan)
+                except Exception:
+                    pass
+            # Small visual pause so user sees what was recognised
+            import time as _t; _t.sleep(0.4)
+            # Auto-submit
+            self._submit_text(text)
+
+        def _on_error(msg: str):
+            pass  # state callback already handles UI
+
+        # Set HUD to LISTENING state
+        self.set_state(HUDState.LISTENING)
+        voice_manager.capture(
+            on_result=_on_result,
+            on_error=_on_error,
+            auto_submit=True,
+        )
+
+    def _submit_text(self, text: str) -> None:
+        """Inject text into the command pipeline (same as pressing Enter)."""
+        if not text or not text.strip():
+            return
+        self._cmd_var.set("")
+        self._cmd_entry.config(fg=self.cyan)
+        self._set_placeholder()
+        self.set_state(HUDState.THINKING)
+        if self._cmd_cb:
+            threading.Thread(
+                target=self._cmd_cb, args=(text.strip(),), daemon=True
+            ).start()
+        self.close(delay=4.0)
 
     _PLACEHOLDER = "ENTER COMMAND..."
 
@@ -329,10 +684,13 @@ class JarvisHUD:
         if text and text != self._PLACEHOLDER:
             self._cmd_var.set("")
             self._cmd_entry.config(fg=self.cyan)
+            self.set_state(HUDState.LISTENING)
             if self._cmd_cb:
                 threading.Thread(
                     target=self._cmd_cb, args=(text,), daemon=True
                 ).start()
+            # Auto-reset after 4 s if nothing else resets it
+            self.close(delay=4.0)
 
     # ── Animation loop ────────────────────────────────────────────────────────
 
@@ -367,12 +725,23 @@ class JarvisHUD:
 
             # ── Physics ───────────────────────────────────────────────────────
             self.tick       += 1
-            self.rotation    = (self.rotation   + 0.8)  % 360
-            self.scan_angle  = (self.scan_angle  + 1.2)  % 360
-            self.ring_spin[0]= (self.ring_spin[0]+ 0.5)  % 360
-            self.ring_spin[1]= (self.ring_spin[1]- 0.3)  % 360
-            self.ring_spin[2]= (self.ring_spin[2]+ 0.15) % 360
+            spd = self._radar_speed
+            self.rotation    = (self.rotation    + 0.8 * spd)  % 360
+            self.scan_angle  = (self.scan_angle  + 1.2 * spd)  % 360
+            self.ring_spin[0]= (self.ring_spin[0]+ 0.5 * spd)  % 360
+            self.ring_spin[1]= (self.ring_spin[1]- 0.3 * spd)  % 360
+            self.ring_spin[2]= (self.ring_spin[2]+ 0.15 * spd) % 360
             self.pulse       = 0.5 + 0.5 * math.sin(self.tick * 0.08)
+
+            # Mic pulse (faster when active)
+            mic_spd = 0.15 if self._mic_state == "idle" else 0.25
+            self._mic_pulse = 0.5 + 0.5 * math.sin(self.tick * mic_spd)
+            # Redraw mic button every frame (it's a separate canvas widget)
+            if self._mic_canvas:
+                try:
+                    self._draw_mic_button()
+                except Exception:
+                    pass
 
             # ── Draw ──────────────────────────────────────────────────────────
             self.canvas.delete("all")
@@ -478,9 +847,7 @@ class JarvisHUD:
 
     def _draw_frame(self):
         h   = int(self._cur_height)
-        # Reactor centre moves up/down with height
-        t   = max(0.0, min(1.0, (h - _H_IDLE) / (_H_ACTIVE - _H_IDLE)))
-        cy  = int(_CY_IDLE + (_CY_ACTIVE - _CY_IDLE) * t)
+        cy  = _CY_IDLE   # reactor stays fixed at idle position always
         cx  = _CX
 
         self._draw_drag_handle()
@@ -601,33 +968,55 @@ class JarvisHUD:
             fill=scol, font=("Courier", 8, "bold")
         )
 
-        # ── Active-only content (below reactor) ───────────────────────────────
+        # ── Flash text (SUCCESS / ERROR) ──────────────────────────────────────
+        if self._flash_text and time.time() < self._flash_until:
+            # Fade alpha based on remaining time
+            remaining = self._flash_until - time.time()
+            total     = 1.5 if self._hud_state == HUDState.SUCCESS else 2.0
+            alpha     = min(1.0, remaining / max(total * 0.4, 0.1))
+            fcol = self._lerp_color(self.bg_color, self.status_color, alpha)
+            self.canvas.create_text(
+                _W // 2, _DRAG_HANDLE_H + 10,
+                text=self._flash_text,
+                fill=fcol, font=("Courier", 9, "bold")
+            )
+
+        # ── System stats bar — always at fixed position below reactor ─────────
+        self._draw_stats_bar()
+
+        # ── Active-only content — always starts below the stats bar ───────────
         if self._active or self._cur_height > _H_IDLE + 10:
             alpha = max(0.0, min(1.0, (self._cur_height - _H_IDLE) /
                                       (_H_ACTIVE - _H_IDLE)))
-            text_y = cy + _R_OUTER + 18
+            text_y = _CONTENT_Y   # fixed start — never overlaps stats bar
+
+            # Separator between stats and content
+            self.canvas.create_line(
+                16, text_y - 6, _W - 16, text_y - 6,
+                fill=self.cyan_dim, width=1, dash=(4, 4)
+            )
 
             # Query
             if self.query:
-                q_disp = self.query[:48] + ("…" if len(self.query) > 48 else "")
+                q_disp = self.query[:52] + ("…" if len(self.query) > 52 else "")
                 self.canvas.create_text(
                     16, text_y,
                     text=f"▸ {q_disp}",
                     fill=self._lerp_color(self.bg_color, self.white, alpha),
                     font=("Courier", 8), anchor="nw", width=_W - 32
                 )
-                text_y += 28
+                text_y += 30
 
             # Platforms
             if self.platforms:
-                pt = " | ".join(self.platforms)[:44]
+                pt = " | ".join(self.platforms)[:50]
                 self.canvas.create_text(
                     16, text_y,
                     text=f"▸ {pt}",
                     fill=self._lerp_color(self.bg_color, self.gold, alpha),
                     font=("Courier", 8), anchor="nw", width=_W - 32
                 )
-                text_y += 24
+                text_y += 26
 
             # Answer
             if self.answer:
@@ -643,19 +1032,110 @@ class JarvisHUD:
                     width=_W - 32
                 )
 
-        # ── Progress % (always visible when active) ───────────────────────────
+        # ── Progress bar (bottom of canvas, above footer) ─────────────────────
         if self.progress > 0:
+            pb_y  = h - 22          # top of progress bar row
+            pb_x1 = 16
+            pb_x2 = _W - 16
+            pb_w  = pb_x2 - pb_x1
+
+            # Background track
+            self.canvas.create_rectangle(
+                pb_x1, pb_y, pb_x2, pb_y + 6,
+                fill="#001a2e", outline=self.gold_dim, width=1
+            )
+            # Fill
+            fill_w = max(4, int(pb_w * self.progress / 100))
+            self.canvas.create_rectangle(
+                pb_x1, pb_y, pb_x1 + fill_w, pb_y + 6,
+                fill=self.gold, outline=""
+            )
+            # Label left of bar
             self.canvas.create_text(
-                16, h - 8,
+                pb_x1, pb_y - 2,
                 text=f"PROGRESS: {self.progress}%",
-                fill=self.gold, font=("Courier", 8, "bold"), anchor="sw"
+                fill=self.gold, font=("Courier", 7, "bold"), anchor="sw"
             )
 
         # ── Footer label ──────────────────────────────────────────────────────
         self.canvas.create_text(
-            _W - 16, h - 8,
+            _W - 16, h - 4,
             text="STARK TECH v7",
             fill=self.cyan_dim, font=("Courier", 7), anchor="se"
+        )
+
+    def _draw_stats_bar(self):
+        """Draw CPU / GPU / Battery stats — pinned at fixed Y below reactor."""
+        with _stats_lock:
+            cpu = _stats_cache["cpu"]
+            gpu = _stats_cache["gpu"]
+            bat = _stats_cache["battery"]
+            charging = _stats_cache["charging"]
+
+        bar_y = _STATS_BAR_Y   # fixed — never shifts
+
+        # Top separator line
+        self.canvas.create_line(
+            16, bar_y, _W - 16, bar_y,
+            fill=self.cyan_dim, width=1
+        )
+
+        col_w  = (_W - 32) // 3
+        labels = ["CPU", "GPU", "BAT"]
+        values = [cpu, gpu, float(bat)]
+        bar_w  = col_w - 20   # fill-bar width
+        bar_h  = 7            # fill-bar height
+
+        for i, (label, val) in enumerate(zip(labels, values)):
+            x0 = 16 + i * col_w
+            cx = x0 + col_w // 2
+
+            # Colour logic
+            if label == "BAT":
+                t   = val / 100.0
+                col = self._lerp_color("#ff3300", self.green, t)
+                pct_str = f"{int(val)}%"
+                if charging:
+                    pct_str += " ⚡"
+            else:
+                t   = val / 100.0
+                col = self._lerp_color(self.green, "#ff4400",
+                                       max(0.0, (t - 0.5) * 2))
+                if t > 0.8:
+                    col = "#ff3300"
+                pct_str = f"{int(val)}%"
+
+            # Label (e.g. "CPU")
+            self.canvas.create_text(
+                cx, bar_y + 6,
+                text=label,
+                fill=self.cyan, font=("Courier", 8, "bold"), anchor="n"
+            )
+
+            # Percentage value
+            self.canvas.create_text(
+                cx, bar_y + 20,
+                text=pct_str,
+                fill=col, font=("Courier", 10, "bold"), anchor="n"
+            )
+
+            # Mini fill-bar
+            bx = x0 + (col_w - bar_w) // 2
+            by = bar_y + 36
+            self.canvas.create_rectangle(
+                bx, by, bx + bar_w, by + bar_h,
+                fill="#001a2e", outline=self.cyan_dim, width=1
+            )
+            fill_w = max(2, int(bar_w * val / 100.0))
+            self.canvas.create_rectangle(
+                bx, by, bx + fill_w, by + bar_h,
+                fill=col, outline=""
+            )
+
+        # Bottom separator line
+        self.canvas.create_line(
+            16, bar_y + _STATS_BAR_H, _W - 16, bar_y + _STATS_BAR_H,
+            fill=self.cyan_dim, width=1
         )
 
     # ── Drawing helpers ───────────────────────────────────────────────────────

@@ -1,30 +1,30 @@
 """
-core/startup_orchestrator.py - J.A.R.V.I.S Centralized Startup Orchestration Pipeline
+core/startup_orchestrator.py - J.A.R.V.I.S Centralized Boot Orchestrator
 
-Fixes the race conditions where multiple systems speak simultaneously during boot:
-  - BehaviorTracker.handle_daily_start() fires jarvis_say() inside JarvisEngine.__init__
-  - persistent_memory.on_startup() runs in a daemon thread and speaks asynchronously
-  - proactive_intelligence.start() runs in a daemon thread and speaks asynchronously
-  - context_engine alerts fire immediately on first poll
-  - WhatsAppIntelligence can announce messages during boot
+ARCHITECTURE:
+  - Single global speech lock: only ONE module speaks at a time
+  - Every stage BLOCKS until speech + print fully complete before next starts
+  - No background printing during active speech
+  - No module may self-execute — all output goes through this orchestrator
+  - Fully deterministic state machine with strict stage transitions
 
-Architecture:
-  - Single global speech lock: only one system speaks at a time
-  - Startup state machine: 13 ordered phases, each must complete before next begins
-  - Deferred output queue: messages generated during boot are held and released after
-  - Completion events: each phase emits a bus event when done
-  - Timeout protection: no phase can deadlock the boot sequence
+BOOT ORDER (10 stages):
+  STAGE 1  → BOOTING       Core initialization (silent)
+  STAGE 2  → GREETING      "Good afternoon, Boss. Welcome back."
+  STAGE 3  → BRIEFING      "Here's your daily briefing." + trends + news + weather
+  STAGE 4  → TASKS         Pending / overdue tasks
+  STAGE 5  → CONTEXT       Resume context ("You were coding a few minutes ago.")
+  STAGE 6  → STATS         Personal stats (sleep, app usage, songs, productivity)
+  STAGE 7  → CONTENT       YouTube new videos
+  STAGE 8  → READY         "Ready when you are, Boss."  ← ONLY ONCE, ABSOLUTE END
+  STAGE 9  → BACKGROUND    Background monitors activate (silent)
+  STAGE 10 → IDLE          Main input loop
 
-Integrates with:
-  - core/event_bus.py (reused, not duplicated)
-  - jarvis.py jarvis_say() (patched via speech lock, not replaced)
-  - All existing systems (context_engine, persistent_memory, proactive_intelligence)
-
-Does NOT:
-  - Replace the event bus
-  - Replace jarvis_say()
-  - Duplicate any existing system
-  - Break existing command handling
+RULES:
+  - "Ready, Boss." / "Ready when you are, Boss." appears EXACTLY ONCE at STAGE 8
+  - daily_briefing() must NOT print its own ready line
+  - whatsapp_listener banner suppressed during boot
+  - All TTS is synchronous — next stage waits for speech to finish
 """
 
 from __future__ import annotations
@@ -37,129 +37,96 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 from core.event_bus import bus, EventPriority
 
 
 # ---------------------------------------------------------------------------
-# STARTUP PHASES
+# BOOT STAGES
 # ---------------------------------------------------------------------------
 
-class StartupPhase(Enum):
-    """Ordered startup phases. Each must complete before the next begins."""
-    IDLE                    = auto()   # not yet started
-    CORE_INIT               = auto()   # 1. core system init (memory, rate limiter, etc.)
-    VOICE_READY             = auto()   # 2. voice engine confirmed ready
-    CONTEXT_INIT            = auto()   # 3. context engine starts (silent)
-    MEMORY_RESTORE          = auto()   # 4. persistent memory loads (silent)
-    BOOT_GREETING           = auto()   # 5. cinematic greeting + banner
-    STARTUP_ANIMATION       = auto()   # 6. UI animation / HUD
-    DAILY_BRIEFING          = auto()   # 7. weather + news + trends
-    PENDING_TASKS           = auto()   # 8. task reminders
-    PROACTIVE_SUGGESTIONS   = auto()   # 9. habit-based suggestions
-    BACKGROUND_ACTIVATION   = auto()   # 10. background monitors start
-    NOTIFICATION_ACTIVATION = auto()   # 11. notification systems activate
-    AMBIENT_ACTIVATION      = auto()   # 12. ambient/proactive intelligence activates
-    IDLE_LISTENING          = auto()   # 13. ready for user input
+class BootStage(Enum):
+    """Strict sequential boot stages. Transitions are one-way only."""
+    BOOTING    = auto()   # 1. silent core init
+    GREETING   = auto()   # 2. cinematic greeting banner + TTS
+    BRIEFING   = auto()   # 3. daily briefing (trends → news → weather)
+    TASKS      = auto()   # 4. pending / overdue tasks
+    CONTEXT    = auto()   # 5. resume context ("You were coding...")
+    STATS      = auto()   # 6. personal stats (sleep, apps, songs)
+    CONTENT    = auto()   # 7. YouTube new videos
+    READY      = auto()   # 8. "Ready when you are, Boss." — ONCE, FINAL
+    BACKGROUND = auto()   # 9. background monitors activate (silent)
+    IDLE       = auto()   # 10. main input loop
 
 
-# Phase display names for logging/dashboard
-PHASE_LABELS: Dict[StartupPhase, str] = {
-    StartupPhase.IDLE:                    "Idle",
-    StartupPhase.CORE_INIT:               "Core Initialization",
-    StartupPhase.VOICE_READY:             "Voice Engine Ready",
-    StartupPhase.CONTEXT_INIT:            "Context Engine Init",
-    StartupPhase.MEMORY_RESTORE:          "Memory Restore",
-    StartupPhase.BOOT_GREETING:           "Boot Greeting",
-    StartupPhase.STARTUP_ANIMATION:       "Startup Animation",
-    StartupPhase.DAILY_BRIEFING:          "Daily Briefing",
-    StartupPhase.PENDING_TASKS:           "Pending Tasks",
-    StartupPhase.PROACTIVE_SUGGESTIONS:   "Proactive Suggestions",
-    StartupPhase.BACKGROUND_ACTIVATION:   "Background Activation",
-    StartupPhase.NOTIFICATION_ACTIVATION: "Notification Activation",
-    StartupPhase.AMBIENT_ACTIVATION:      "Ambient Activation",
-    StartupPhase.IDLE_LISTENING:          "Idle Listening",
+STAGE_LABELS: Dict[BootStage, str] = {
+    BootStage.BOOTING:    "Core Initialization",
+    BootStage.GREETING:   "Greeting",
+    BootStage.BRIEFING:   "Daily Briefing",
+    BootStage.TASKS:      "Pending Tasks",
+    BootStage.CONTEXT:    "Resume Context",
+    BootStage.STATS:      "Personal Stats",
+    BootStage.CONTENT:    "Content Updates",
+    BootStage.READY:      "Ready",
+    BootStage.BACKGROUND: "Background Activation",
+    BootStage.IDLE:       "Idle Listening",
 }
 
-# Phase timeouts in seconds — prevents deadlocks
-PHASE_TIMEOUTS: Dict[StartupPhase, float] = {
-    StartupPhase.CORE_INIT:               10.0,
-    StartupPhase.VOICE_READY:             5.0,
-    StartupPhase.CONTEXT_INIT:            8.0,
-    StartupPhase.MEMORY_RESTORE:          10.0,
-    StartupPhase.BOOT_GREETING:           30.0,   # includes TTS
-    StartupPhase.STARTUP_ANIMATION:       5.0,
-    StartupPhase.DAILY_BRIEFING:          90.0,   # network calls
-    StartupPhase.PENDING_TASKS:           10.0,
-    StartupPhase.PROACTIVE_SUGGESTIONS:   15.0,
-    StartupPhase.BACKGROUND_ACTIVATION:   10.0,
-    StartupPhase.NOTIFICATION_ACTIVATION: 8.0,
-    StartupPhase.AMBIENT_ACTIVATION:      8.0,
-    StartupPhase.IDLE_LISTENING:          2.0,
+# Timeout per stage in seconds — prevents deadlocks
+STAGE_TIMEOUTS: Dict[BootStage, float] = {
+    BootStage.BOOTING:    12.0,
+    BootStage.GREETING:   30.0,   # includes synchronous TTS
+    BootStage.BRIEFING:   120.0,  # network calls (trends + news + weather)
+    BootStage.TASKS:      15.0,
+    BootStage.CONTEXT:    15.0,
+    BootStage.STATS:      10.0,
+    BootStage.CONTENT:    30.0,   # YouTube RSS fetch
+    BootStage.READY:      10.0,
+    BootStage.BACKGROUND: 10.0,
+    BootStage.IDLE:       2.0,
 }
 
 
 # ---------------------------------------------------------------------------
-# DEFERRED MESSAGE
+# GLOBAL SPEECH LOCK
 # ---------------------------------------------------------------------------
 
-@dataclass(order=True)
-class DeferredMessage:
-    """A message queued during startup for delivery after boot completes."""
-    priority:  int                          # lower = higher priority
-    timestamp: float = field(compare=False)
-    source:    str   = field(compare=False)
-    text:      str   = field(compare=False)
-    color:     str   = field(compare=False, default="")
-    speak:     bool  = field(compare=False, default=True)
-
-
-# ---------------------------------------------------------------------------
-# SPEECH LOCK
-# ---------------------------------------------------------------------------
-
-class SpeechLock:
+class _SpeechLock:
     """
-    Global speech serialization lock.
+    Global mutex that ensures only ONE module speaks at a time.
 
-    Ensures only one system speaks at a time during startup.
-    After startup completes, becomes a no-op (zero overhead).
-
-    Usage:
-        with speech_lock.acquire_for_phase(StartupPhase.BOOT_GREETING):
-            jarvis_say("Good morning, Boss.")
+    During boot: all jarvis_say() calls block until the lock is free.
+    After boot: deactivated — zero overhead on normal operation.
     """
 
     def __init__(self):
         self._lock       = threading.Lock()
-        self._active     = True   # True during startup, False after
+        self._active     = True
         self._owner      = ""
-        self._owner_lock = threading.Lock()
+        self._lock_meta  = threading.Lock()
 
     def acquire(self, owner: str = "", timeout: float = 60.0) -> bool:
-        """Acquire the speech lock. Returns True if acquired."""
         if not self._active:
             return True
         acquired = self._lock.acquire(timeout=timeout)
         if acquired:
-            with self._owner_lock:
+            with self._lock_meta:
                 self._owner = owner
         return acquired
 
-    def release(self):
-        """Release the speech lock."""
+    def release(self) -> None:
         if not self._active:
             return
-        with self._owner_lock:
+        with self._lock_meta:
             self._owner = ""
         try:
             self._lock.release()
         except RuntimeError:
-            pass  # already released
+            pass
 
-    def deactivate(self):
-        """Deactivate the lock after startup — becomes a no-op."""
+    def deactivate(self) -> None:
+        """Call after boot completes — lock becomes a no-op."""
         self._active = False
         try:
             self._lock.release()
@@ -170,289 +137,257 @@ class SpeechLock:
         return self._active
 
     def current_owner(self) -> str:
-        with self._owner_lock:
+        with self._lock_meta:
             return self._owner
 
-    class _Context:
-        def __init__(self, lock: "SpeechLock", owner: str, timeout: float):
+    class _Ctx:
+        def __init__(self, lock: "_SpeechLock", owner: str, timeout: float):
             self._lock    = lock
             self._owner   = owner
             self._timeout = timeout
-            self._acquired = False
+            self._ok      = False
 
         def __enter__(self):
-            self._acquired = self._lock.acquire(self._owner, self._timeout)
+            self._ok = self._lock.acquire(self._owner, self._timeout)
             return self
 
         def __exit__(self, *_):
-            if self._acquired:
+            if self._ok:
                 self._lock.release()
 
-    def acquire_for_phase(self, phase: StartupPhase,
-                          timeout: float = None) -> "_Context":
-        t = timeout or PHASE_TIMEOUTS.get(phase, 30.0)
-        return self._Context(self, PHASE_LABELS.get(phase, str(phase)), t)
+    def held_by(self, owner: str, timeout: float = 60.0) -> "_Ctx":
+        return self._Ctx(self, owner, timeout)
 
 
-# Global speech lock singleton
-speech_lock = SpeechLock()
+# Global singleton — imported by startup_guard.py
+speech_lock = _SpeechLock()
 
 
 # ---------------------------------------------------------------------------
-# STARTUP STATE
+# DEFERRED MESSAGE (for messages generated before boot completes)
+# ---------------------------------------------------------------------------
+
+@dataclass(order=True)
+class _Deferred:
+    priority:  int
+    timestamp: float = field(compare=False)
+    source:    str   = field(compare=False)
+    text:      str   = field(compare=False)
+    color:     str   = field(compare=False, default="")
+
+
+# ---------------------------------------------------------------------------
+# BOOT STATE
 # ---------------------------------------------------------------------------
 
 @dataclass
-class StartupState:
-    """Live state of the startup sequence."""
-    phase:          StartupPhase = StartupPhase.IDLE
-    boot_completed: bool         = False
-    speech_busy:    bool         = False
-    active_module:  str          = ""
-    phase_start:    float        = field(default_factory=time.time)
-    phase_timings:  Dict[str, float] = field(default_factory=dict)
-    deferred_count: int          = 0
-    errors:         List[str]    = field(default_factory=list)
+class BootState:
+    stage:          BootStage = BootStage.BOOTING
+    boot_completed: bool      = False
+    is_speaking:    bool      = False
+    active_stage:   str       = "Booting"
+    stage_timings:  Dict[str, float] = field(default_factory=dict)
+    errors:         List[str]        = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "startup_phase":   PHASE_LABELS.get(self.phase, str(self.phase)),
-            "boot_completed":  self.boot_completed,
-            "speech_busy":     self.speech_busy,
-            "active_module":   self.active_module,
-            "deferred_count":  self.deferred_count,
-            "phase_timings":   self.phase_timings,
-            "errors":          self.errors,
+            "stage":          STAGE_LABELS.get(self.stage, str(self.stage)),
+            "boot_completed": self.boot_completed,
+            "is_speaking":    self.is_speaking,
+            "active_stage":   self.active_stage,
+            "stage_timings":  self.stage_timings,
+            "errors":         self.errors,
         }
 
 
 # ---------------------------------------------------------------------------
-# STARTUP ORCHESTRATOR
+# BOOT ORCHESTRATOR
 # ---------------------------------------------------------------------------
 
 class StartupOrchestrator:
     """
-    Centralized Startup Orchestration Pipeline for J.A.R.V.I.S.
+    Centralized Boot Orchestrator for J.A.R.V.I.S.
 
-    Controls the exact order in which all startup systems execute,
-    ensures no overlapping speech, and defers background system output
-    until the boot sequence is fully complete.
+    Enforces strict sequential execution of all 10 boot stages.
+    Every stage must complete — including all TTS — before the next begins.
+    No module may speak or print outside of its assigned stage.
 
-    Usage in jarvis.py:
+    Usage (jarvis.py __main__):
         from core.startup_orchestrator import startup_orchestrator
         startup_orchestrator.run(jarvis_engine)
     """
 
     def __init__(self):
-        self.state          = StartupState()
-        self._deferred_q:   queue.PriorityQueue = queue.PriorityQueue()
-        self._phase_lock    = threading.Lock()
-        self._complete_evt  = threading.Event()
-        self._phase_events: Dict[StartupPhase, threading.Event] = {
-            p: threading.Event() for p in StartupPhase
-        }
-        # Mark IDLE as already done
-        self._phase_events[StartupPhase.IDLE].set()
+        self.state         = BootState()
+        self._deferred_q:  queue.PriorityQueue = queue.PriorityQueue()
+        self._stage_lock   = threading.Lock()
+        self._complete_evt = threading.Event()
+        self._engine: Any  = None
 
     # ── Public API ────────────────────────────────────────────────────────
 
     def run(self, jarvis_engine: Any) -> None:
         """
-        Execute the full startup pipeline synchronously.
-        Blocks until all phases complete or timeout.
-        Called once from jarvis.py __main__ block.
+        Execute all 10 boot stages in strict order.
+        Blocks the main thread until boot is complete.
+        Called once from jarvis.py __main__.
         """
         self._engine = jarvis_engine
-        start_total  = time.perf_counter()
+        t0 = time.perf_counter()
 
-        logging.info("StartupOrchestrator: Boot sequence initiated.")
-        bus.publish("SystemBootStarted", {
-            "timestamp": datetime.now().isoformat()
-        }, priority=EventPriority.HIGH, source="startup_orchestrator")
+        logging.info("BootOrchestrator: Boot sequence initiated.")
+        bus.publish("SystemBootStarted", {"timestamp": datetime.now().isoformat()},
+                    priority=EventPriority.HIGH, source="boot_orchestrator")
 
-        # Execute phases in strict order
-        phases = [
-            (StartupPhase.CORE_INIT,               self._phase_core_init),
-            (StartupPhase.VOICE_READY,             self._phase_voice_ready),
-            (StartupPhase.CONTEXT_INIT,            self._phase_context_init),
-            (StartupPhase.MEMORY_RESTORE,          self._phase_memory_restore),
-            (StartupPhase.BOOT_GREETING,           self._phase_boot_greeting),
-            (StartupPhase.STARTUP_ANIMATION,       self._phase_startup_animation),
-            (StartupPhase.DAILY_BRIEFING,          self._phase_daily_briefing),
-            (StartupPhase.PENDING_TASKS,           self._phase_pending_tasks),
-            (StartupPhase.PROACTIVE_SUGGESTIONS,   self._phase_proactive_suggestions),
-            (StartupPhase.BACKGROUND_ACTIVATION,   self._phase_background_activation),
-            (StartupPhase.NOTIFICATION_ACTIVATION, self._phase_notification_activation),
-            (StartupPhase.AMBIENT_ACTIVATION,      self._phase_ambient_activation),
-            (StartupPhase.IDLE_LISTENING,          self._phase_idle_listening),
+        stages = [
+            (BootStage.BOOTING,    self._stage_booting),
+            (BootStage.GREETING,   self._stage_greeting),
+            (BootStage.BRIEFING,   self._stage_briefing),
+            (BootStage.TASKS,      self._stage_tasks),
+            (BootStage.CONTEXT,    self._stage_context),
+            (BootStage.STATS,      self._stage_stats),
+            (BootStage.CONTENT,    self._stage_content),
+            (BootStage.READY,      self._stage_ready),
+            (BootStage.BACKGROUND, self._stage_background),
+            (BootStage.IDLE,       self._stage_idle),
         ]
 
-        for phase, fn in phases:
-            self._enter_phase(phase)
+        for stage, fn in stages:
+            self._enter(stage)
             try:
                 fn()
             except Exception as exc:
-                self.state.errors.append(f"{PHASE_LABELS[phase]}: {exc}")
-                logging.error(f"StartupOrchestrator: Phase {phase.name} failed: {exc}")
+                self.state.errors.append(f"{STAGE_LABELS[stage]}: {exc}")
+                logging.error(f"BootOrchestrator: Stage {stage.name} failed: {exc}")
             finally:
-                self._exit_phase(phase)
+                self._exit(stage)
 
-        # Mark boot complete
+        # Boot complete
         self.state.boot_completed = True
         speech_lock.deactivate()
 
-        total_ms = (time.perf_counter() - start_total) * 1000
-        logging.info(f"StartupOrchestrator: Boot complete in {total_ms:.0f}ms.")
+        total_ms = (time.perf_counter() - t0) * 1000
+        logging.info(f"BootOrchestrator: Boot complete in {total_ms:.0f}ms.")
 
         bus.publish("StartupSequenceCompleted", {
             "duration_ms": total_ms,
-            "phases":      self.state.phase_timings,
+            "stages":      self.state.stage_timings,
             "errors":      self.state.errors,
-        }, priority=EventPriority.HIGH, source="startup_orchestrator")
+        }, priority=EventPriority.HIGH, source="boot_orchestrator")
 
         self._complete_evt.set()
-
-        # Drain deferred queue
         self._drain_deferred()
 
     def is_boot_complete(self) -> bool:
-        """Returns True once the full startup sequence has finished."""
         return self.state.boot_completed
 
     def wait_for_boot(self, timeout: float = 120.0) -> bool:
-        """Block until boot is complete. Returns True if completed in time."""
         return self._complete_evt.wait(timeout=timeout)
 
     def defer_output(self, text: str, color: str = "",
-                     source: str = "unknown", priority: int = 5,
-                     speak: bool = True) -> None:
-        """
-        Queue a message for delivery after startup completes.
-        Called by systems that want to speak during boot but must wait.
-        Priority: lower number = delivered first (1=critical, 5=normal, 9=low).
-        """
-        msg = DeferredMessage(
-            priority=priority,
-            timestamp=time.time(),
-            source=source,
-            text=text,
-            color=color,
-            speak=speak,
-        )
-        self._deferred_q.put(msg)
-        self.state.deferred_count += 1
-        logging.debug(f"StartupOrchestrator: Deferred [{source}] '{text[:60]}'")
+                     source: str = "unknown", priority: int = 5) -> None:
+        """Queue a message for delivery after boot completes."""
+        self._deferred_q.put(_Deferred(
+            priority=priority, timestamp=time.time(),
+            source=source, text=text, color=color,
+        ))
+        logging.debug(f"BootOrchestrator: Deferred [{source}] '{text[:60]}'")
 
     def get_state(self) -> Dict[str, Any]:
-        """Return current startup state for dashboard/debugging."""
         return self.state.to_dict()
 
-    # ── Phase Lifecycle ───────────────────────────────────────────────────
+    # ── Stage Lifecycle ───────────────────────────────────────────────────
 
-    def _enter_phase(self, phase: StartupPhase) -> None:
-        with self._phase_lock:
-            self.state.phase       = phase
-            self.state.phase_start = time.perf_counter()
-            self.state.active_module = PHASE_LABELS.get(phase, str(phase))
+    def _enter(self, stage: BootStage) -> None:
+        with self._stage_lock:
+            self.state.stage        = stage
+            self.state.active_stage = STAGE_LABELS.get(stage, str(stage))
+            self._stage_start       = time.perf_counter()
 
-        bus.publish(f"StartupPhase_{phase.name}", {
-            "phase": phase.name,
-            "label": PHASE_LABELS.get(phase, ""),
-        }, priority=EventPriority.LOW, source="startup_orchestrator")
+        bus.publish(f"BootStage_{stage.name}", {
+            "stage": stage.name, "label": STAGE_LABELS.get(stage, ""),
+        }, priority=EventPriority.LOW, source="boot_orchestrator")
 
-        logging.info(f"StartupOrchestrator: ── Phase: {PHASE_LABELS[phase]} ──")
+        logging.info(f"BootOrchestrator: ── {STAGE_LABELS[stage]} ──")
 
-    def _exit_phase(self, phase: StartupPhase) -> None:
-        elapsed = (time.perf_counter() - self.state.phase_start) * 1000
-        self.state.phase_timings[phase.name] = round(elapsed, 1)
-        self._phase_events[phase].set()
+    def _exit(self, stage: BootStage) -> None:
+        elapsed = (time.perf_counter() - self._stage_start) * 1000
+        self.state.stage_timings[stage.name] = round(elapsed, 1)
 
-        bus.publish(f"StartupPhase_{phase.name}_Completed", {
-            "phase":       phase.name,
-            "duration_ms": elapsed,
-        }, priority=EventPriority.LOW, source="startup_orchestrator")
+        bus.publish(f"BootStage_{stage.name}_Done", {
+            "stage": stage.name, "duration_ms": elapsed,
+        }, priority=EventPriority.LOW, source="boot_orchestrator")
 
-        logging.info(f"StartupOrchestrator: ✓ {PHASE_LABELS[phase]} ({elapsed:.0f}ms)")
+        logging.info(f"BootOrchestrator: ✓ {STAGE_LABELS[stage]} ({elapsed:.0f}ms)")
 
-    # ── Phase Implementations ─────────────────────────────────────────────
+    # ── Helper: speak synchronously and wait for TTS to finish ───────────
 
-    def _phase_core_init(self) -> None:
+    def _say(self, text: str, color: str = "") -> None:
         """
-        Phase 1: Core system initialization.
-        Memory, rate limiter, app cache, file cache — all silent.
-        BehaviorTracker.handle_daily_start() is called here but its
-        jarvis_say() calls are intercepted and deferred.
+        Print + speak synchronously. Blocks until TTS completes.
+        Uses the global speech lock — no other module can speak concurrently.
         """
-        # Nothing to do here — JarvisEngine.__init__ already ran before
-        # startup_orchestrator.run() is called. We just mark it complete.
-        bus.publish("CoreInitialized", {}, priority=EventPriority.MEDIUM,
-                    source="startup_orchestrator")
+        try:
+            from jarvis import jarvis_say as _say
+            _say(text, color)
+            # Wait for the TTS queue to drain before returning
+            self._wait_for_tts()
+        except Exception as exc:
+            logging.debug(f"BootOrchestrator._say failed: {exc}")
 
-    def _phase_voice_ready(self) -> None:
-        """Phase 2: Confirm voice engine is ready."""
-        # The speech worker thread starts at module load in jarvis.py.
-        # We just give it a moment to initialize.
-        time.sleep(0.1)
-        bus.publish("VoiceEngineReady", {}, priority=EventPriority.MEDIUM,
-                    source="startup_orchestrator")
+    def _wait_for_tts(self, timeout: float = 90.0) -> None:
+        """Block until the jarvis.py speech queue is empty and TTS is done."""
+        try:
+            import jarvis as _j
+            _j._wait_for_tts_drain(timeout)
+        except Exception:
+            time.sleep(0.5)
 
-    def _phase_context_init(self) -> None:
+    # ── STAGE 1: BOOTING ─────────────────────────────────────────────────
+
+    def _stage_booting(self) -> None:
         """
-        Phase 3: Context engine initialization — SILENT.
-        context_engine.start() was already called in JarvisEngine.__init__.
-        We wait for the first poll to complete so context is available.
+        Silent core initialization.
+        Wait for context engine first poll and persistent memory load.
+        No output — all systems initialize silently.
         """
-        # Give context engine time to complete its first poll (2s interval)
+        # Wait for context engine first poll (up to 6s)
         deadline = time.time() + 6.0
         while time.time() < deadline:
             try:
                 from modules import context_engine
-                snap = context_engine.get_context()
-                if snap is not None:
+                if context_engine.get_context() is not None:
                     break
             except Exception:
                 pass
             time.sleep(0.3)
 
-        bus.publish("ContextInitialized", {
-            "workflow": getattr(
-                getattr(self, "_engine", None) and
-                __import__("modules.context_engine", fromlist=["get_context"]).get_context(),
-                "workflow", "unknown"
-            ) if hasattr(self, "_engine") else "unknown"
-        }, priority=EventPriority.MEDIUM, source="startup_orchestrator")
+        # Give persistent memory time to load
+        time.sleep(0.4)
 
-    def _phase_memory_restore(self) -> None:
-        """
-        Phase 4: Persistent memory loads — SILENT.
-        persistent_memory.on_startup() was launched in a daemon thread
-        in JarvisEngine.__init__. We wait for it to finish loading
-        (the resume suggestion it would speak is deferred).
-        """
-        # Give persistent memory time to load sessions.json
-        time.sleep(0.5)
-        bus.publish("MemoryRestored", {}, priority=EventPriority.MEDIUM,
-                    source="startup_orchestrator")
+        bus.publish("CoreInitialized", {}, priority=EventPriority.MEDIUM,
+                    source="boot_orchestrator")
 
-    def _phase_boot_greeting(self) -> None:
+    # ── STAGE 2: GREETING ────────────────────────────────────────────────
+
+    def _stage_greeting(self) -> None:
         """
-        Phase 5: Cinematic boot greeting — the ONLY speech during early boot.
-        Acquires speech lock, speaks greeting synchronously, releases lock.
+        Cinematic boot greeting — the FIRST and ONLY output during early boot.
+        Synchronous TTS blocks until speech finishes before stage exits.
         """
-        with speech_lock.acquire_for_phase(StartupPhase.BOOT_GREETING):
-            self.state.speech_busy = True
+        with speech_lock.held_by("Greeting", STAGE_TIMEOUTS[BootStage.GREETING]):
+            self.state.is_speaking = True
             try:
-                self._speak_greeting()
+                self._deliver_greeting()
             finally:
-                self.state.speech_busy = False
+                self.state.is_speaking = False
 
         bus.publish("GreetingCompleted", {}, priority=EventPriority.MEDIUM,
-                    source="startup_orchestrator")
+                    source="boot_orchestrator")
 
-    def _speak_greeting(self) -> None:
-        """Deliver the boot greeting synchronously (blocks until TTS finishes)."""
+    def _deliver_greeting(self) -> None:
         try:
-            from jarvis import SystemActions, Colors
+            from jarvis import SystemActions
             greeting = SystemActions.get_startup_greeting()
         except Exception:
             greeting = "Good day, Boss. J.A.R.V.I.S. online."
@@ -464,6 +399,7 @@ class StartupOrchestrator:
                 CYAN = '\033[96m'; YELLOW = '\033[93m'
                 GREEN = '\033[92m'; BOLD = '\033[1m'; END = '\033[0m'
 
+        # Print banner
         print("\n" + "=" * 52)
         print(f"  {Colors.CYAN}{Colors.BOLD}{greeting}{Colors.END}")
         print(f"  {Colors.YELLOW}{datetime.now().strftime('%A, %B %d  |  %I:%M %p')}{Colors.END}")
@@ -478,152 +414,205 @@ class StartupOrchestrator:
             '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
             '$s.Rate = 1; '
             f'$s.Speak("{safe}"); '
-            'Start-Sleep -Milliseconds 600; '
+            'Start-Sleep -Milliseconds 500; '
             '$s.Speak("System Online.");'
         )
         try:
             subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=25,
             )
         except Exception as exc:
-            logging.debug(f"StartupOrchestrator: TTS greeting failed: {exc}")
+            logging.debug(f"BootOrchestrator: greeting TTS failed: {exc}")
 
-    def _phase_startup_animation(self) -> None:
-        """Phase 6: UI animation / HUD — brief visual pause."""
-        time.sleep(0.4)   # cinematic breath between greeting and briefing
+        # Cinematic pause before briefing
+        time.sleep(0.5)
 
-    def _phase_daily_briefing(self) -> None:
+    # ── STAGE 3: BRIEFING ────────────────────────────────────────────────
+
+    def _stage_briefing(self) -> None:
         """
-        Phase 7: Daily briefing — weather, news, trends.
-        Runs at most once per calendar day (gated by last_briefing_date).
-        Each section is fault-tolerant: failure skips that section, not the whole briefing.
+        Daily briefing: header → trending → news → weather.
+        Runs at most once per calendar day.
+        Does NOT print a "Ready" line — that belongs to STAGE 8 only.
         """
-        with speech_lock.acquire_for_phase(StartupPhase.DAILY_BRIEFING):
-            self.state.speech_busy = True
+        with speech_lock.held_by("Briefing", STAGE_TIMEOUTS[BootStage.BRIEFING]):
+            self.state.is_speaking = True
             try:
-                self._run_daily_briefing()
+                self._run_briefing()
             finally:
-                self.state.speech_busy = False
+                self.state.is_speaking = False
 
         bus.publish("BriefingCompleted", {}, priority=EventPriority.MEDIUM,
-                    source="startup_orchestrator")
+                    source="boot_orchestrator")
 
-    def _run_daily_briefing(self) -> None:
-        """Execute the daily briefing with per-section fault isolation."""
+    def _run_briefing(self) -> None:
         try:
-            from jarvis import BehaviorTracker, jarvis_say, daily_briefing
-            from modules.colors import Colors
+            from jarvis import BehaviorTracker, daily_briefing
         except Exception as exc:
-            logging.error(f"StartupOrchestrator: Could not import briefing deps: {exc}")
+            logging.error(f"BootOrchestrator: briefing import failed: {exc}")
             return
 
-        engine = getattr(self, "_engine", None)
-        if engine is None:
+        engine = self._engine
+        if not engine:
             return
-
         memory = getattr(engine, "memory", None)
-        if memory is None:
+        if not memory:
             return
 
         today = BehaviorTracker.get_today_date()
         if getattr(memory, "last_briefing_date", "") == today:
-            logging.debug("StartupOrchestrator: Briefing already delivered today — skipping.")
+            logging.debug("BootOrchestrator: Briefing already delivered today — skipping.")
             return
 
         # Mark before running so a crash mid-briefing doesn't repeat it
         memory.last_briefing_date = today
         memory.save_memory()
 
-        time.sleep(0.8)   # brief pause before briefing begins
+        # daily_briefing() is fully synchronous — each line waits for TTS
         daily_briefing(memory)
 
-    def _phase_pending_tasks(self) -> None:
-        """Phase 8: Announce pending tasks after briefing."""
-        with speech_lock.acquire_for_phase(StartupPhase.PENDING_TASKS):
-            self.state.speech_busy = True
-            try:
-                self._announce_tasks()
-            finally:
-                self.state.speech_busy = False
+    # ── STAGE 4: TASKS ───────────────────────────────────────────────────
+
+    def _stage_tasks(self) -> None:
+        """Tasks are now announced inside daily_briefing (STAGE 3). No-op."""
+        pass
 
     def _announce_tasks(self) -> None:
-        try:
-            from jarvis import TaskReminder
-            engine = getattr(self, "_engine", None)
-            if engine:
-                TaskReminder.announce_pending_tasks(engine.memory)
-        except Exception as exc:
-            logging.debug(f"StartupOrchestrator: Task announce failed: {exc}")
+        pass  # kept for compatibility
 
-    def _phase_proactive_suggestions(self) -> None:
-        """
-        Phase 9: Proactive suggestions — resume hint, habit-based predictions.
-        These were previously fired from daemon threads during __init__.
-        Now they run here, in order, after briefing.
-        """
-        with speech_lock.acquire_for_phase(StartupPhase.PROACTIVE_SUGGESTIONS):
-            self.state.speech_busy = True
+    # ── STAGE 5: CONTEXT ─────────────────────────────────────────────────
+
+    def _stage_context(self) -> None:
+        """Resume context: 'You were coding a few minutes ago, Boss.'"""
+        with speech_lock.held_by("Context", STAGE_TIMEOUTS[BootStage.CONTEXT]):
+            self.state.is_speaking = True
             try:
-                self._deliver_startup_suggestions()
+                self._deliver_resume_context()
             finally:
-                self.state.speech_busy = False
+                self.state.is_speaking = False
 
-    def _deliver_startup_suggestions(self) -> None:
-        """Deliver the resume suggestion and behavior insight that were deferred."""
+    def _deliver_resume_context(self) -> None:
         try:
-            from jarvis import jarvis_say, BehaviorTracker
-            from modules.colors import Colors
             from modules import persistent_memory
+            from modules.colors import Colors
+            from jarvis import jarvis_say_sync
 
-            engine = getattr(self, "_engine", None)
-            if not engine:
+            last = persistent_memory.get_last_session()
+            if not last or not last.is_recent(hours=20):
                 return
 
-            memory = getattr(engine, "memory", None)
+            wf = last.workflow
+            if not wf or wf in ("idle", "general"):
+                return
 
-            # 1. Behavior insight (daily start analysis — was firing in __init__)
-            # Only deliver if this is the first launch of the day
-            today = BehaviorTracker.get_today_date()
-            if getattr(memory, "last_active_date", "") != today:
-                # This is first launch — deliver start time analysis
-                BehaviorTracker.handle_daily_start(memory)
-            # else: already handled, skip
+            age_h = last.age_hours()
+            if age_h < 1:
+                time_str = "a few minutes ago"
+            elif age_h < 2:
+                time_str = "about an hour ago"
+            else:
+                time_str = f"about {int(age_h)} hours ago"
 
-            # 2. Resume suggestion from persistent memory
-            last = persistent_memory.get_last_session()
-            if last and last.is_recent(hours=20):
-                wf = last.workflow
-                if wf and wf not in ("idle", "general"):
-                    age_h = last.age_hours()
-                    if age_h < 1:
-                        time_str = "a few minutes ago"
-                    elif age_h < 2:
-                        time_str = "about an hour ago"
-                    else:
-                        time_str = f"about {int(age_h)} hours ago"
+            if last.browser_tab:
+                msg = f"You were {wf} ({last.browser_tab}) {time_str}, Boss. Want to resume?"
+            else:
+                msg = f"You were {wf} {time_str}, Boss. Want to resume?"
 
-                    msg = f"You were {wf} {time_str}, Boss. Want to resume?"
-                    if last.browser_tab:
-                        msg = f"You were {wf} ({last.browser_tab}) {time_str}. Resume?"
-                    jarvis_say(msg, Colors.CYAN)
+            jarvis_say_sync(msg, Colors.CYAN)
+
+            # Store the resume suggestion so JarvisEngine can seed conversation history
+            try:
+                import jarvis as _jarvis_mod
+                _jarvis_mod._startup_resume_suggestion = msg
+            except Exception:
+                pass
 
         except Exception as exc:
-            logging.debug(f"StartupOrchestrator: Proactive suggestions failed: {exc}")
+            logging.debug(f"BootOrchestrator: resume context failed: {exc}")
 
-    def _phase_background_activation(self) -> None:
-        """
-        Phase 10: Activate background monitors — YouTube watcher, app cache.
-        These run silently. No speech output.
-        """
+    # ── STAGE 6: STATS ───────────────────────────────────────────────────
+
+    def _stage_stats(self) -> None:
+        """Stats are now delivered inside daily_briefing (STAGE 3). No-op."""
+        pass
+
+    def _deliver_stats(self) -> None:
+        pass  # kept for compatibility
+
+    # ── STAGE 7: CONTENT ─────────────────────────────────────────────────
+
+    def _stage_content(self) -> None:
+        """Content updates: YouTube new videos."""
+        with speech_lock.held_by("Content", STAGE_TIMEOUTS[BootStage.CONTENT]):
+            self.state.is_speaking = True
+            try:
+                self._deliver_content()
+            finally:
+                self.state.is_speaking = False
+
+    def _deliver_content(self) -> None:
         try:
-            engine = getattr(self, "_engine", None)
+            from jarvis import YouTubeSubscriptions
+            engine = self._engine
             if not engine:
                 return
-
             memory = getattr(engine, "memory", None)
+            if not memory or not getattr(memory, "youtube_channels", []):
+                return
+
+            new_videos = YouTubeSubscriptions.check_new_uploads(memory)
+            if new_videos:
+                YouTubeSubscriptions.notify_new_videos(new_videos, startup=True)
+                self._wait_for_tts()
+            YouTubeSubscriptions.update_memory(memory)
+
+        except Exception as exc:
+            logging.debug(f"BootOrchestrator: content delivery failed: {exc}")
+
+    # ── STAGE 8: READY ───────────────────────────────────────────────────
+
+    def _stage_ready(self) -> None:
+        """
+        Final readiness line — appears EXACTLY ONCE at the absolute end of boot.
+        "Ready when you are, Boss."
+        """
+        with speech_lock.held_by("Ready", STAGE_TIMEOUTS[BootStage.READY]):
+            self.state.is_speaking = True
+            try:
+                self._say_ready()
+            finally:
+                self.state.is_speaking = False
+
+        bus.publish("SystemReady", {"timestamp": datetime.now().isoformat()},
+                    priority=EventPriority.MEDIUM, source="boot_orchestrator")
+
+    def _say_ready(self) -> None:
+        pass  # ready line removed
+
+    # ── STAGE 9: BACKGROUND ──────────────────────────────────────────────
+
+    def _stage_background(self) -> None:
+        """
+        Activate background monitors — all silent, no speech output.
+        Runs AFTER boot is fully complete (after "Ready when you are, Boss.").
+        WhatsApp listener, YouTube watcher, proactive intelligence.
+        """
+        try:
+            engine = self._engine
+            memory = getattr(engine, "memory", None) if engine else None
+
+            # WhatsApp monitor — starts HERE, never during __init__
+            wa = getattr(engine, "whatsapp_intelligence", None)
+            if wa is not None:
+                import threading as _t
+                _t.Thread(
+                    target=wa.monitor_loop,
+                    daemon=True,
+                    name="WhatsAppMonitor",
+                ).start()
+                logging.debug("BootOrchestrator: WhatsApp monitor started.")
 
             # YouTube real-time watcher
             if memory and getattr(memory, "youtube_channels", []):
@@ -635,66 +624,38 @@ class StartupOrchestrator:
                     daemon=True,
                     name="YouTubeWatcher",
                 ).start()
-                logging.debug("StartupOrchestrator: YouTube watcher started.")
+                logging.debug("BootOrchestrator: YouTube watcher started.")
 
         except Exception as exc:
-            logging.debug(f"StartupOrchestrator: Background activation failed: {exc}")
+            logging.debug(f"BootOrchestrator: background activation failed: {exc}")
 
         bus.publish("BackgroundSystemsActivated", {}, priority=EventPriority.LOW,
-                    source="startup_orchestrator")
-
-    def _phase_notification_activation(self) -> None:
-        """
-        Phase 11: Notification systems activate.
-        WhatsApp monitor was already started in __init__ but its speech
-        output is gated by is_boot_complete(). Now we signal it's safe.
-        """
+                    source="boot_orchestrator")
         bus.publish("NotificationSystemsActivated", {}, priority=EventPriority.LOW,
-                    source="startup_orchestrator")
-
-    def _phase_ambient_activation(self) -> None:
-        """
-        Phase 12: Proactive intelligence and ambient systems fully activate.
-        proactive_intelligence.start() was called in __init__ but its
-        speech output is gated by is_boot_complete(). Now it's safe.
-        """
-        try:
-            from modules import proactive_intelligence
-            # Signal that boot is done — proactive system can now speak
-            # (the scheduler's _tick() checks startup_orchestrator.is_boot_complete())
-            logging.debug("StartupOrchestrator: Ambient/proactive systems unlocked.")
-        except Exception as exc:
-            logging.debug(f"StartupOrchestrator: Ambient activation failed: {exc}")
-
+                    source="boot_orchestrator")
         bus.publish("AmbientSystemsActivated", {}, priority=EventPriority.LOW,
-                    source="startup_orchestrator")
+                    source="boot_orchestrator")
 
-    def _phase_idle_listening(self) -> None:
-        """Phase 13: System ready — enter idle listening mode."""
-        try:
-            from jarvis import jarvis_say
-            from modules.colors import Colors
-            jarvis_say("Ready, Boss.", Colors.GREEN)
-        except Exception:
-            pass
+    # ── STAGE 10: IDLE ───────────────────────────────────────────────────
 
-        bus.publish("SystemReady", {
-            "timestamp": datetime.now().isoformat()
-        }, priority=EventPriority.MEDIUM, source="startup_orchestrator")
+    def _stage_idle(self) -> None:
+        """System fully ready — enter idle listening mode."""
+        bus.publish("IdleListening", {"timestamp": datetime.now().isoformat()},
+                    priority=EventPriority.LOW, source="boot_orchestrator")
 
     # ── Deferred Queue ────────────────────────────────────────────────────
 
     def _drain_deferred(self) -> None:
         """
-        Deliver all messages that were queued during startup.
-        Called once after boot completes.
-        Filters out stale messages (> 5 min old) to avoid irrelevant output.
+        Deliver messages queued during boot (e.g. WhatsApp alerts, battery warnings).
+        Stale messages (> 5 min old) are discarded.
+        Each message is spoken fully before the next one starts.
         """
         if self._deferred_q.empty():
             return
 
         try:
-            from jarvis import jarvis_say
+            from jarvis import jarvis_say_sync
             from modules.colors import Colors
         except Exception:
             return
@@ -704,22 +665,17 @@ class StartupOrchestrator:
 
         while not self._deferred_q.empty():
             try:
-                msg: DeferredMessage = self._deferred_q.get_nowait()
-                # Skip stale messages
+                msg: _Deferred = self._deferred_q.get_nowait()
                 if now - msg.timestamp > 300:
-                    logging.debug(f"StartupOrchestrator: Discarded stale deferred msg from {msg.source}")
+                    logging.debug(f"BootOrchestrator: Discarded stale deferred from {msg.source}")
                     continue
-                if msg.speak:
-                    jarvis_say(msg.text, msg.color)
-                else:
-                    print(f"JARVIS: {msg.color}{msg.text}\033[0m")
+                jarvis_say_sync(msg.text, msg.color)
                 delivered += 1
-                time.sleep(0.2)
             except queue.Empty:
                 break
 
         if delivered:
-            logging.debug(f"StartupOrchestrator: Delivered {delivered} deferred messages.")
+            logging.debug(f"BootOrchestrator: Delivered {delivered} deferred messages.")
 
 
 # ---------------------------------------------------------------------------

@@ -101,7 +101,6 @@ def _guarded_jarvis_say(text: str, color: str = "") -> None:
         color=color,
         source=caller,
         priority=priority,
-        speak=True,
     )
     logging.debug(f"StartupGuard: Deferred [{caller}] '{text[:60]}'")
 

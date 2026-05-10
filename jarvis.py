@@ -192,6 +192,10 @@ _tts_state = {"enabled": True}
 _speech_queue = None          # queue.Queue — initialised below after import
 _active_speech_process = None # tracked for instant kill on mute
 
+# Startup resume suggestion — set by StartupOrchestrator._deliver_resume_context()
+# so JarvisEngine can seed conversation history with it.
+_startup_resume_suggestion: str = ""
+
 import queue as _queue_module
 _speech_queue = _queue_module.Queue()
 
@@ -294,6 +298,31 @@ def jarvis_say(text: str, color: str = ""):
     safe_text = str(text)
     print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
     speak(safe_text)
+
+
+def _wait_for_tts_drain(timeout: float = 90.0) -> None:
+    """Block the calling thread until the speech queue is empty and TTS is idle."""
+    deadline = time.time() + timeout
+    # Wait for queue to empty
+    while not _speech_queue.empty() and time.time() < deadline:
+        time.sleep(0.05)
+    # Wait for active process to finish
+    while _active_speech_process is not None and time.time() < deadline:
+        time.sleep(0.05)
+    # Small buffer for OS audio to fully finish
+    time.sleep(0.15)
+
+
+def jarvis_say_sync(text: str, color: str = "") -> None:
+    """Like jarvis_say() but BLOCKS until TTS finishes before returning.
+
+    Use this during the boot sequence to ensure strict speech ordering —
+    each line is fully spoken before the next one starts.
+    """
+    safe_text = str(text)
+    print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
+    speak(safe_text)
+    _wait_for_tts_drain()
 
 
 # # NEW: Loading Animation System
@@ -2253,7 +2282,7 @@ class ChatManager:
         return ChatManager.generate_ai_response(text)
 
     @staticmethod
-    def generate_ai_response(text: str) -> str:
+    def generate_ai_response(text: str, context: Optional[Dict] = None) -> str:
         """# NEW: Uses detected AI provider to generate a response."""
         global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
         if global_limiter:
@@ -2267,6 +2296,35 @@ class ChatManager:
             return "My apologies, Boss, but the AI API key is missing."
 
         try:
+            # Build system message with memory context
+            system_content = (
+                "You are JARVIS, a helpful, professional AI assistant. "
+                "Answer every question directly and confidently. "
+                "NEVER say 'I don't know', 'I'm not aware', or mention knowledge cutoffs. "
+                "If you lack exact current data, give your best answer from training knowledge "
+                "and note it may have changed. Always be useful."
+            )
+
+            # Inject memory summary if provided
+            if context and context.get("memory_summary"):
+                system_content += f" Context about the user: {context['memory_summary']}."
+
+            # Inject recent system events (task deletions, etc.)
+            if context and context.get("recent_events"):
+                system_content += f" Recent events: {context['recent_events']}."
+
+            messages = [{"role": "system", "content": system_content}]
+
+            # Inject conversation history
+            if context and context.get("history"):
+                for turn in context["history"][-6:]:
+                    if turn.get("user"):
+                        messages.append({"role": "user", "content": turn["user"]})
+                    if turn.get("jarvis"):
+                        messages.append({"role": "assistant", "content": turn["jarvis"]})
+
+            messages.append({"role": "user", "content": text})
+
             # # UPDATED: Dynamic AI Generation
             headers = {
                 "Authorization": f"Bearer {api_key}",
@@ -2274,16 +2332,7 @@ class ChatManager:
             }
             payload = {
                 "model": model,
-                "messages": [
-                    {"role": "system", "content": (
-                        "You are JARVIS, a helpful, professional AI assistant. "
-                        "Answer every question directly and confidently. "
-                        "NEVER say 'I don't know', 'I'm not aware', or mention knowledge cutoffs. "
-                        "If you lack exact current data, give your best answer from training knowledge "
-                        "and note it may have changed. Always be useful."
-                    )},
-                    {"role": "user", "content": text}
-                ],
+                "messages": messages,
                 "temperature": 0.7
             }
             
@@ -2741,6 +2790,11 @@ class FileOpener:
         Find file or folder matching query.
         Returns: (full_path, match_count) or None
         """
+        # Never match queries that look like URLs or domain names
+        # e.g. "lovable.dev", "github.com", "example.co.in"
+        if SystemActions.is_url(query.lower().strip()):
+            return None
+
         if not cls._built:
             # If not built yet, try to find in known folders
             return cls._find_known_folder(query)
@@ -3249,8 +3303,6 @@ class SystemActions:
         target_lower = target.lower()
 
         # ── Safety guard: block contextual phrases from reaching Google search ──
-        # These should have been resolved by the Context Engine before reaching here.
-        # If they slip through, refuse to search rather than Googling nonsense.
         try:
             from modules import context_engine as _ce
             if _ce.is_contextual(target_lower):
@@ -3262,7 +3314,27 @@ class SystemActions:
         except Exception:
             pass
 
-        # -- PRIORITY 0: User explicitly forced browser — skip all local checks -
+        # -- PRIORITY 0: Known web apps — always open in browser, never locally -
+        # These are websites/web services that have no meaningful local install.
+        # Checked BEFORE LocalAppCache so a local file named "youtube" never wins.
+        if target_lower in SystemActions.WEB_APPS:
+            url = SystemActions.WEB_APPS[target_lower]
+            logging.debug(f"Web app map hit (priority 0): {target_lower} → {url}")
+            jarvis_say(f"Opening {target_lower.capitalize()}, Boss.", Colors.CYAN)
+            SystemActions.open_url(url, browser_name)
+            return
+
+        # -- PRIORITY 0.5: Direct URL detection (before any local search) ------
+        # If the target already looks like a URL (e.g. "lovable.dev", "github.com/user"),
+        # open it immediately — never let LocalAppCache or FileOpener touch it.
+        if SystemActions.is_url(target_lower):
+            url = SystemActions.normalize_url(target)
+            logging.debug(f"Direct URL detected early (priority 0.5): {url}")
+            jarvis_say(f"Opening {target_lower}, Boss.", Colors.CYAN)
+            SystemActions.open_url(url, browser_name)
+            return
+
+        # -- PRIORITY 1 (skip if user forced browser): LocalAppCache fuzzy scan -
         if not force_browser:
 
             # -- PRIORITY 1: LocalAppCache fuzzy scan (Start Menu + Program Files) --
@@ -3372,12 +3444,11 @@ class SystemActions:
             SystemActions.open_url(url, browser_name)
             return
 
-        # -- PRIORITY 5: Known web app map -------------------------------------
+        # -- PRIORITY 5: Known web app map (already handled at PRIORITY 0) ------
+        # Kept as fallback in case force_browser bypassed the early check.
         if target_lower in SystemActions.WEB_APPS:
             url = SystemActions.WEB_APPS[target_lower]
-            if not force_browser:
-                jarvis_say(f"{target_lower.capitalize()} not installed locally. Opening web version, Boss.", Colors.YELLOW)
-            logging.debug(f"Web app map hit: {target_lower} → {url}")
+            logging.debug(f"Web app map hit (priority 5 fallback): {target_lower} → {url}")
             SystemActions.open_url(url, browser_name)
             return
 
@@ -3801,9 +3872,9 @@ class CommandParser:
                     browser = b
                     force_browser = True
                     skip_files = True  # Browser specified = wants web/app, not file
-                    # Remove the pattern from command
-                    cmd_lower = cmd_lower.replace(pattern, "")
-                    cmd = cmd[:len(cmd_lower)]  # preserve original casing
+                    # Remove the pattern from both cmd and cmd_lower
+                    cmd_lower = cmd_lower.replace(pattern, "").strip()
+                    cmd = cmd.lower().replace(pattern, "").strip()
                     break
             if browser:
                 break
@@ -4799,60 +4870,67 @@ class ActionExecutor:
 
         # A. Manual "Open/Launch"
         if cmd_lower.startswith(("open", "launch", "start")):
-            # # NEW: Use CommandParser for clean extraction
-            parsed = CommandParser.parse_open(command)
-            target = parsed["app"]
-            browser = parsed["browser"]
-            is_browser = parsed["force_browser"]
-            skip_files = parsed["skip_files"]
+            parsed      = CommandParser.parse_open(command)
+            target      = parsed["app"]
+            browser     = parsed["browser"]
+            is_browser  = parsed["force_browser"]
+            skip_files  = parsed["skip_files"]
 
-            # # NEW: Debug log
             logging.debug(f"CommandParser: {parsed}")
 
-            # # UPDATED: Only show feedback for URLs or forced browser opens
-            # Let SystemActions.open_app() handle feedback for files/apps
-            if SystemActions.is_url(target.lower()):
-                display = SystemActions.normalize_url(target)
-                feedback = f"Opening {display}, Boss."
-                jarvis_say(feedback, Colors.CYAN)
-            elif is_browser:
-                # User explicitly wants browser
-                feedback = ActionExecutor.COMMAND_FEEDBACK["open"].format(
-                    app=target.capitalize()) if target else "Opening your request, Boss."
-                jarvis_say(feedback, Colors.CYAN)
-            # Otherwise, let open_app() provide feedback
+            # ── Route through LauncherOrchestrator ────────────────────────────
+            try:
+                from modules.launcher import LauncherOrchestrator
+                result = LauncherOrchestrator.launch(
+                    raw_command  = command,
+                    target       = target,
+                    force_browser= is_browser,
+                    browser_name = browser,
+                    skip_files   = skip_files,
+                    memory       = memory,
+                )
+                jarvis_say(result["feedback"], Colors.CYAN)
 
-            SystemActions.open_app(target, force_browser=is_browser, browser_name=browser, skip_files=skip_files)
+                # HUD state
+                try:
+                    if result["success"]:
+                        shared_hud.mark_success()
+                    else:
+                        shared_hud.mark_error()
+                except Exception:
+                    pass
 
-            # # NEW: Track browser and app usage (behavior tracking)
+            except Exception as e:
+                logging.warning(f"LauncherOrchestrator failed, falling back: {e}")
+                # Legacy fallback
+                if SystemActions.is_url(target.lower()):
+                    jarvis_say(f"Opening {SystemActions.normalize_url(target)}, Boss.", Colors.CYAN)
+                elif is_browser:
+                    jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
+                SystemActions.open_app(target, force_browser=is_browser,
+                                       browser_name=browser, skip_files=skip_files)
+                if memory:
+                    memory.last_app = target
+                    memory.save_memory()
+
+            # Track usage
             if memory:
-                memory.last_app = target
-                
-                # Track browser usage if opening a browser
                 if browser:
                     BehaviorTracker.track_browser(memory, browser)
-                
-                # Track app usage
                 if not SystemActions.is_url(target):
                     BehaviorTracker.track_app(memory, target)
-                
                 memory.save_memory()
 
-            # # NEW: Log the action
             JarvisLogger.log_action({
-                "command": command,
-                "intent": "open_app",
-                "success": True,
-                "app": target,
-                "browser": browser
+                "command": command, "intent": "open_app",
+                "success": True, "app": target, "browser": browser,
             })
 
-            # Companion app suggestion (habit-based, non-intrusive)
+            # Companion app suggestion
             try:
                 companions = persistent_memory.suggest_companion_apps(target)
                 if companions:
-                    c = companions[0]
-                    jarvis_say(f"You usually open {c} alongside {target}, Boss.", Colors.MAGENTA)
+                    jarvis_say(f"You usually open {companions[0]} alongside {target}, Boss.", Colors.MAGENTA)
             except Exception:
                 pass
 
@@ -6163,26 +6241,111 @@ class YouTubeSubscriptions:
 
 
 def daily_briefing(memory: "JarvisMemory"):
-    """Deliver a concise morning briefing: weather, news, trending topic.
+    """Deliver the structured daily briefing in strict sequential order.
 
-    Gated by memory.last_briefing_date in run_briefing() — runs at most once
-    per calendar day regardless of how many times JARVIS is restarted.
+    Called exclusively by StartupOrchestrator — never self-executes.
+    Every jarvis_say_sync() call BLOCKS until TTS finishes before the next line.
 
-    All output is terminal + voice only — no browser is opened.
-    Each section is capped to keep total runtime under ~20 seconds.
+    Order: header → stats → tasks → weather → news → trending
+    Does NOT print a "Ready" line — that belongs to the final orchestrator phase only.
     """
-    print()  # blank line for visual separation
-    jarvis_say("Good to see you, Sir. Here's your daily briefing.", Colors.CYAN)
+    jarvis_say_sync("Here's your daily briefing.", Colors.CYAN)
     print()
 
-    # ── 1. Weather ────────────────────────────────────────────────────────────
+    # ── 1. Personal stats (start time analysis + daily insight) ──────────────
     try:
-        jarvis_say("Checking today's weather...", Colors.YELLOW)
-        weather = SearchManager.answer_with_realtime(
-            "weather today Ahmedabad in Celsius"
-        )
+        today = BehaviorTracker.get_today_date()
+        if getattr(memory, "last_active_date", "") != today:
+            # Capture last logout before resetting
+            last_logout_time = memory.day_end_time
+
+            memory.day_start_time = BehaviorTracker.format_time_now()
+            memory.last_active_date = today
+            memory.day_end_time = ""
+            memory.save_memory()
+
+            # Start time analysis (early/late/on-time)
+            base = BehaviorTracker.time_to_minutes(memory.base_start_time)
+            now_mins = BehaviorTracker.current_time_in_minutes()
+            diff = now_mins - base
+            lower_bound = base - 60
+            upper_bound = base + 60
+
+            if now_mins < lower_bound:
+                jarvis_say_sync("Boss, you're too early. The system wasn't expecting you yet.", Colors.YELLOW)
+            elif now_mins > upper_bound:
+                jarvis_say_sync("Boss, you're too late. Quite a delayed entrance.", Colors.YELLOW)
+            elif diff < 0:
+                jarvis_say_sync(f"You are {abs(diff)} minutes early today, Boss. Punctual, almost.", Colors.CYAN)
+            elif diff > 0:
+                jarvis_say_sync(f"You are {diff} minutes late today, Boss. Noted.", Colors.CYAN)
+            else:
+                jarvis_say_sync("Right on time, Boss. That's new.", Colors.GREEN)
+
+            # Daily insight (browser, songs, sleep)
+            favourite_song = BehaviorTracker.get_favourite_song(memory)
+            preferred_browser = BehaviorTracker.get_preferred_browser(memory)
+            song_count = sum(memory.music_preferences.values())
+
+            insights = []
+            if preferred_browser:
+                insights.append(f"you primarily use {preferred_browser.capitalize()}")
+            if song_count > 0:
+                insights.append(f"you've played {song_count} songs in total")
+            if favourite_song:
+                insights.append(f"'{favourite_song}' is your most played track")
+
+            # Sleep duration
+            try:
+                if last_logout_time and memory.day_start_time:
+                    from datetime import datetime as _dt, timedelta as _td
+                    fmt = "%H:%M"
+                    logout_t = _dt.strptime(last_logout_time, fmt)
+                    login_t  = _dt.strptime(memory.day_start_time, fmt)
+                    if login_t <= logout_t:
+                        login_t += _td(days=1)
+                    delta = login_t - logout_t
+                    total_mins = int(delta.total_seconds() // 60)
+                    slept_hrs  = total_mins // 60
+                    slept_mins = total_mins % 60
+                    if slept_hrs > 0 and slept_mins > 0:
+                        insights.insert(0, f"you slept {slept_hrs} hr{'s' if slept_hrs != 1 else ''} and {slept_mins} min{'s' if slept_mins != 1 else ''}")
+                    elif slept_hrs > 0:
+                        insights.insert(0, f"you slept {slept_hrs} hr{'s' if slept_hrs != 1 else ''}")
+                    elif slept_mins > 0:
+                        insights.insert(0, f"you slept {slept_mins} min{'s' if slept_mins != 1 else ''}")
+            except Exception:
+                pass
+
+            if insights:
+                jarvis_say_sync(f"For context, Sir — {', '.join(insights)}.", Colors.CYAN)
+
+    except Exception as e:
+        logging.debug(f"daily_briefing stats error: {e}")
+
+    # ── 2. Pending tasks ──────────────────────────────────────────────────────
+    try:
+        pending = TaskReminder.get_pending_tasks(memory)
+        if pending:
+            count = len(pending)
+            label = "task" if count == 1 else "tasks"
+            jarvis_say_sync(f"Boss, you have {count} pending {label} today:", Colors.CYAN)
+            for i, task in enumerate(pending, start=1):
+                today = BehaviorTracker.get_today_date()
+                overdue = task.get("date", today) < today
+                marker = f"{Colors.ORANGE}[overdue]{Colors.END} " if overdue else ""
+                print(f"  {Colors.YELLOW}{i}.{Colors.END} {marker}{task['text']}")
+            print()
+    except Exception as e:
+        logging.debug(f"daily_briefing tasks error: {e}")
+
+    # ── 3. Weather ────────────────────────────────────────────────────────────
+    try:
+        jarvis_say_sync("Checking today's weather...", Colors.YELLOW)
+        city = os.getenv("DEFAULT_CITY", "")
+        query = f"weather today {city} in Celsius" if city else "weather today in Celsius"
+        weather = SearchManager.answer_with_realtime(query)
         if weather and "INSUFFICIENT_DATA" not in weather:
-            # Post-process: convert any stray °F values to °C in the response
             import re as _re
             def _f_to_c(m):
                 try:
@@ -6192,45 +6355,41 @@ def daily_briefing(memory: "JarvisMemory"):
                 except Exception:
                     return m.group(0)
             weather_c = _re.sub(r'(\d+(?:\.\d+)?)\s*°?\s*F\b', _f_to_c, weather)
-            jarvis_say(weather_c[:400], Colors.GREEN)
+            jarvis_say_sync(weather_c[:400], Colors.GREEN)
         else:
-            jarvis_say("Weather data unavailable right now, Sir.", Colors.YELLOW)
+            jarvis_say_sync("Weather data unavailable right now, Sir.", Colors.YELLOW)
     except Exception as e:
         logging.debug(f"daily_briefing weather error: {e}")
-        jarvis_say("Could not fetch weather, Sir.", Colors.YELLOW)
+        jarvis_say_sync("Could not fetch weather, Sir.", Colors.YELLOW)
 
     print()
 
-    # ── 2. Latest news ────────────────────────────────────────────────────────
+    # ── 4. Latest news ────────────────────────────────────────────────────────
     try:
-        jarvis_say("Fetching latest headlines...", Colors.YELLOW)
+        jarvis_say_sync("Fetching latest headlines...", Colors.YELLOW)
         news = SearchManager.answer_with_realtime("latest news India today")
         if news and "INSUFFICIENT_DATA" not in news:
-            jarvis_say("Here are the latest updates:", Colors.CYAN)
-            jarvis_say(news[:500], Colors.GREEN)
+            jarvis_say_sync(news[:500], Colors.GREEN)
         else:
-            jarvis_say("No news data available right now, Sir.", Colors.YELLOW)
+            jarvis_say_sync("No news data available right now, Sir.", Colors.YELLOW)
     except Exception as e:
         logging.debug(f"daily_briefing news error: {e}")
-        jarvis_say("Could not fetch news, Sir.", Colors.YELLOW)
+        jarvis_say_sync("Could not fetch news, Sir.", Colors.YELLOW)
 
     print()
 
-    # ── 3. Trending topic ─────────────────────────────────────────────────────
+    # ── 5. Trending topics ────────────────────────────────────────────────────
     try:
-        jarvis_say("Looking up what's trending...", Colors.YELLOW)
+        jarvis_say_sync("Looking up what's trending...", Colors.YELLOW)
         trends = SearchManager.answer_with_realtime("trending topics India today")
         if trends and "INSUFFICIENT_DATA" not in trends:
-            jarvis_say("Trending right now:", Colors.CYAN)
-            jarvis_say(trends[:300], Colors.GREEN)
+            jarvis_say_sync(trends[:300], Colors.GREEN)
         else:
-            jarvis_say("Trending data unavailable right now, Sir.", Colors.YELLOW)
+            jarvis_say_sync("Trending data unavailable right now, Sir.", Colors.YELLOW)
     except Exception as e:
         logging.debug(f"daily_briefing trends error: {e}")
-        jarvis_say("Could not fetch trending topics, Sir.", Colors.YELLOW)
+        jarvis_say_sync("Could not fetch trending topics, Sir.", Colors.YELLOW)
 
-    print()
-    jarvis_say("That's your briefing for today, Sir. Ready when you are.", Colors.CYAN)
     print()
 
 
@@ -6319,10 +6478,9 @@ class WhatsAppIntelligence:
 
     @staticmethod
     def generate_reply(name: str, msg: str):
-        """Generate a short, casual AI reply suggestion (≤15 words).
+        """Generate a short, context-aware AI reply suggestion.
 
-        Delegates to whatsapp_listener.generate_reply() which uses Groq AI.
-        Checks personalised quick-reply map first, then falls back to AI.
+        Delegates to whatsapp_listener.generate_reply() which uses Groq/xAI.
         Returns None if generation fails.
         """
         try:
@@ -6335,7 +6493,7 @@ class WhatsAppIntelligence:
     # ── New message handler ───────────────────────────────────────────────────
 
     @classmethod
-    def handle_new_message(cls, sender: str, new_count: int):
+    def handle_new_message(cls, sender: str, new_count: int, message: str = ""):
         """Notify user of new messages and set a pending reply suggestion."""
         # Gate: do not announce messages during startup boot sequence
         from core.startup_orchestrator import startup_orchestrator as _so
@@ -6345,17 +6503,28 @@ class WhatsAppIntelligence:
 
         # Notify
         if new_count > 1:
-            jarvis_say(f"{sender} sent {new_count} new messages.", Colors.GREEN)
+            jarvis_say(f"{sender} sent {new_count} new messages.", "")
         else:
-            jarvis_say(f"{sender} sent you a message.", Colors.GREEN)
+            msg_preview = f": {message}" if message else ""
+            jarvis_say(f"New WhatsApp message from {sender}{msg_preview}", "")
 
-        # Generate suggestion
-        suggestion = cls.generate_reply(sender, "new message")
+        # Don't overwrite a pending reply that hasn't been confirmed yet
+        with cls._lock:
+            if cls._pending_reply is not None:
+                # Still waiting on a previous confirmation — skip suggestion
+                return
+
+        # Generate suggestion using actual message content
+        suggestion = cls.generate_reply(sender, message or "new message")
 
         if suggestion:
             with cls._lock:
-                cls._pending_reply = {"name": sender, "message": suggestion}
-                cls._pending_timestamp = time.time()
+                # Double-check: another thread may have set one while AI was running
+                if cls._pending_reply is None:
+                    cls._pending_reply = {"name": sender, "message": suggestion}
+                    cls._pending_timestamp = time.time()
+                else:
+                    return  # lost the race — don't overwrite
             jarvis_say(
                 f"Suggested reply to {sender}: \"{suggestion}\"  —  say 'send it' to confirm.",
                 Colors.MAGENTA
@@ -6377,7 +6546,7 @@ class WhatsAppIntelligence:
         SEND_PHRASES   = {"send it", "send reply", "yes send", "confirm send", "send now"}
         CANCEL_PHRASES = {"cancel", "don't send", "discard", "no don't send", "cancel reply"}
 
-        # Expiry check
+        # Expiry check — clear stale pending reply before acting
         with cls._lock:
             if cls._pending_reply is not None:
                 if time.time() - cls._pending_timestamp > cls.REPLY_EXPIRY_SECS:
@@ -6397,9 +6566,10 @@ class WhatsAppIntelligence:
                     jarvis_say("Message sent, Boss.", Colors.GREEN)
                 else:
                     jarvis_say(f"Could not send — {feedback}", Colors.RED)
+                return True   # consumed — had a pending reply
             else:
-                jarvis_say("No pending reply to send, Boss.", Colors.YELLOW)
-            return True
+                # No pending reply — don't consume the command, let it fall through
+                return False
 
         if cmd_lower in CANCEL_PHRASES:
             with cls._lock:
@@ -6407,9 +6577,9 @@ class WhatsAppIntelligence:
                 cls._pending_reply = None
             if had_reply:
                 jarvis_say("Reply cancelled, Boss.", Colors.YELLOW)
+                return True   # consumed
             else:
-                jarvis_say("No pending reply to cancel, Boss.", Colors.YELLOW)
-            return True
+                return False  # nothing to cancel — let it fall through
 
         return False
 
@@ -6529,10 +6699,8 @@ class WhatsAppIntelligence:
     # ── Unread chat scraping ──────────────────────────────────────────────────
 
 
-from core.orchestrator import orchestrator
-
 class JarvisEngine:
-    """# UPDATED: Coordinating engine with Multi-Agent Orchestration."""
+    """Coordinating engine for JARVIS."""
 
     def __init__(self):
         # ── STARTUP GUARD: Install FIRST — before anything can call jarvis_say() ──
@@ -6544,9 +6712,6 @@ class JarvisEngine:
         install_guard()
 
         self.memory = JarvisMemory()
-        # Initialize Orchestrator
-        self.orchestrator = orchestrator
-        self.orchestrator.start()
         # NEW: Set global rate limiter for static AI classes
         global rate_limiter
         rate_limiter = RateLimiter(self.memory)
@@ -6556,6 +6721,16 @@ class JarvisEngine:
         self.routine_engine = RoutineEngine()  # # NEW
         # Task reminder — pending deletion confirmation state
         self._pending_task_delete: Optional[dict] = None  # {"id": int, "text": str}
+        # Conversation history for context-aware AI responses (last 10 turns)
+        self._conversation_history: List[Dict[str, str]] = []
+        # Seed history with startup resume suggestion if one was shown
+        global _startup_resume_suggestion
+        if _startup_resume_suggestion:
+            self._conversation_history.append({
+                "user": "",
+                "jarvis": _startup_resume_suggestion,
+            })
+            _startup_resume_suggestion = ""  # consume it
         # FRIDAY vision agent — lazy-initialised on first "friday ..." command
         self._vision_agent = None
 
@@ -6565,13 +6740,10 @@ class JarvisEngine:
         # # NEW: Build file opener cache at startup (runs once, non-blocking, silent)
         threading.Thread(target=FileOpener.build, daemon=True).start()
 
-        # WhatsApp Message Intelligence — background monitor (silent during boot)
-        # Speech output is gated by startup_orchestrator.is_boot_complete()
+        # WhatsApp Message Intelligence — instantiated here, but the monitor
+        # thread is started by StartupOrchestrator._stage_background() AFTER
+        # boot completes so it never speaks during the startup sequence.
         self.whatsapp_intelligence = WhatsAppIntelligence()
-        threading.Thread(
-            target=self.whatsapp_intelligence.monitor_loop,
-            daemon=True
-        ).start()
 
         # Persistent HUD — start once, stays open for the session
         shared_hud.show_persistent()
@@ -6672,6 +6844,26 @@ class JarvisEngine:
         context_engine.bus.subscribe("CodingStreak",     on_coding_streak)
         context_engine.bus.subscribe("DistractionAlert", on_distraction)
 
+    def _build_ai_context(self, recent_events: str = "") -> Dict:
+        """Build context dict for AI calls: conversation history + memory summary."""
+        mem_summary = persistent_memory.get_memory_summary()
+        # Also include pending tasks count for awareness
+        pending = TaskReminder.get_pending_tasks(self.memory)
+        if pending:
+            task_strs = [f"{i+1}. {t['text']}" for i, t in enumerate(pending)]
+            mem_summary += f" | Pending tasks: {', '.join(task_strs)}"
+        return {
+            "history": list(self._conversation_history),
+            "memory_summary": mem_summary,
+            "recent_events": recent_events,
+        }
+
+    def _record_turn(self, user_input: str, jarvis_response: str) -> None:
+        """Append a turn to conversation history, keeping last 10 turns."""
+        self._conversation_history.append({"user": user_input, "jarvis": jarvis_response})
+        if len(self._conversation_history) > 10:
+            self._conversation_history = self._conversation_history[-10:]
+
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         cmd_lower = command.lower().strip()
@@ -6732,12 +6924,16 @@ class JarvisEngine:
                 task = self._pending_task_delete
                 TaskReminder.delete_task_by_id(self.memory, task["id"])
                 self._pending_task_delete = None
-                jarvis_say("Task deleted successfully, Boss.", Colors.GREEN)
+                resp = "Task deleted successfully, Boss."
+                jarvis_say(resp, Colors.GREEN)
+                self._record_turn(command, resp)
                 JarvisLogger.log_action({"intent": "delete_task", "task_id": task["id"], "success": True})
                 return
             elif cmd_lower in ("no", "nope", "cancel", "keep it", "don't", "dont"):
                 self._pending_task_delete = None
-                jarvis_say("Alright, task kept, Boss.", Colors.YELLOW)
+                resp = "Alright, task kept, Boss."
+                jarvis_say(resp, Colors.YELLOW)
+                self._record_turn(command, resp)
                 return
             # Any other input — fall through and clear the pending state
             self._pending_task_delete = None
@@ -6826,6 +7022,166 @@ class JarvisEngine:
                 command   = _resolved
                 cmd_lower = _resolved.lower().strip()
 
+        # -- Media Control Intercept ------------------------------------------
+        # Catches: pause, resume, play (as control), skip, next, previous
+        # Must run BEFORE AI routing so these never reach the LLM.
+        # Also handles context-resolved commands like "resume music" → "resume".
+        _media_actions = ("pause", "resume", "skip", "next", "previous", "prev")
+        if cmd_lower in _media_actions or any(
+            cmd_lower.startswith(a + " ") for a in _media_actions
+        ):
+            _action = cmd_lower.split()[0]
+            _success, _msg = MediaController.execute_control(_action, memory=self.memory)
+            _feedback_map = {
+                "pause":    "Pausing playback, Boss.",
+                "resume":   "Resuming playback, Boss.",
+                "skip":     "Skipping to next track, Boss.",
+                "next":     "Skipping to next track, Boss.",
+                "previous": "Going back to previous track, Boss.",
+                "prev":     "Going back to previous track, Boss.",
+            }
+            if _success:
+                jarvis_say(_feedback_map.get(_action, f"{_action.capitalize()} executed, Boss."), Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "media_control",
+                                         "action": _action, "success": True})
+            else:
+                if "already" in _msg.lower():
+                    jarvis_say(_msg, Colors.YELLOW)
+                elif "no active media" in _msg.lower():
+                    jarvis_say("No active media detected, Boss.", Colors.YELLOW)
+                else:
+                    jarvis_say(f"Could not {_action}: {_msg}", Colors.RED)
+                JarvisLogger.log_action({"command": command, "intent": "media_control",
+                                         "action": _action, "success": False, "error": _msg})
+            return
+
+        # -- System Query Intercept -------------------------------------------
+        # Catches common system/context questions before they reach the AI.
+        # Uses live data from context_engine and psutil — zero latency, no API.
+
+        # Active app / window
+        _active_app_triggers = (
+            "which app is open", "what app is open", "what is open",
+            "what's open", "whats open", "which app is running",
+            "what app is running", "what is running", "whats running",
+            "what's running", "current app", "current application",
+            "which app", "what app", "active app", "active window",
+            "what window is open", "which window is open",
+            "what are you showing", "what's on screen", "whats on screen",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _active_app_triggers):
+            _snap = context_engine.get_context()
+            if _snap and _snap.active_app:
+                _app = _snap.active_app.replace(".exe", "").title()
+                if _snap.browser_tab:
+                    jarvis_say(f"{_app} is open — currently on '{_snap.browser_tab}'.", Colors.CYAN)
+                elif _snap.active_window:
+                    jarvis_say(f"{_app} is open — '{_snap.active_window}'.", Colors.CYAN)
+                else:
+                    jarvis_say(f"{_app} is the active application.", Colors.CYAN)
+            else:
+                jarvis_say("I can't detect the active window right now.", Colors.YELLOW)
+            return
+
+        # Time
+        _time_triggers = (
+            "what time is it", "what's the time", "whats the time",
+            "current time", "tell me the time", "time please", "time?",
+            "what time", "the time",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _time_triggers):
+            jarvis_say(SystemActions.get_time_info("time"), Colors.CYAN)
+            return
+
+        # Date
+        _date_triggers = (
+            "what's the date", "whats the date", "what date is it",
+            "today's date", "todays date", "current date", "what day is it",
+            "what day", "today is", "what is today",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _date_triggers):
+            jarvis_say(SystemActions.get_time_info("date"), Colors.CYAN)
+            return
+
+        # Battery
+        _battery_triggers = (
+            "battery", "battery level", "battery status", "how much battery",
+            "battery percentage", "battery percent", "charge level",
+            "how charged", "is it charging", "charging status",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _battery_triggers):
+            _snap = context_engine.get_context()
+            if _snap and _snap.battery is not None:
+                _chg = " (charging)" if _snap.charging else ""
+                jarvis_say(f"Battery is at {_snap.battery}%{_chg}.", Colors.CYAN)
+            else:
+                try:
+                    import psutil as _ps
+                    _b = _ps.sensors_battery()
+                    if _b:
+                        _chg = " (charging)" if _b.power_plugged else ""
+                        jarvis_say(f"Battery is at {int(_b.percent)}%{_chg}.", Colors.CYAN)
+                    else:
+                        jarvis_say("Battery info not available.", Colors.YELLOW)
+                except Exception:
+                    jarvis_say("Battery info not available.", Colors.YELLOW)
+            return
+
+        # CPU / RAM
+        _cpu_triggers = (
+            "cpu usage", "cpu load", "processor usage", "how much cpu",
+            "cpu percent", "cpu status",
+        )
+        _ram_triggers = (
+            "ram usage", "memory usage", "how much ram", "ram status",
+            "memory status", "ram percent",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _cpu_triggers):
+            _snap = context_engine.get_context()
+            _cpu = _snap.cpu if _snap and _snap.cpu is not None else None
+            if _cpu is None:
+                try:
+                    import psutil as _ps
+                    _cpu = _ps.cpu_percent(interval=0.5)
+                except Exception:
+                    pass
+            if _cpu is not None:
+                jarvis_say(f"CPU is at {_cpu}%.", Colors.CYAN)
+            else:
+                jarvis_say("CPU info not available.", Colors.YELLOW)
+            return
+
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _ram_triggers):
+            _snap = context_engine.get_context()
+            _ram = _snap.ram if _snap and _snap.ram is not None else None
+            if _ram is None:
+                try:
+                    import psutil as _ps
+                    _ram = _ps.virtual_memory().percent
+                except Exception:
+                    pass
+            if _ram is not None:
+                jarvis_say(f"RAM usage is at {_ram}%.", Colors.CYAN)
+            else:
+                jarvis_say("RAM info not available.", Colors.YELLOW)
+            return
+
+        # What song is playing
+        _song_triggers = (
+            "what song is playing", "what's playing", "whats playing",
+            "current song", "which song", "what music is playing",
+            "what's on", "whats on", "now playing",
+        )
+        if any(cmd_lower == t or cmd_lower.startswith(t) for t in _song_triggers):
+            _snap = context_engine.get_context()
+            if _snap and _snap.media_playing and _snap.media_title:
+                jarvis_say(f"Currently playing: {_snap.media_title}.", Colors.CYAN)
+            elif _snap and _snap.media_title:
+                jarvis_say(f"Last track: {_snap.media_title} (paused).", Colors.CYAN)
+            else:
+                jarvis_say("Nothing is playing right now.", Colors.YELLOW)
+            return
+
         # -- Task Reminder System ----------------------------------------------
 
         # "set tasks for tomorrow / today / DD-MM-YYYY"
@@ -6903,10 +7259,9 @@ class JarvisEngine:
             task = pending[idx - 1]
             # Ask for confirmation before deleting
             self._pending_task_delete = {"id": task["id"], "text": task["text"]}
-            jarvis_say(
-                f"So Boss, \"{task['text']}\" is done, right? Should I remove it from task reminders?",
-                Colors.CYAN
-            )
+            confirm_msg = f"So Boss, \"{task['text']}\" is done, right? Should I remove it from task reminders?"
+            jarvis_say(confirm_msg, Colors.CYAN)
+            self._record_turn(command, confirm_msg)
             return
 
         # -- Routine Engine ----------------------------------------------------
@@ -7172,9 +7527,10 @@ class JarvisEngine:
             elif ai_data.get("type") == "command" and ai_data.get("confidence", 0) > 60:
                 action_to_take = ai_data
             elif ai_data.get("type") == "chat":
-                response = ChatManager.generate_ai_response(command)
+                response = ChatManager.generate_ai_response(command, self._build_ai_context())
             else:
-                response = ChatManager.get_response(command, self.current_context)
+                fast = ChatManager.get_fast_response(command)
+                response = fast if fast else ChatManager.generate_ai_response(command, self._build_ai_context())
         
         # # NEW: Execute query automation (opens relevant platforms)
         if query_to_automate:
@@ -7222,8 +7578,13 @@ class JarvisEngine:
             ActionExecutor.execute(self.current_context, command, ai_data=action_to_take, memory=self.memory)
         elif response:
             jarvis_say(response)
+            self._record_turn(command, response)
             if ai_data.get("type") == "chat":
                 JarvisLogger.log_action({"command": command, "intent": "chat", "success": True})
+            try:
+                shared_hud.mark_success()
+            except Exception:
+                pass
         else:
             # Final fallback — check if this needs real-time data even though
             # it didn't hit the search intercept (e.g. "bitcoin price", "ipl score")
@@ -7232,6 +7593,7 @@ class JarvisEngine:
                 rt_response = SearchManager.answer_with_realtime(command)
                 if rt_response and "INSUFFICIENT_DATA" not in rt_response:
                     jarvis_say(rt_response, Colors.GREEN)
+                    self._record_turn(command, rt_response)
                 else:
                     jarvis_say(
                         "Couldn't verify live data right now, Boss. Try searching directly.",
@@ -7239,8 +7601,9 @@ class JarvisEngine:
                     )
                 JarvisLogger.log_action({"command": command, "intent": "realtime_answer", "success": True})
             else:
-                fallback = ChatManager.generate_ai_response(command)
+                fallback = ChatManager.generate_ai_response(command, self._build_ai_context())
                 jarvis_say(fallback)
+                self._record_turn(command, fallback)
                 JarvisLogger.log_action({"command": command, "intent": "chat_fallback", "success": True})
 
         # Post-execution suggestion (AI-routed commands)
@@ -7284,7 +7647,8 @@ def live_input(prompt):
         
         if char == b'\r': # Enter
             if input_str.lower().strip() == "voice":
-                voice_text = VoiceManager.capture_voice_input()
+                from modules.voice_input import voice_manager
+                voice_text = voice_manager.capture_blocking()
                 sys.stdout.write('\r' + ' ' * 100 + '\r' + prompt)
                 if voice_text:
                     input_str = voice_text
@@ -7299,7 +7663,8 @@ def live_input(prompt):
             return input_str
             
         elif char == b'\x0c': # Ctrl+L for Voice
-            voice_text = VoiceManager.capture_voice_input()
+            from modules.voice_input import voice_manager
+            voice_text = voice_manager.capture_blocking()
             sys.stdout.write('\r' + ' ' * 100 + '\r' + prompt)
             if voice_text: input_str = voice_text
             redraw()
@@ -7369,13 +7734,6 @@ if __name__ == "__main__":
     from core.startup_guard import remove_guard
     startup_orchestrator.run(jarvis)
     remove_guard()   # restore original jarvis_say() — zero overhead from here on
-
-    # ── YouTube offline catch-up (after boot, before watcher) ────────────────
-    # Moved here so it doesn't race with the greeting/briefing.
-    if jarvis.memory.youtube_channels:
-        new_videos = YouTubeSubscriptions.check_new_uploads(jarvis.memory)
-        YouTubeSubscriptions.notify_new_videos(new_videos, startup=True)
-        YouTubeSubscriptions.update_memory(jarvis.memory)
     
     try:
         while True:

@@ -2,237 +2,185 @@
 # WHATSAPP NOTIFICATION READER + AUTO REPLY SUGGESTER
 # ============================================================
 #
-# FEATURES:
-# - Detect WhatsApp notifications
-# - Read message aloud
-# - Suggest auto replies (template placeholder)
-# - Future AI integration ready
+# WINDOWS ONLY — Python 3.10+
 #
-# WINDOWS ONLY
-# Python 3.10+
-#
-# ============================================================
-
-import time
-import pyttsx3
-from winsdk.windows.ui.notifications.management import \
-    UserNotificationListener, UserNotificationListenerAccessStatus
-
-from winsdk.windows.data.xml.dom import XmlDocument
-
-
-# ============================================================
-# TEXT TO SPEECH
-# ============================================================
-
-engine = pyttsx3.init()
-
-engine.setProperty('rate', 175)
-
-
-def speak(text):
-    print(f"\nJARVIS: {text}")
-
-    engine.say(text)
-    engine.runAndWait()
-
-
-# ============================================================
-# PLACEHOLDER AI REPLY ENGINE
-# ============================================================
-
-def generate_reply(sender, message):
-
-    # ========================================================
-    # Replace this later with AI integration
-    # ========================================================
-
-    message = message.lower()
-
-    if "where" in message:
-        return "I'm on my way."
-
-    elif "call" in message:
-        return "I'll call you shortly."
-
-    elif "urgent" in message:
-        return "Understood. Checking now."
-
-    elif "ok" in message:
-        return "Alright."
-
-    else:
-        return "Got it."
-
-
-# ============================================================
-# ACCESS CHECK
-# ============================================================
-
-async def request_access():
-
-    listener = UserNotificationListener.current
-
-    access = await listener.request_access_async()
-
-    return access
-
-
-# ============================================================
-# READ NOTIFICATIONS
-# ============================================================
-
-async def read_notifications():
-
-    listener = UserNotificationListener.current
-
-    notifications = await listener.get_notifications_async(0)
-
-    for notification in notifications:
-
-        app_name = notification.app_info.display_info.display_name
-
-        # ====================================================
-        # FILTER ONLY WHATSAPP
-        # ====================================================
-
-        if "WhatsApp" not in app_name:
-            continue
-
-        try:
-            visual = notification.notification.visual
-
-            bindings = visual.bindings
-
-            texts = []
-
-            for binding in bindings:
-                items = binding.get_text_elements()
-
-                for item in items:
-                    texts.append(item.text)
-
-            # Typical:
-            # texts[0] = Sender
-            # texts[1] = Message
-
-            if len(texts) >= 2:
-
-                sender = texts[0]
-                message = texts[1]
-
-                print("\n================================================")
-
-                speak(f"WhatsApp message from {sender}: {message}")
-
-                # ============================================
-                # AUTO REPLY SUGGESTION
-                # ============================================
-
-                suggestion = generate_reply(sender, message)
-
-                speak(f"Suggested reply is: {suggestion}")
-
-                print("================================================")
-
-        except Exception as e:
-            print(f"Error reading notification: {e}")
-
-
-# ============================================================
-# MAIN LOOP
+# All speech goes through jarvis_say_sync() so output is
+# strictly sequential and never overlaps with other JARVIS
+# speech. The monitor_loop() is only started by
+# StartupOrchestrator._stage_background() — AFTER boot
+# completes — so it can never fire during the startup sequence.
 # ============================================================
 
 import asyncio
+import logging
+
+from winsdk.windows.ui.notifications.management import (
+    UserNotificationListener,
+    UserNotificationListenerAccessStatus,
+)
 
 
-async def monitor_loop():
+# ── Speech helper ─────────────────────────────────────────────────────────────
 
+def _say(text: str) -> None:
+    """Route speech through JARVIS's synchronous TTS so it never overlaps."""
+    try:
+        from jarvis import jarvis_say_sync
+        jarvis_say_sync(text, "")
+    except Exception as exc:
+        # Absolute fallback — print only, no crash
+        print(f"JARVIS: {text}")
+        logging.debug(f"whatsapp_listener._say fallback: {exc}")
+
+
+# ── Reply generator ───────────────────────────────────────────────────────────
+
+def generate_reply(sender: str, message: str) -> str:
+    """Generate a short, context-aware reply suggestion using AI.
+
+    Uses the same Groq/xAI endpoint as the rest of JARVIS.
+    Falls back to a simple keyword match if the API is unavailable.
+    """
+    import os, requests
+
+    api_key = os.getenv("XAI_API_KEY")
+    if api_key:
+        endpoint = (
+            "https://api.groq.com/openai/v1/chat/completions"
+            if api_key.startswith("gsk_")
+            else "https://api.x.ai/v1/chat/completions"
+        )
+        model = "llama-3.3-70b-versatile" if api_key.startswith("gsk_") else "grok-beta"
+
+        prompt = (
+            f"You are helping draft a short WhatsApp reply.\n"
+            f"Sender: {sender}\n"
+            f"Their message: \"{message}\"\n\n"
+            f"Write ONE short, natural, casual reply (max 12 words). "
+            f"No quotes, no explanation, just the reply text."
+        )
+        try:
+            resp = requests.post(
+                endpoint,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.7,
+                    "max_tokens": 40,
+                },
+                timeout=8,
+            )
+            if resp.status_code == 200:
+                reply = resp.json()["choices"][0]["message"]["content"].strip()
+                # Strip surrounding quotes if the model added them
+                reply = reply.strip('"').strip("'")
+                return reply
+        except Exception as exc:
+            logging.debug(f"whatsapp_listener: AI reply failed: {exc}")
+
+    # ── Keyword fallback (no API key or network error) ────────────────────────
+    msg = message.lower()
+    if "where" in msg:
+        return "I'm on my way."
+    if "call" in msg:
+        return "I'll call you shortly."
+    if "urgent" in msg:
+        return "Understood. Checking now."
+    if "ok" in msg or "okay" in msg:
+        return "Alright."
+    if "?" in message:
+        return "Let me check and get back to you."
+    return "Got it, will respond soon."
+
+
+# ── Access request ────────────────────────────────────────────────────────────
+
+async def request_access() -> UserNotificationListenerAccessStatus:
+    listener = UserNotificationListener.current
+    return await listener.request_access_async()
+
+
+# ── Main monitor loop ─────────────────────────────────────────────────────────
+
+async def monitor_loop() -> None:
+    """
+    Poll Windows notification listener for WhatsApp toasts.
+
+    Boot gate: this coroutine is only ever called from
+    WhatsAppIntelligence.monitor_loop() which is started by
+    StartupOrchestrator._stage_background() — i.e. after
+    "Ready when you are, Boss." has already been spoken.
+    No additional boot check is needed here.
+    """
     access = await request_access()
 
     if access != UserNotificationListenerAccessStatus.ALLOWED:
-
-        print("\nNotification access denied.")
-        print("Enable notification access manually.")
-
-        print("\nGo to:")
-        print("Settings -> Privacy & Security -> Notifications")
-
+        logging.warning(
+            "whatsapp_listener: notification access denied. "
+            "Enable it in Settings → Privacy & Security → Notifications."
+        )
         return
 
-    print("\n================================================")
-    print("JARVIS WHATSAPP NOTIFICATION SYSTEM ONLINE")
-    print("Waiting for notifications...")
-    print("================================================")
+    logging.debug("whatsapp_listener: notification listener active.")
 
-    seen = set()
+    seen: set = set()
 
     while True:
+        try:
+            listener = UserNotificationListener.current
+            notifications = await listener.get_notifications_async(0)
 
-        listener = UserNotificationListener.current
+            for notification in notifications:
+                notif_id = notification.id
+                if notif_id in seen:
+                    continue
+                seen.add(notif_id)
 
-        notifications = await listener.get_notifications_async(0)
+                try:
+                    app_name = notification.app_info.display_info.display_name
+                except Exception:
+                    continue
 
-        for notification in notifications:
+                if "WhatsApp" not in app_name:
+                    continue
 
-            notif_id = notification.id
+                try:
+                    texts = []
+                    for binding in notification.notification.visual.bindings:
+                        for item in binding.get_text_elements():
+                            texts.append(item.text)
 
-            if notif_id in seen:
-                continue
+                    if len(texts) >= 2:
+                        sender  = texts[0]
+                        message = texts[1]
 
-            seen.add(notif_id)
+                        # Route through WhatsAppIntelligence so the reply
+                        # suggestion uses AI and respects the pending-reply state.
+                        # Run in a thread so the blocking AI call doesn't freeze
+                        # the async event loop.
+                        try:
+                            from jarvis import WhatsAppIntelligence
+                            import threading as _threading
+                            _threading.Thread(
+                                target=WhatsAppIntelligence.handle_new_message,
+                                args=(sender, 1, message),
+                                daemon=True,
+                            ).start()
+                        except Exception:
+                            # Fallback: just announce without suggestion
+                            _say(f"New WhatsApp message from {sender}: {message}")
 
-            app_name = notification.app_info.display_info.display_name
+                except Exception as exc:
+                    logging.debug(f"whatsapp_listener: error reading notification: {exc}")
 
-            if "WhatsApp" not in app_name:
-                continue
-
-            try:
-                visual = notification.notification.visual
-
-                bindings = visual.bindings
-
-                texts = []
-
-                for binding in bindings:
-                    items = binding.get_text_elements()
-
-                    for item in items:
-                        texts.append(item.text)
-
-                if len(texts) >= 2:
-
-                    sender = texts[0]
-                    message = texts[1]
-
-                    print("\n================================================")
-
-                    # ========================================
-                    # READ MESSAGE ALOUD
-                    # ========================================
-
-                    speak(f"New WhatsApp message from {sender}: {message}")
-
-                    # ========================================
-                    # SUGGEST REPLY
-                    # ========================================
-
-                    suggestion = generate_reply(sender, message)
-
-                    speak(f"Suggested reply is: {suggestion}")
-
-                    print("================================================")
-
-            except Exception as e:
-                print(f"Error: {e}")
+        except Exception as exc:
+            logging.debug(f"whatsapp_listener: poll error: {exc}")
 
         await asyncio.sleep(2)
 
 
-# ============================================================
-# START
-# ============================================================
+# ── Standalone entry point ────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-
     asyncio.run(monitor_loop())
