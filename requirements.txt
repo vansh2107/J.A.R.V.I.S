@@ -74,3 +74,8 @@ openpyxl==3.1.5
 
 # ── Web automation (browser control) ─────────────────────────────────────────
 selenium==4.43.0
+
+# ── FRIDAY WebSocket server ───────────────────────────────────────────────────
+fastapi==0.115.12
+uvicorn[standard]==0.34.3
+websockets==15.0.1
