@@ -6375,21 +6375,26 @@ def daily_briefing(memory: "JarvisMemory"):
     try:
         jarvis_say_sync("Checking today's weather...", Colors.YELLOW)
         city = os.getenv("DEFAULT_CITY", "")
-        query = f"weather today {city} in Celsius" if city else "weather today in Celsius"
-        weather = SearchManager.answer_with_realtime(query)
-        if weather and "INSUFFICIENT_DATA" not in weather:
-            import re as _re
-            def _f_to_c(m):
-                try:
-                    f = float(m.group(1))
-                    c = round((f - 32) * 5 / 9, 1)
-                    return f"{c}°C"
-                except Exception:
-                    return m.group(0)
-            weather_c = _re.sub(r'(\d+(?:\.\d+)?)\s*°?\s*F\b', _f_to_c, weather)
-            jarvis_say_sync(weather_c[:400], Colors.GREEN)
+        weather = SystemActions.get_weather_info(city)
+        if weather and "couldn't fetch" not in weather and "Please specify" not in weather:
+            jarvis_say_sync(weather, Colors.GREEN)
         else:
-            jarvis_say_sync("Weather data unavailable right now, Sir.", Colors.YELLOW)
+            # Fallback to search-based weather if direct fetch fails
+            query = f"weather today {city} in Celsius" if city else "weather today in Celsius"
+            weather_search = SearchManager.answer_with_realtime(query)
+            if weather_search and "INSUFFICIENT_DATA" not in weather_search:
+                import re as _re
+                def _f_to_c(m):
+                    try:
+                        f = float(m.group(1))
+                        c = round((f - 32) * 5 / 9, 1)
+                        return f"{c}°C"
+                    except Exception:
+                        return m.group(0)
+                weather_c = _re.sub(r'(\d+(?:\.\d+)?)\s*°?\s*F\b', _f_to_c, weather_search)
+                jarvis_say_sync(weather_c[:400], Colors.GREEN)
+            else:
+                jarvis_say_sync("Weather data unavailable right now, Sir.", Colors.YELLOW)
     except Exception as e:
         logging.debug(f"daily_briefing weather error: {e}")
         jarvis_say_sync("Could not fetch weather, Sir.", Colors.YELLOW)
@@ -7769,6 +7774,15 @@ class JarvisEngine:
                 jarvis_say("No scheduled tasks found, Boss.", Colors.YELLOW)
             return
 
+            return
+
+        # -- Weather intercept: catch weather queries before generic search -----
+        if any(w in cmd_lower for w in ["weather", "temperature", "forecast", "humidity", "rain today", "sunny today"]):
+            import re as _re
+            loc_match = _re.search(r"(?:in|at|for)\s+([a-zA-Z\s]+?)(?:\s+today|\s+now|\s+tomorrow|$)", cmd_lower)
+            location = loc_match.group(1).strip() if loc_match else os.getenv("DEFAULT_CITY", "")
+            response = SystemActions.get_weather_info(location)
+            jarvis_say(response, Colors.GREEN)
             return
 
         # -- Search intercept (only reached if NOT a manual/media command) -----
