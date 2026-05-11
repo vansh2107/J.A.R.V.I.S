@@ -438,6 +438,7 @@ class LauncherOrchestrator:
         force_browser: bool = False,
         browser_name: Optional[str] = None,
         skip_files: bool = False,
+        want_app: bool = False,
         memory=None,
     ) -> dict:
         """
@@ -449,45 +450,64 @@ class LauncherOrchestrator:
             "message":  str,
             "feedback": str,   # human-readable JARVIS response
         }
+
+        Delegates all routing logic to SystemActions.open_app which is the
+        single authoritative implementation. This wrapper exists so callers
+        in jarvis.py can use a consistent result-dict interface.
         """
         _ensure_web_app_names()
 
         tgt = target.strip()
-        tgt_lower = tgt.lower()
 
-        # ── 0. Follow-up resolution ───────────────────────────────────────────
+        # ── Follow-up resolution (session-level context_memory) ───────────────
         last = context_memory.resolve_followup(raw_command)
         if last:
             return LauncherOrchestrator._reopen(last)
 
-        # ── 1. Classify intent ────────────────────────────────────────────────
-        intent, confidence = IntentClassifier.classify(
-            raw_command, tgt, force_browser, skip_files
-        )
-        logging.debug(f"LauncherOrchestrator: intent={intent.name} conf={confidence:.2f} target={tgt!r}")
+        # ── Delegate to SystemActions.open_app ────────────────────────────────
+        # open_app handles all routing: follow-up, URL, web-app, force_browser,
+        # want_app, file-extension, generic file-first, app fallback.
+        # It calls jarvis_say() internally, so we just need to return a result dict.
+        try:
+            from jarvis import SystemActions, jarvis_say
+        except Exception as e:
+            return {
+                "success": False, "intent": Intent.UNKNOWN, "confidence": 0.0,
+                "message": str(e), "feedback": "Import error in LauncherOrchestrator.",
+            }
 
-        # ── 2. Route by intent ────────────────────────────────────────────────
-
-        # ── WEB ───────────────────────────────────────────────────────────────
-        if intent == Intent.WEB:
-            return LauncherOrchestrator._launch_web(tgt, tgt_lower, browser_name, confidence)
-
-        # ── APP ───────────────────────────────────────────────────────────────
-        if intent == Intent.APP:
-            return LauncherOrchestrator._launch_app(tgt, tgt_lower, browser_name, confidence, memory)
-
-        # ── FILE ──────────────────────────────────────────────────────────────
-        if intent == Intent.FILE:
-            return LauncherOrchestrator._launch_file(tgt, tgt_lower, confidence, memory)
-
-        # ── UNKNOWN ───────────────────────────────────────────────────────────
-        return {
-            "success": False,
-            "intent": Intent.UNKNOWN,
-            "confidence": confidence,
-            "message": f"Could not determine intent for: {tgt}",
-            "feedback": f"I'm not sure what to open for '{tgt}', Boss. Try being more specific.",
-        }
+        try:
+            SystemActions.open_app(
+                target=tgt,
+                force_browser=force_browser,
+                browser_name=browser_name,
+                skip_files=skip_files,
+                want_app=want_app,
+            )
+            # Record in session context_memory for follow-up ("open it again")
+            entity = OpenedEntity(
+                intent=Intent.APP if (want_app or skip_files) else Intent.FILE,
+                name=tgt.lower(),
+                browser=browser_name or "",
+            )
+            context_memory.record(entity)
+            if memory:
+                memory.last_app = tgt.lower()
+                memory.save_memory()
+            return {
+                "success": True,
+                "intent": Intent.APP if (want_app or skip_files) else Intent.FILE,
+                "confidence": 0.95,
+                "message": f"Opened {tgt}",
+                "feedback": "",   # open_app already called jarvis_say
+            }
+        except Exception as e:
+            logging.error(f"LauncherOrchestrator: open_app raised: {e}")
+            return {
+                "success": False, "intent": Intent.UNKNOWN, "confidence": 0.0,
+                "message": str(e),
+                "feedback": f"Something went wrong opening '{tgt}', Boss.",
+            }
 
     # ── Internal route handlers ───────────────────────────────────────────────
 

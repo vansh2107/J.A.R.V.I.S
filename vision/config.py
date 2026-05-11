@@ -55,7 +55,7 @@ class Config:
         os.getenv("MONITOR_INTERVAL", "1.0")
     )
     MAX_TASK_STEPS: int = int(os.getenv("MAX_TASK_STEPS", "20"))
-    WAKE_WORD: str = os.getenv("WAKE_WORD", "jarvis")
+    WAKE_WORD: str = os.getenv("WAKE_WORD", "vision")
 
     @classmethod
     def validate(cls):

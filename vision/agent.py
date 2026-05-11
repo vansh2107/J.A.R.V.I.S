@@ -47,7 +47,7 @@ def _jarvis_speak(text: str, blocking: bool = True):
         else:
             threading.Thread(target=_j.speak, args=(text,), daemon=True).start()
     except Exception:
-        print(f"[FRIDAY] {text}")
+        print(f"[VISION] {text}")
 
 
 def _jarvis_listen() -> Optional[str]:
@@ -129,12 +129,12 @@ class VisionAgent:
             pass
 
     def _hud_activate(self, task: str):
-        """Expand JarvisHUD to active state showing the FRIDAY task."""
+        """Expand JarvisHUD to active state showing the Vision task."""
         hud = self._get_hud()
         if hud is None:
             return
         try:
-            hud.activate(query=f"FRIDAY: {task}", platforms=[])
+            hud.activate(query=f"VISION: {task}", platforms=[])
         except Exception:
             pass
 

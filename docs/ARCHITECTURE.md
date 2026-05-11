@@ -467,12 +467,12 @@ python jarvis.py --run "play lofi"
 
 ---
 
-## Data Flow: FRIDAY / Vision
+## Data Flow: Vision System
 
 ```
-User: "friday open word and type hello world"
+User: "vision open word and type hello world"
     ↓
-LAYER -0: cmd_lower.startswith("friday ") → True
+LAYER -0: cmd_lower.startswith("vision ") → True
   task = "open word and type hello world"
     ↓
 JarvisEngine._vision_agent is None → first use:
@@ -482,7 +482,7 @@ JarvisEngine._vision_agent is None → first use:
     ↓
 _vision_agent.run_task("open word and type hello world")
   _jarvis_speak("On it.", blocking=False)
-  shared_hud.activate(query="FRIDAY: open word...", platforms=[])
+  shared_hud.activate(query="VISION: open word...", platforms=[])
     ↓
   Step 1:
     screenshot_b64 = monitor.get_latest()

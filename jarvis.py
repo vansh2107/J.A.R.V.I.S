@@ -2813,53 +2813,94 @@ class FileOpener:
         
         # Normalize query
         normalized = cls._normalize_query(query)
-        
-        # Try exact match first
+
+        # ── Exact cache hit ───────────────────────────────────────────────────
         if normalized in cls._cache:
             matches = cls._cache[normalized]
-            # Sort by modification time (most recent first)
             matches.sort(key=lambda x: x[1], reverse=True)
             return (matches[0][0], len(matches))
-        
-        # Try fuzzy matching with extension hint
-        # e.g., "jarvis py" → look for .py files with "jarvis"
+
+        # ── Extension hint: "jarvis docx" → "jarvis.docx" ────────────────────
         parts = normalized.split()
         if len(parts) >= 2:
-            # Check if last part is an extension
             potential_ext = parts[-1]
-            if len(potential_ext) <= 4 and not potential_ext.startswith("."):
-                # Try with dot prefix
+            if len(potential_ext) <= 5 and not potential_ext.startswith("."):
                 ext_query = ".".join(parts[:-1]) + "." + potential_ext
                 if ext_query in cls._cache:
                     matches = cls._cache[ext_query]
                     matches.sort(key=lambda x: x[1], reverse=True)
                     return (matches[0][0], len(matches))
-        
-        # Fuzzy search across all cached files
+
+        # ── Synchronous filesystem search for exact filename queries ──────────
+        # Handles the case where the background index isn't built yet,
+        # or the file exists but wasn't indexed (e.g. very deep path).
+        # Only runs when the query looks like a specific filename (has a dot).
+        if "." in normalized and " " not in normalized:
+            found_path = cls._sync_find_exact(normalized)
+            if found_path:
+                return (found_path, 1)
+
+        # ── Fuzzy search across all cached files ──────────────────────────────
         best_match = None
         best_score = 0
         match_count = 0
-        
+
         for cached_name, paths in cls._cache.items():
-            # Calculate similarity
             if normalized in cached_name:
-                score = 1.0  # Substring match
+                score = 1.0  # substring match
             else:
-                # Use difflib for fuzzy matching
                 score = difflib.SequenceMatcher(None, normalized, cached_name).ratio()
-            
-            if score > best_score and score >= 0.6:  # 60% similarity threshold
+
+            if score > best_score and score >= 0.6:
                 best_score = score
-                # Sort by modification time
                 paths.sort(key=lambda x: x[1], reverse=True)
                 best_match = paths[0][0]
                 match_count = len(paths)
-        
+
         if best_match:
             return (best_match, match_count)
-        
+
         return None
-    
+
+    @classmethod
+    def _sync_find_exact(cls, filename: str) -> Optional[str]:
+        """
+        Synchronous exact-filename search across user directories.
+        Used as a fallback when the background index isn't ready yet,
+        or when the user asks for a specific file by name (e.g. 'jarvis.docx').
+        Returns the most recently modified match, or None.
+        """
+        search_dirs = [
+            os.path.expandvars(r"%USERPROFILE%\Desktop"),
+            os.path.expandvars(r"%USERPROFILE%\Documents"),
+            os.path.expandvars(r"%USERPROFILE%\Downloads"),
+            os.path.expandvars(r"%USERPROFILE%\Pictures"),
+            os.path.expandvars(r"%USERPROFILE%\Videos"),
+            os.path.expandvars(r"%USERPROFILE%\Music"),
+            os.path.expandvars(r"%USERPROFILE%"),
+        ]
+        candidates: list = []
+        for base in search_dirs:
+            if not os.path.isdir(base):
+                continue
+            try:
+                for root, dirs, files in os.walk(base):
+                    # Skip hidden / system dirs
+                    dirs[:] = [d for d in dirs if not d.startswith(".") and not d.startswith("$")]
+                    for f in files:
+                        if f.lower() == filename:
+                            full = os.path.join(root, f)
+                            try:
+                                candidates.append((full, os.path.getmtime(full)))
+                            except OSError:
+                                pass
+            except (PermissionError, OSError):
+                continue
+        if candidates:
+            candidates.sort(key=lambda x: x[1], reverse=True)
+            return candidates[0][0]
+        return None
+
     @classmethod
     def _find_known_folder(cls, query: str) -> Optional[Tuple[str, int]]:
         """Check if query matches a known folder."""
@@ -3066,49 +3107,104 @@ class SystemActions:
         return f"I'm sorry, Boss. I couldn't fetch the weather for {location} right now."
 
     @staticmethod
+    def _get_volume_control():
+        """Return the pycaw IAudioEndpointVolume interface, or None on failure."""
+        try:
+            from pycaw.pycaw import AudioUtilities
+            speakers = AudioUtilities.GetSpeakers()
+            return speakers.EndpointVolume
+        except Exception as e:
+            logging.warning(f"_get_volume_control: pycaw unavailable: {e}")
+            return None
+
+    @staticmethod
     def get_current_volume() -> int:
         """Get current system volume level (0-100). Returns -1 if unavailable."""
-        # Note: Getting current volume requires pycaw, which may not be available
-        # This is a placeholder that returns -1 to indicate unavailable
-        logging.warning("get_current_volume: Reading volume level requires pycaw library")
-        return -1
+        vol = SystemActions._get_volume_control()
+        if vol is None:
+            return -1
+        try:
+            return round(vol.GetMasterVolumeLevelScalar() * 100)
+        except Exception as e:
+            logging.warning(f"get_current_volume failed: {e}")
+            return -1
 
     @staticmethod
     def set_volume(level: int) -> bool:
-        """Set system volume to specific level (0-100) using keyboard shortcuts."""
+        """Set system volume to exact level (0-100)."""
+        vol = SystemActions._get_volume_control()
+        if vol is None:
+            return False
         try:
-            level = max(0, min(100, level))
-            _press_volume_key('volumedown', 50, delay=0.01)  # drive to 0
-            _press_volume_key('volumeup', int(level / _VOLUME_PRESS_PCT), delay=0.01)
-            logging.debug(f"Volume set to approximately {level}%")
+            level = max(0, min(100, int(level)))
+            vol.SetMasterVolumeLevelScalar(level / 100.0, None)
+            logging.debug(f"Volume set to {level}%")
             return True
         except Exception as e:
-            logging.error(f"Failed to set volume: {e}")
+            logging.error(f"set_volume failed: {e}")
             return False
 
     @staticmethod
     def increase_volume(percent: int = 10) -> tuple:
-        """Increase system volume by percentage. Returns (success, new_level, message)."""
+        """Increase system volume by percent. Returns (success, new_level, message)."""
+        vol = SystemActions._get_volume_control()
+        if vol is None:
+            return False, 0, "Audio control unavailable"
         try:
-            presses = max(1, int(percent / _VOLUME_PRESS_PCT))
-            _press_volume_key('volumeup', presses)
-            logging.debug(f"Volume increased by approximately {percent}%")
-            return True, -1, f"Volume increased by approximately {percent}%"
+            current = vol.GetMasterVolumeLevelScalar()
+            new_level = min(1.0, current + percent / 100.0)
+            vol.SetMasterVolumeLevelScalar(new_level, None)
+            new_pct = round(new_level * 100)
+            logging.debug(f"Volume increased by {percent}% → {new_pct}%")
+            return True, new_pct, f"Volume increased to {new_pct}%"
         except Exception as e:
-            logging.error(f"Volume increase failed: {e}")
+            logging.error(f"increase_volume failed: {e}")
             return False, 0, str(e)
 
     @staticmethod
     def decrease_volume(percent: int = 10) -> tuple:
-        """Decrease system volume by percentage. Returns (success, new_level, message)."""
+        """Decrease system volume by percent. Returns (success, new_level, message)."""
+        vol = SystemActions._get_volume_control()
+        if vol is None:
+            return False, 0, "Audio control unavailable"
         try:
-            presses = max(1, int(percent / _VOLUME_PRESS_PCT))
-            _press_volume_key('volumedown', presses)
-            logging.debug(f"Volume decreased by approximately {percent}%")
-            return True, -1, f"Volume decreased by approximately {percent}%"
+            current = vol.GetMasterVolumeLevelScalar()
+            new_level = max(0.0, current - percent / 100.0)
+            vol.SetMasterVolumeLevelScalar(new_level, None)
+            new_pct = round(new_level * 100)
+            logging.debug(f"Volume decreased by {percent}% → {new_pct}%")
+            return True, new_pct, f"Volume decreased to {new_pct}%"
         except Exception as e:
-            logging.error(f"Volume decrease failed: {e}")
+            logging.error(f"decrease_volume failed: {e}")
             return False, 0, str(e)
+
+    @staticmethod
+    def mute_volume() -> bool:
+        """Mute system audio. Returns True on success."""
+        vol = SystemActions._get_volume_control()
+        if vol is None:
+            return False
+        try:
+            vol.SetMute(1, None)
+            logging.debug("Volume muted")
+            return True
+        except Exception as e:
+            logging.error(f"mute_volume failed: {e}")
+            return False
+
+    @staticmethod
+    def unmute_volume() -> bool:
+        """Unmute system audio. Returns True on success."""
+        vol = SystemActions._get_volume_control()
+        if vol is None:
+            return False
+        try:
+            vol.SetMute(0, None)
+            logging.debug("Volume unmuted")
+            return True
+        except Exception as e:
+            logging.error(f"unmute_volume failed: {e}")
+            return False
 
     @staticmethod
     def focus_app(target: str) -> bool:
@@ -3300,180 +3396,292 @@ class SystemActions:
     }
 
     @staticmethod
-    def open_app(target: str, force_browser: bool = False, browser_name: str = None, skip_files: bool = False):
-        target = target.strip()           # preserve original casing for URLs
+    def open_app(
+        target: str,
+        force_browser: bool = False,
+        browser_name: str = None,
+        skip_files: bool = False,
+        want_app: bool = False,
+    ):
+        """
+        Unified open handler.
+
+        Routing rules (in order):
+          1. Follow-up / vague reference ("open it", "open that")
+             → resolve from dialogue_state / memory, re-open last entity
+          2. Direct URL or known web-app name
+             → always open in browser (skip local entirely)
+          3. force_browser=True (user said "in browser / on chrome")
+             → skip local, go straight to browser
+          4. want_app=True  OR  explicit ".exe" / app keyword
+             → LocalAppCache → WINDOWS_APPS → legacy exe scan → browser fallback
+          5. Target has a file extension (e.g. "jarvis.docx", "notes.txt")
+             → FileOpener only — never fall through to browser
+          6. Generic "open <name>" (no extension, no app/browser keyword)
+             → FileOpener first, then LocalAppCache/WINDOWS_APPS, then browser
+        """
+        target = target.strip()
         target_lower = target.lower()
 
-        # ── Safety guard: block contextual phrases from reaching Google search ──
-        try:
-            from modules import context_engine as _ce
-            if _ce.is_contextual(target_lower):
-                jarvis_say(
-                    "I need more context to do that, Boss. Try: 'open what I was working on'.",
-                    Colors.YELLOW
+        # ── helpers ───────────────────────────────────────────────────────────
+        def _launch_exe(path: str) -> bool:
+            try:
+                subprocess.Popen(
+                    f'start "" "{path}"',
+                    shell=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
                 )
-                return
-        except Exception:
-            pass
+                return True
+            except Exception as e:
+                logging.warning(f"open_app: launch failed for {path!r}: {e}")
+                return False
 
-        # -- PRIORITY 0: Known web apps — always open in browser, never locally -
-        # These are websites/web services that have no meaningful local install.
-        # Checked BEFORE LocalAppCache so a local file named "youtube" never wins.
-        if target_lower in SystemActions.WEB_APPS:
-            url = SystemActions.WEB_APPS[target_lower]
-            logging.debug(f"Web app map hit (priority 0): {target_lower} → {url}")
-            jarvis_say(f"Opening {target_lower.capitalize()}, Boss.", Colors.CYAN)
-            SystemActions.open_url(url, browser_name)
+        def _open_file(path: str) -> bool:
+            try:
+                os.startfile(path)
+                return True
+            except Exception as e:
+                logging.error(f"open_app: os.startfile failed for {path!r}: {e}")
+                jarvis_say(f"Could not open file: {e}", Colors.RED)
+                return False
+
+        def _display(path: str) -> str:
+            try:
+                return path.replace(os.path.expandvars(r"%USERPROFILE%"), "~")
+            except Exception:
+                return path
+
+        # ── STEP 1: Follow-up / vague reference ──────────────────────────────
+        # "open it", "open that", "open the last one", etc.
+        FOLLOWUP_TRIGGERS = {
+            "it", "that", "it again", "that again", "the last one",
+            "the previous one", "same", "same thing", "same file",
+        }
+        if target_lower in FOLLOWUP_TRIGGERS or not target_lower:
+            # Try dialogue_state first (most recent entity)
+            last_file = None
+            last_app_name = None
+            try:
+                from core.dialogue_state import dialogue_state as _ds
+                last_file = _ds.resolved_entities.get("last_file")
+                last_app_name = _ds.resolved_entities.get("last_app")
+            except Exception:
+                pass
+
+            # Fall back to JarvisMemory
+            if not last_file and not last_app_name:
+                try:
+                    # memory is a module-level global in jarvis.py
+                    import jarvis as _j
+                    last_app_name = getattr(_j.memory, "last_app", None)
+                except Exception:
+                    pass
+
+            if last_file and os.path.exists(last_file):
+                name = os.path.basename(last_file)
+                jarvis_say(f"Reopening {name}, Boss.", Colors.CYAN)
+                _open_file(last_file)
+                return
+            if last_app_name:
+                jarvis_say(f"Reopening {last_app_name.capitalize()}, Boss.", Colors.CYAN)
+                SystemActions.open_app(last_app_name, force_browser=force_browser,
+                                       browser_name=browser_name, want_app=True)
+                return
+            jarvis_say("I don't have anything to reopen, Boss.", Colors.YELLOW)
             return
 
-        # -- PRIORITY 0.5: Direct URL detection (before any local search) ------
-        # If the target already looks like a URL (e.g. "lovable.dev", "github.com/user"),
-        # open it immediately — never let LocalAppCache or FileOpener touch it.
+        # ── STEP 2: Direct URL ────────────────────────────────────────────────
         if SystemActions.is_url(target_lower):
             url = SystemActions.normalize_url(target)
-            logging.debug(f"Direct URL detected early (priority 0.5): {url}")
+            logging.debug(f"open_app: direct URL → {url}")
             jarvis_say(f"Opening {target_lower}, Boss.", Colors.CYAN)
             SystemActions.open_url(url, browser_name)
             return
 
-        # -- PRIORITY 1 (skip if user forced browser): LocalAppCache fuzzy scan -
-        if not force_browser:
+        # ── STEP 3: Known web-app name ────────────────────────────────────────
+        # Only route to browser if user did NOT explicitly ask for a local app.
+        if target_lower in SystemActions.WEB_APPS and not want_app:
+            url = SystemActions.WEB_APPS[target_lower]
+            logging.debug(f"open_app: web-app map → {url}")
+            jarvis_say(f"Opening {target_lower.capitalize()}, Boss.", Colors.CYAN)
+            SystemActions.open_url(url, browser_name)
+            return
 
-            # -- PRIORITY 1: LocalAppCache fuzzy scan (Start Menu + Program Files) --
+        # ── STEP 4: force_browser — skip local entirely ───────────────────────
+        if force_browser:
+            # Try web-app map first
+            if target_lower in SystemActions.WEB_APPS:
+                url = SystemActions.WEB_APPS[target_lower]
+            elif SystemActions.is_url(target_lower):
+                url = SystemActions.normalize_url(target)
+            else:
+                url = f"https://www.google.com/search?q={target_lower.replace(' ', '+')}"
+            logging.debug(f"open_app: force_browser → {url}")
+            jarvis_say(f"Opening {target_lower.capitalize()} in browser, Boss.", Colors.CYAN)
+            SystemActions.open_url(url, browser_name)
+            return
+
+        # ── Detect whether target has a file extension ────────────────────────
+        FILE_EXTS = (
+            ".py", ".js", ".ts", ".txt", ".pdf", ".docx", ".doc",
+            ".xlsx", ".xls", ".pptx", ".ppt", ".csv", ".json", ".md",
+            ".html", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg",
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg",
+            ".mp4", ".mp3", ".wav", ".avi", ".mkv",
+            ".zip", ".rar", ".7z", ".tar", ".gz",
+        )
+        has_file_ext = any(target_lower.endswith(ext) for ext in FILE_EXTS)
+
+        # ── STEP 5: want_app=True — app-first path ────────────────────────────
+        if want_app or skip_files:
+            # 5a. LocalAppCache
             local_path = LocalAppCache.find(target_lower)
             if local_path:
-                logging.debug(f"LocalAppCache hit: {target_lower!r} → {local_path}")
-                jarvis_say(f"Opening {target.capitalize()} locally, Boss.", Colors.CYAN)
-                try:
-                    # Use subprocess to suppress output from launched applications
-                    subprocess.Popen(
-                        f'start "" "{local_path}"',
-                        shell=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW
-                    )
-                    return
-                except Exception as e:
-                    logging.warning(f"Application launch failed for {local_path}: {e}")
-                    # fall through to next step
+                logging.debug(f"open_app: LocalAppCache (app-first) → {local_path}")
+                jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
+                _launch_exe(local_path)
+                return
 
-            # -- PRIORITY 1.5: FileOpener (files and folders) ------------------
-            # Skip if user explicitly wants app/website (e.g., "open instagram app")
-            if not skip_files:
-                file_result = FileOpener.find(target_lower)
-                if file_result:
-                    file_path, match_count = file_result
-                    
-                    # Verify file/folder exists
-                    if not os.path.exists(file_path):
-                        logging.warning(f"FileOpener found path but it doesn't exist: {file_path}")
-                    else:
-                        # Shorten path for display
-                        try:
-                            display_path = file_path.replace(os.path.expandvars(r"%USERPROFILE%"), "~")
-                        except:
-                            display_path = file_path
-                        
-                        if match_count > 1:
-                            jarvis_say(f"Found {match_count} matches. Opening the most recent one, Boss.", Colors.CYAN)
-                        
-                        # Check if it's a folder
-                        if os.path.isdir(file_path):
-                            jarvis_say(f"Opening folder: {os.path.basename(file_path)}, Boss.", Colors.GREEN)
-                        else:
-                            jarvis_say(f"Found {os.path.basename(file_path)} in {os.path.dirname(display_path)}. Opening now, Boss.", Colors.GREEN)
-                        
-                        try:
-                            os.startfile(file_path)
-                            return
-                        except Exception as e:
-                            logging.error(f"File open failed for {file_path}: {e}")
-                            jarvis_say(f"Could not open file: {str(e)}", Colors.RED)
-                            # fall through to next step
-
-            # -- PRIORITY 2: Windows built-in URI / UWP / exe shortcuts ----------
+            # 5b. WINDOWS_APPS
             if target_lower in SystemActions.WINDOWS_APPS:
                 win_cmd = SystemActions.WINDOWS_APPS[target_lower]
-                logging.debug(f"Windows app shortcut: {target_lower!r} → {win_cmd}")
+                logging.debug(f"open_app: WINDOWS_APPS → {win_cmd}")
                 jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-                try:
-                    # Use 'start "" <cmd>' via cmd.exe — handles URI schemes,
-                    # shell:AppsFolder paths, and plain .exe names correctly
-                    subprocess.Popen(
-                        f'start "" "{win_cmd}"',
-                        shell=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW
-                    )
-                    return
-                except Exception as e:
-                    logging.warning(f"Windows app launch failed for {win_cmd}: {e}")
+                _launch_exe(win_cmd)
+                return
 
-            # -- PRIORITY 3: Legacy _find_local_path (PATH + targeted exe scan) --
-            aliases = {
+            # 5c. Legacy exe scan
+            _aliases = {
                 "vs code": "Code.exe", "vscode": "Code.exe",
-                "spotify": "Spotify.exe",
-                "brave":   "brave.exe",
-                "chrome":  "chrome.exe",
-                "edge":    "msedge.exe",
+                "spotify": "Spotify.exe", "brave": "brave.exe",
+                "chrome": "chrome.exe", "edge": "msedge.exe",
             }
-            exec_name = aliases.get(target_lower,
-                                    target_lower if target_lower.endswith(".exe")
-                                    else f"{target_lower}.exe")
+            exec_name = _aliases.get(
+                target_lower,
+                target_lower if target_lower.endswith(".exe") else f"{target_lower}.exe",
+            )
             legacy_path = SystemActions._find_local_path(exec_name)
             if legacy_path:
-                logging.debug(f"Legacy path hit: {target_lower!r} → {legacy_path}")
+                logging.debug(f"open_app: legacy exe → {legacy_path}")
                 jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-                try:
-                    # Use subprocess to suppress output from launched applications
-                    subprocess.Popen(
-                        f'start "" "{legacy_path}"',
-                        shell=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW
-                    )
+                _launch_exe(legacy_path)
+                return
+
+            # 5d. Web-app map fallback (e.g. "open instagram app")
+            if target_lower in SystemActions.WEB_APPS:
+                url = SystemActions.WEB_APPS[target_lower]
+                jarvis_say(f"No local install found. Opening {target.capitalize()} in browser, Boss.", Colors.CYAN)
+                SystemActions.open_url(url, browser_name)
+                return
+
+            jarvis_say(f"Couldn't find '{target}' installed, Boss.", Colors.YELLOW)
+            return
+
+        # ── STEP 6: Target has a file extension — file-only path ─────────────
+        if has_file_ext:
+            file_result = FileOpener.find(target_lower)
+            if file_result:
+                file_path, match_count = file_result
+                if os.path.exists(file_path):
+                    disp = _display(file_path)
+                    if match_count > 1:
+                        jarvis_say(
+                            f"Found {match_count} matches. Opening the most recent: "
+                            f"{os.path.basename(file_path)}, Boss.",
+                            Colors.CYAN,
+                        )
+                    else:
+                        jarvis_say(
+                            f"Opening {os.path.basename(file_path)} "
+                            f"from {os.path.dirname(disp)}, Boss.",
+                            Colors.GREEN,
+                        )
+                    # Record in dialogue_state for follow-up
+                    try:
+                        from core.dialogue_state import dialogue_state as _ds
+                        _ds.resolved_entities["last_file"] = file_path
+                    except Exception:
+                        pass
+                    _open_file(file_path)
                     return
-                except Exception as e:
-                    logging.warning(f"Legacy launch failed for {legacy_path}: {e}")
-
-        # -- PRIORITY 4: Direct URL detection ---------------------------------
-        if SystemActions.is_url(target_lower):
-            url = SystemActions.normalize_url(target)
-            logging.debug(f"Direct URL detected: {url}")
-            SystemActions.open_url(url, browser_name)
+            # File with extension not found — do NOT fall through to browser
+            jarvis_say(
+                f"I couldn't find '{target}' on your PC, Boss. "
+                f"Make sure the file exists and JARVIS has finished indexing.",
+                Colors.YELLOW,
+            )
             return
 
-        # -- PRIORITY 5: Known web app map (already handled at PRIORITY 0) ------
-        # Kept as fallback in case force_browser bypassed the early check.
-        if target_lower in SystemActions.WEB_APPS:
-            url = SystemActions.WEB_APPS[target_lower]
-            logging.debug(f"Web app map hit (priority 5 fallback): {target_lower} → {url}")
-            SystemActions.open_url(url, browser_name)
+        # ── STEP 7: Generic "open <name>" — file-first, then app, no browser ──
+        # 7a. FileOpener (most recent match wins)
+        file_result = FileOpener.find(target_lower)
+        if file_result:
+            file_path, match_count = file_result
+            if os.path.exists(file_path):
+                disp = _display(file_path)
+                if os.path.isdir(file_path):
+                    jarvis_say(f"Opening folder '{os.path.basename(file_path)}', Boss.", Colors.GREEN)
+                elif match_count > 1:
+                    jarvis_say(
+                        f"Found {match_count} matches. Opening the most recent: "
+                        f"{os.path.basename(file_path)}, Boss.",
+                        Colors.CYAN,
+                    )
+                else:
+                    jarvis_say(
+                        f"Opening {os.path.basename(file_path)} "
+                        f"from {os.path.dirname(disp)}, Boss.",
+                        Colors.GREEN,
+                    )
+                try:
+                    from core.dialogue_state import dialogue_state as _ds
+                    _ds.resolved_entities["last_file"] = file_path
+                except Exception:
+                    pass
+                _open_file(file_path)
+                return
+
+        # 7b. LocalAppCache
+        local_path = LocalAppCache.find(target_lower)
+        if local_path:
+            logging.debug(f"open_app: LocalAppCache (generic) → {local_path}")
+            jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
+            _launch_exe(local_path)
             return
 
-        # -- PRIORITY 6: Smart domain guess ------------------------------------
-        guessed_url = f"https://{target_lower.replace(' ', '')}.com"
-        url_to_open = None
-        try:
-            resp = requests.head(guessed_url, timeout=2, allow_redirects=True)
-            if resp.status_code < 400:
-                url_to_open = guessed_url
-                logging.debug(f"Domain guess succeeded: {guessed_url} ({resp.status_code})")
-            else:
-                logging.debug(f"Domain guess returned {resp.status_code} for {guessed_url}.")
-        except Exception as e:
-            logging.debug(f"Domain guess failed for {guessed_url}: {e}")
+        # 7c. WINDOWS_APPS
+        if target_lower in SystemActions.WINDOWS_APPS:
+            win_cmd = SystemActions.WINDOWS_APPS[target_lower]
+            logging.debug(f"open_app: WINDOWS_APPS (generic) → {win_cmd}")
+            jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
+            _launch_exe(win_cmd)
+            return
 
-        # -- PRIORITY 7: Google search fallback -------------------------------
-        if url_to_open is None:
-            url_to_open = f"https://www.google.com/search?q={target_lower.replace(' ', '+')}"
-            logging.debug(f"Falling back to Google search for: {target_lower}")
-            jarvis_say("No local app found. Searching online, Boss.", Colors.YELLOW)
+        # 7d. Legacy exe scan
+        _aliases = {
+            "vs code": "Code.exe", "vscode": "Code.exe",
+            "spotify": "Spotify.exe", "brave": "brave.exe",
+            "chrome": "chrome.exe", "edge": "msedge.exe",
+        }
+        exec_name = _aliases.get(
+            target_lower,
+            target_lower if target_lower.endswith(".exe") else f"{target_lower}.exe",
+        )
+        legacy_path = SystemActions._find_local_path(exec_name)
+        if legacy_path:
+            logging.debug(f"open_app: legacy exe (generic) → {legacy_path}")
+            jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
+            _launch_exe(legacy_path)
+            return
 
-        SystemActions.open_url(url_to_open, browser_name)
+        # 7e. Nothing found locally — do NOT auto-search browser for generic names
+        jarvis_say(
+            f"I couldn't find '{target}' on your PC, Boss. "
+            f"Say 'open {target} in browser' if you want to search online.",
+            Colors.YELLOW,
+        )
 
     # # NEW: Safe application termination
     PROTECTED_PROCESSES = {"explorer.exe", "system", "winlogon.exe", "csrss.exe", "smss.exe", "wininit.exe", "lsass.exe", "services.exe"}
@@ -3831,74 +4039,77 @@ class CommandParser:
     @staticmethod
     def parse_open(command: str) -> dict:
         """Parse open/launch/start commands.
-        
+
         Returns:
             {
-                "app": str,           # cleaned target (app name or URL)
-                "browser": str|None,  # detected browser
-                "force_browser": bool,# True if "on chrome" etc. detected
-                "skip_files": bool    # True if user explicitly wants app/website
+                "app":           str,        # cleaned target (name, filename, or URL)
+                "browser":       str|None,   # detected browser name
+                "force_browser": bool,       # True if user said "in browser / on chrome"
+                "skip_files":    bool,       # True if user explicitly wants app/website
+                "want_app":      bool,       # True if user said "app" / "application"
             }
         """
         cmd = command.strip()
         cmd_lower = cmd.lower()
-        
-        # Step 1: Strip leading verb (preserve casing for URLs)
+
+        # ── Step 1: Strip leading verb (preserve casing for URLs) ─────────────
         for verb in ("open", "launch", "start"):
-            if cmd_lower.startswith(verb):
+            if cmd_lower.startswith(verb + " ") or cmd_lower == verb:
                 cmd = cmd[len(verb):].strip()
                 cmd_lower = cmd.lower()
                 break
-        
-        # Step 1.5: Detect explicit app/website keywords
-        skip_files = False
-        app_keywords = [" app", " application", " website", " site", " web app"]
-        for keyword in app_keywords:
-            if keyword in cmd_lower:
-                skip_files = True
-                # Remove the keyword from both strings
-                idx = cmd_lower.find(keyword)
-                if idx != -1:
-                    cmd_lower = cmd_lower[:idx] + cmd_lower[idx+len(keyword):]
-                    cmd = cmd[:idx] + cmd[idx+len(keyword):]
-                break
-        
-        # Step 2: Detect browser modifier
+
+        # ── Step 2: Detect browser modifier ───────────────────────────────────
         browser = None
         force_browser = False
-        
         for b in CommandParser.BROWSERS:
-            patterns = [f"on {b}", f"in {b}", f"using {b}", f"with {b}"]
-            for pattern in patterns:
+            for pattern in (f"on {b}", f"in {b}", f"using {b}", f"with {b}"):
                 if pattern in cmd_lower:
                     browser = b
                     force_browser = True
-                    skip_files = True  # Browser specified = wants web/app, not file
-                    # Remove the pattern from both cmd and cmd_lower
                     cmd_lower = cmd_lower.replace(pattern, "").strip()
                     cmd = cmd.lower().replace(pattern, "").strip()
                     break
             if browser:
                 break
-        
-        # Step 3: Clean trailing noise (only if not a URL)
+
+        # Bare "in browser" / "on browser" / "online"
+        if not force_browser:
+            for phrase in ("in browser", "on browser", "on the web", "on web", "online"):
+                if phrase in cmd_lower:
+                    force_browser = True
+                    cmd_lower = cmd_lower.replace(phrase, "").strip()
+                    cmd = cmd[:len(cmd_lower)].strip()
+                    break
+
+        # ── Step 3: Detect explicit app/website keywords ──────────────────────
+        want_app = False
+        skip_files = force_browser  # browser flag already implies skip files
+        for keyword in (" app", " application", " program", " software",
+                        " website", " site", " web app"):
+            if keyword in cmd_lower:
+                want_app = True
+                skip_files = True
+                idx = cmd_lower.find(keyword)
+                cmd_lower = (cmd_lower[:idx] + cmd_lower[idx + len(keyword):]).strip()
+                cmd = (cmd[:idx] + cmd[idx + len(keyword):]).strip()
+                break
+
+        # ── Step 4: Clean trailing noise (only if not a URL) ──────────────────
         if not SystemActions.is_url(cmd_lower):
-            for noise in ["in browser", "on browser", "on web", "online", "locally"]:
-                cmd_lower = cmd_lower.replace(noise, "")
-                cmd = cmd[:len(cmd_lower)]
-            
-            # Strip trailing " on" (but not mid-string)
+            for noise in ("locally",):
+                cmd_lower = cmd_lower.replace(noise, "").strip()
             if cmd_lower.endswith(" on"):
-                cmd_lower = cmd_lower[:-3]
-                cmd = cmd[:-3]
-        
-        app = cmd.strip()
-        
+                cmd_lower = cmd_lower[:-3].strip()
+
+        app = cmd_lower.strip()
+
         return {
-            "app": app,
-            "browser": browser,
+            "app":           app,
+            "browser":       browser,
             "force_browser": force_browser,
-            "skip_files": skip_files
+            "skip_files":    skip_files,
+            "want_app":      want_app,
         }
     
     @staticmethod
@@ -4727,7 +4938,7 @@ class ActionExecutor:
                 jarvis_say(f"I couldn't confirm the contact — {feedback}", Colors.RED)
             return
 
-        # # NEW: Voice Control — Mute/Unmute
+        # # NEW: Voice Control — Mute/Unmute JARVIS voice
         if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet"):
             mute_voice()
             print(f"JARVIS: {Colors.YELLOW}Voice muted, Boss.{Colors.END}")
@@ -4740,26 +4951,49 @@ class ActionExecutor:
             logging.debug("Voice output unmuted")
             return
 
+        # # NEW: System Audio Mute/Unmute
+        if cmd_lower in ("mute audio", "mute system", "mute sound", "mute volume"):
+            success = SystemActions.mute_volume()
+            if success:
+                jarvis_say("System audio muted, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "mute_audio", "success": True})
+            else:
+                jarvis_say("Could not mute audio, Boss.", Colors.RED)
+                JarvisLogger.log_action({"command": command, "intent": "mute_audio", "success": False})
+            return
+
+        if cmd_lower in ("unmute audio", "unmute system", "unmute sound", "unmute volume"):
+            success = SystemActions.unmute_volume()
+            if success:
+                jarvis_say("System audio unmuted, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "unmute_audio", "success": True})
+            else:
+                jarvis_say("Could not unmute audio, Boss.", Colors.RED)
+                JarvisLogger.log_action({"command": command, "intent": "unmute_audio", "success": False})
+            return
+
         # # NEW: Volume Control — Increase/Decrease
         if cmd_lower.startswith(("increase volume", "volume up", "raise volume")):
             percent = _extract_percent(cmd_lower)
-            success, _, message = SystemActions.increase_volume(percent)
+            success, new_level, message = SystemActions.increase_volume(percent)
             if success:
-                jarvis_say("Volume increased, Boss.", Colors.GREEN)
-                JarvisLogger.log_action({"command": command, "intent": "increase_volume", "percent": percent, "success": True})
+                level_str = f" — now at {new_level}%" if new_level >= 0 else ""
+                jarvis_say(f"Volume increased{level_str}, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "increase_volume", "percent": percent, "new_level": new_level, "success": True})
             else:
-                jarvis_say("Could not increase volume, Boss.", Colors.RED)
+                jarvis_say(f"Could not increase volume, Boss. {message}", Colors.RED)
                 JarvisLogger.log_action({"command": command, "intent": "increase_volume", "success": False, "error": message})
             return
 
         if cmd_lower.startswith(("decrease volume", "volume down", "lower volume", "reduce volume")):
             percent = _extract_percent(cmd_lower)
-            success, _, message = SystemActions.decrease_volume(percent)
+            success, new_level, message = SystemActions.decrease_volume(percent)
             if success:
-                jarvis_say("Volume decreased, Boss.", Colors.GREEN)
-                JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "percent": percent, "success": True})
+                level_str = f" — now at {new_level}%" if new_level >= 0 else ""
+                jarvis_say(f"Volume decreased{level_str}, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "percent": percent, "new_level": new_level, "success": True})
             else:
-                jarvis_say("Could not decrease volume, Boss.", Colors.RED)
+                jarvis_say(f"Could not decrease volume, Boss. {message}", Colors.RED)
                 JarvisLogger.log_action({"command": command, "intent": "decrease_volume", "success": False, "error": message})
             return
 
@@ -4768,13 +5002,18 @@ class ActionExecutor:
             if level:
                 success = SystemActions.set_volume(level)
                 if success:
-                    jarvis_say("Volume adjusted, Boss.", Colors.GREEN)
+                    jarvis_say(f"Volume set to {level}%, Boss.", Colors.GREEN)
                     JarvisLogger.log_action({"command": command, "intent": "set_volume", "level": level, "success": True})
                 else:
                     jarvis_say("Could not set volume, Boss.", Colors.RED)
                     JarvisLogger.log_action({"command": command, "intent": "set_volume", "success": False})
             else:
-                jarvis_say("Please specify a volume level, Boss.", Colors.YELLOW)
+                # "volume" alone — report current level
+                current = SystemActions.get_current_volume()
+                if current >= 0:
+                    jarvis_say(f"Current volume is {current}%, Boss.", Colors.CYAN)
+                else:
+                    jarvis_say("Please specify a volume level, Boss. Example: set volume 50", Colors.YELLOW)
             return
 
         # # UPDATED: Manual "Close" — intent-aware close system
@@ -4877,6 +5116,7 @@ class ActionExecutor:
             browser     = parsed["browser"]
             is_browser  = parsed["force_browser"]
             skip_files  = parsed["skip_files"]
+            want_app    = parsed["want_app"]
 
             logging.debug(f"CommandParser: {parsed}")
 
@@ -4889,9 +5129,12 @@ class ActionExecutor:
                     force_browser= is_browser,
                     browser_name = browser,
                     skip_files   = skip_files,
+                    want_app     = want_app,
                     memory       = memory,
                 )
-                jarvis_say(result["feedback"], Colors.CYAN)
+                # open_app already called jarvis_say; only speak if there's extra feedback
+                if result.get("feedback"):
+                    jarvis_say(result["feedback"], Colors.CYAN)
 
                 # HUD state
                 try:
@@ -4904,13 +5147,9 @@ class ActionExecutor:
 
             except Exception as e:
                 logging.warning(f"LauncherOrchestrator failed, falling back: {e}")
-                # Legacy fallback
-                if SystemActions.is_url(target.lower()):
-                    jarvis_say(f"Opening {SystemActions.normalize_url(target)}, Boss.", Colors.CYAN)
-                elif is_browser:
-                    jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
                 SystemActions.open_app(target, force_browser=is_browser,
-                                       browser_name=browser, skip_files=skip_files)
+                                       browser_name=browser, skip_files=skip_files,
+                                       want_app=want_app)
                 if memory:
                     memory.last_app = target
                     memory.save_memory()
@@ -5105,13 +5344,15 @@ class ActionExecutor:
                             force_browser= bool(resolved_browser),
                             browser_name = resolved_browser,
                             skip_files   = True,
+                            want_app     = True,
                             memory       = memory,
                         )
-                        jarvis_say(result["feedback"], Colors.CYAN)
+                        if result.get("feedback"):
+                            jarvis_say(result["feedback"], Colors.CYAN)
                     except Exception as e:
                         logging.warning(f"LauncherOrchestrator in execute() failed: {e}")
-                        jarvis_say(ActionExecutor.COMMAND_FEEDBACK["open"].format(app=app.capitalize()), Colors.CYAN)
-                        SystemActions.open_app(app, browser_name=resolved_browser or platform or None)
+                        SystemActions.open_app(app, browser_name=resolved_browser or platform or None,
+                                               want_app=True)
                     if memory:
                         memory.last_app = app
                         memory.save_memory()
@@ -6788,7 +7029,7 @@ class JarvisEngine:
                 "jarvis": _startup_resume_suggestion,
             })
             _startup_resume_suggestion = ""  # consume it
-        # FRIDAY vision agent — lazy-initialised on first "friday ..." command
+        # Vision agent — lazy-initialised on first "vision ..." command
         self._vision_agent = None
 
         # # NEW: Build local app cache at startup (runs once, non-blocking, silent)
@@ -6948,19 +7189,19 @@ class JarvisEngine:
         cmd_lower = command.lower().strip()
 
         # =======================================================================
-        # LAYER -0: VISION / FRIDAY INTERCEPT  ← ABSOLUTE FIRST CHECK
-        # Any command starting with "vision" or "friday" is routed directly to
+        # LAYER -0: VISION INTERCEPT  ← ABSOLUTE FIRST CHECK
+        # Any command starting with "vision" is routed directly to
         # the VISION agent and returns immediately — no JARVIS logic runs at all.
         # =======================================================================
-        _VISION_PREFIXES = ("vision ", "vision,", "friday ", "friday,")
-        _VISION_EXACT    = ("vision", "friday")
+        _VISION_PREFIXES = ("vision ", "vision,")
+        _VISION_EXACT    = ("vision",)
 
         if cmd_lower in _VISION_EXACT:
-            jarvis_say("FRIDAY is online. What should I do, Boss?", Colors.CYAN)
+            jarvis_say("Vision system online. What should I do, Boss?", Colors.CYAN)
             return
 
         if any(cmd_lower.startswith(p) for p in _VISION_PREFIXES):
-            # Strip whichever prefix was used, preserve original casing for task
+            # Strip the "vision" prefix, preserve original casing for task
             for p in _VISION_PREFIXES:
                 if cmd_lower.startswith(p):
                     task = command[len(p):].strip()
@@ -6969,7 +7210,7 @@ class JarvisEngine:
                 task = command[7:].strip()
 
             if not task:
-                jarvis_say("FRIDAY is online. What should I do, Boss?", Colors.CYAN)
+                jarvis_say("Vision system online. What should I do, Boss?", Colors.CYAN)
                 return
             try:
                 # Add vision/ subfolder to sys.path so `from vision.xxx import`
@@ -6982,11 +7223,11 @@ class JarvisEngine:
                 if self._vision_agent is None:
                     self._vision_agent = VisionAgent(voice_enabled=False)
                     self._vision_agent.start()
-                    jarvis_say("FRIDAY vision system activated.", Colors.CYAN)
+                    jarvis_say("Vision system activated.", Colors.CYAN)
                 self._vision_agent.run_task(task)
             except Exception as e:
-                jarvis_say(f"FRIDAY error: {e}", Colors.RED)
-                logging.error(f"FRIDAY dispatch error: {e}")
+                jarvis_say(f"Vision error: {e}", Colors.RED)
+                logging.error(f"Vision dispatch error: {e}")
             return
 
         # =======================================================================

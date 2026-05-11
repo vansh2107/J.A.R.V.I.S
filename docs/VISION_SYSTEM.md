@@ -1,13 +1,31 @@
 # Vision System Documentation
 
-The J.A.R.V.I.S Vision System provides real-time visual awareness, UI understanding, and desktop interaction capabilities.
+The J.A.R.V.I.S Vision System provides real-time visual awareness, UI understanding, and desktop interaction capabilities. Activate it by prefixing any command with **"vision"**.
+
+## Wake Word
+
+| Prefix | Routes to |
+|--------|-----------|
+| `vision <task>` | Vision agent — screen OCR, clicking, task automation |
+| `vision` (alone) | "Vision system online. What should I do, Boss?" |
+
+**Examples:**
+```
+vision what's on screen
+vision click the submit button
+vision open word and type hello world
+vision read this error
+vision summarize this page
+```
+
+---
 
 ## 🏗️ Architecture
 
 The system is modular, consisting of several specialized services integrated into the `VisionAgent`.
 
-### 1. Vision Agent (`agents/vision_agent.py`)
-The primary interface for the Multi-Agent Architecture. It orchestrates analysis tasks and manages the vision lifecycle.
+### 1. Vision Agent (`vision/agent.py`)
+The primary orchestrator. Routes commands to `analyze_screen()` or `run_task()` based on keywords. Lazy-initialised on first `vision ...` command — no startup cost if unused.
 
 ### 2. Screen Capture Service (`vision/screen.py`, `vision/monitor.py`)
 - **Background Monitoring**: Continuous 1s capture in a dedicated thread.
@@ -44,10 +62,29 @@ The primary interface for the Multi-Agent Architecture. It orchestrates analysis
 
 ## 📋 Example Commands
 
-- **"What's on my screen?"**: AI-powered visual description.
-- **"Read this error"**: Extracts and interprets on-screen text/popups.
-- **"Click the [Element Name]"**: Uses UI Automation or Visual Grounding to target elements.
-- **"Summarize this page"**: Combines OCR and AI to explain the active view.
+```
+vision what's on my screen
+vision read this error
+vision click the [Element Name]
+vision summarize this page
+vision open word and type hello world
+vision close that popup
+vision translate the screen
+```
+
+---
+
+## ⚙️ Configuration (`.env`)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `GROQ_API_KEY` | — | Required. Groq API key for vision + brain models |
+| `GROQ_VISION_MODEL` | `meta-llama/llama-4-scout-17b-16e-instruct` | Model for screen analysis |
+| `GROQ_BRAIN_MODEL` | `llama-3.3-70b-versatile` | Model for task planning |
+| `SCREEN_CAPTURE_INTERVAL` | `0.8` | Seconds between screen captures |
+| `MONITOR_INTERVAL` | `1.0` | Background monitor poll interval |
+| `MAX_TASK_STEPS` | `20` | Max steps before giving up on a task |
+| `WAKE_WORD` | `vision` | Prefix that routes to the Vision agent |
 
 ---
 
@@ -55,4 +92,11 @@ The primary interface for the Multi-Agent Architecture. It orchestrates analysis
 
 - **Local Processing**: OCR and UI tree scanning are performed locally.
 - **Efficient Caching**: The background monitor ensures the latest frame is always available without redundant captures.
+- **Lazy Init**: The Vision agent and screen monitor only start on the first `vision ...` command.
 - **Cleanup**: Screenshot memory is transient and automatically purged.
+
+---
+
+**See Also:**
+- [Voice + Vision Integration](VOICE_VISION_INTEGRATION.md)
+- [Architecture](ARCHITECTURE.md)

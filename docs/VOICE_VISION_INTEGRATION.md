@@ -1,6 +1,19 @@
 # Voice + Vision Integration
 
-J.A.R.V.I.S. now combines spoken language with real-time visual understanding, allowing you to interact with your desktop naturally using multimodal references.
+J.A.R.V.I.S. combines spoken language with real-time visual understanding, allowing you to interact with your desktop naturally using multimodal references. The Vision system is activated with the **"vision"** prefix.
+
+---
+
+## Wake Word
+
+Say or type `vision <task>` to route any command to the Vision agent:
+
+```
+vision click the submit button
+vision what's on screen
+vision read this error message
+vision open chrome and go to github
+```
 
 ---
 
