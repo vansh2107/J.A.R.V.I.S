@@ -1,87 +1,91 @@
 # System Architecture
 
-## Multi-Agent Orchestration Model
+## Architecture Overview
 
-JARVIS has transitioned from a monolithic layered architecture to a distributed multi-agent system coordinated by a central orchestrator and an event-driven core.
+JARVIS uses a layered architecture with an event-driven core, modular feature modules, and two specialized subsystems (VISION and FRIDAY) that intercept commands before the main pipeline.
 
 ### 🏗️ Core Infrastructure (`core/`)
 
 1. **[Event Bus](../core/event_bus.py)**: The central messaging hub.
-   - **Pub/Sub**: Agents publish events (e.g., `AppChanged`) and subscribe to topics (e.g., `UserCommandReceived`).
-   - **Thread-Safe**: Uses thread-safe queues and locks to handle parallel agent operations.
-2. **[Orchestrator](../core/orchestrator.py)**: The primary coordinator.
-   - **Lifecycle Management**: Initializes, starts, and stops all specialized agents.
-   - **Task Routing**: Receives user input, consults the **Reasoning Agent** for a plan, and dispatches tasks.
-3. **[Agent Base](../core/agent.py)**: The standard interface for all specialized units.
-4. **[Startup Orchestrator](../core/startup_orchestrator.py)**: 13-phase sequential boot pipeline.
-   - Eliminates race conditions by enforcing strict phase ordering.
+   - **Pub/Sub**: Modules publish events (e.g., `AppChanged`) and subscribe to topics (e.g., `UserCommandReceived`).
+   - **Thread-Safe**: Uses thread-safe queues and locks to handle parallel operations.
+   - **Persistent**: All events logged to `Logs/event_history.jsonl` for replay and debug.
+2. **[Startup Orchestrator](../core/startup_orchestrator.py)**: 10-stage sequential boot pipeline.
+   - Eliminates race conditions by enforcing strict stage ordering.
    - Publishes `SystemBootStarted`, `GreetingCompleted`, `BriefingCompleted`, and `StartupSequenceCompleted` events.
-5. **[Startup Guard](../core/startup_guard.py)**: Patches `jarvis_say()` during boot to defer non-critical output until the system is fully ready.
+3. **[Startup Guard](../core/startup_guard.py)**: Patches `jarvis_say()` during boot to defer non-critical output until the system is fully ready.
+4. **[Self-Healing Engine](../core/self_healing.py)**: Watchdog + RetryExecutor + ResourceGuard for autonomous recovery.
+5. **[Personality Manager](../core/personality.py)**: Adapts tone, verbosity, and humor based on ambient and emotional state.
+6. **[Emotional Intelligence](../core/emotional.py)**: Infers frustration and urgency from command patterns and failures.
+7. **[Ambient Manager](../core/ambient.py)**: Tracks presence, focus mode, and interruption sensitivity.
+8. **[Dialogue State Manager](../core/dialogue_state.py)**: Maintains conversation history, entity carry-forward, and task stack.
+9. **[Operational Manager](../core/operational.py)**: Execution tracing, agent heartbeats, and system health metrics.
 
 ---
 
-### 🤖 Component Map (Specialized Agents)
+### 🗂️ Component Map
 
 ```mermaid
 graph TD
     User([User Input]) --> Main[jarvis.py]
-    Main --> StartupOrch[Startup Orchestrator]
-    StartupOrch --> Orchestrator[Orchestrator]
+    Main --> L0A[Layer -0A: VISION intercept]
+    Main --> L0B[Layer -0B: FRIDAY intercept]
+    Main --> L1[Layer 1: Manual commands]
+    Main --> L2[Layer 2: AI routing]
 
-    subgraph Core Agents
-        Orchestrator <--> Reasoning[Reasoning Agent]
-        Orchestrator --> Action[Action Agent]
-        Orchestrator --> Voice[Voice Agent]
-        Orchestrator --> Vision[Vision Agent]
+    L0A --> VISION[VISION/agent.py]
+    L0B --> FRIDAY[FRIDAY/friday_core/agent.py]
+
+    subgraph Core Intelligence
+        L2 --> AI[Modules/ai.py IntentRouter]
+        AI --> Executor[Modules/executor.py]
+        Executor --> System[Modules/system.py]
+        Executor --> Media[Modules/media.py]
+        Executor --> Launcher[Modules/launcher.py]
     end
 
-    subgraph Background Agents
-        Orchestrator --> Context[Context Agent]
-        Orchestrator --> Memory[Memory Agent]
-        Orchestrator --> Search[Search Agent]
-        Orchestrator --> Notification[Notification Agent]
-        Orchestrator --> Proactive[Proactive Agent]
-        Orchestrator --> Workflow[Workflow Agent]
-        Orchestrator --> Security[Security Agent]
-        Orchestrator --> Testing[Testing Agent]
+    subgraph Background Services
+        CE[Modules/context_engine.py]
+        PM[Modules/persistent_memory.py]
+        PI[Modules/proactive_intelligence.py]
+        WA[Modules/whatsapp_listener.py]
     end
 
-    subgraph Modules Logic
-        Action --> Executor[modules/executor.py]
-        Action --> System[modules/system.py]
-        Reasoning --> AI[modules/ai.py]
-        Search --> SM[modules/search.py]
-        Notification --> WhatsApp[modules/whatsapp.py]
-        Context --> CE[modules/context_engine.py]
-        Memory --> PM[modules/persistent_memory.py]
-        Proactive --> PI[modules/proactive_intelligence.py]
-        Vision --> VS[vision/screen.py]
-        Vision --> VM[vision/monitor.py]
-        Vision --> VA[vision/accessibility.py]
-        Vision --> VO[vision/ocr.py]
-        Vision --> VC[vision/context.py]
+    subgraph Core Layer
+        Bus((Event Bus))
+        SH[core/self_healing.py Watchdog]
+        Ambient[core/ambient.py]
+        Emotional[core/emotional.py]
+        Personality[core/personality.py]
     end
 
-    Bus((Event Bus)) <--- Core Agents
-    Bus <--- Background Agents
+    Bus <--> CE
+    Bus <--> Ambient
+    Bus <--> Emotional
+    Bus <--> Personality
+    SH --> CE
 ```
 
-### 📋 Specialized Agents (`agents/`)
+### 📋 Module Reference
 
-| Agent | Responsibility | Underlying Modules |
-|-------|----------------|--------------------|
-| **Reasoning** | Planning & Intent | `modules/ai.py` |
-| **Vision** | Screen Awareness | `vision/` modules, `groq-vision` |
-| **Action** | Execution | `modules/executor.py`, `modules/system.py` |
-| **Voice** | Speech Output | `subprocess`, `powershell` |
-| **Context** | Awareness | `modules/context_engine.py` |
-| **Memory** | Persistence | `modules/persistent_memory.py`, `logs/memory.json` |
-| **Search** | Research | `modules/search.py` |
-| **Notification** | Monitoring | `winsdk`, `modules/whatsapp.py`, `modules/whatsapp_listener.py` |
-| **Proactive** | Anticipation | `modules/behavior.py`, `modules/proactive_intelligence.py` |
-| **Workflow** | Sequences | `modules/routine.py` |
-| **Security** | Safety | `agents/security_agent.py` |
-| **Testing** | Quality Assurance | `agents/testing_agent.py` (stub) |
+| Module | Responsibility | Key Classes |
+|--------|----------------|-------------|
+| `Modules/ai.py` | Intent routing & chat | `IntentRouter`, `ChatManager` |
+| `Modules/context_engine.py` | Real-time world model | `ContextEngine`, `ContextSnapshot` |
+| `Modules/persistent_memory.py` | Long-term memory | `PersistentMemoryEngine`, `HabitAnalyzer` |
+| `Modules/proactive_intelligence.py` | Proactive alerts | `ProactiveIntelligence` |
+| `Modules/launcher.py` | App/file/URL opening | `LauncherOrchestrator`, `IntentClassifier` |
+| `Modules/executor.py` | Command execution | `ActionExecutor` |
+| `Modules/media.py` | Media control | `MediaController` |
+| `Modules/search.py` | Search wrappers | `SearchManager` |
+| `Modules/whatsapp.py` | WhatsApp messaging | `WhatsAppMessenger` |
+| `Modules/whatsapp_listener.py` | Notification listener | `listen_notifications` |
+| `VISION/agent.py` | Vision orchestrator | `VisionAgent` |
+| `VISION/ai_brain.py` | Groq vision model | `AIBrain` |
+| `VISION/monitor.py` | Screen capture | `ScreenMonitor` |
+| `FRIDAY/friday_core/agent.py` | Mobile interface | `FridayAgent` |
+| `FRIDAY/friday_core/websocket_server.py` | WebSocket server | `FridayServer` |
+| `FRIDAY/friday_core/command_router.py` | NL → action | `CommandRouter` |
 
 ---
 
@@ -92,21 +96,17 @@ USER INPUT (keyboard or voice)
     ↓
 jarvis.py
     ↓
-orchestrator.route_task(text, context)
+Layer -0A: cmd starts with "vision " → VisionAgent.run_task()  [returns immediately]
+Layer -0B: cmd starts with "friday " → FridayAgent.run_task_sync()  [returns immediately]
     ↓
-ReasoningAgent.handle_task({action: "plan", input: text})
+Layer 1: Manual command matching (play, open, close, screenshot, etc.)
     ↓
-    ├─ Intent detection (Groq/Grok/Ollama)
-    ├─ Entity extraction
-    └─ Plan Generation (Action List)
+Layer 2: AI routing via IntentRouter.route()
+  → intent detection (Groq/xAI/Ollama)
+  → entity extraction
+  → ActionExecutor.execute()
     ↓
-Orchestrator.execute_plan(plan)
-    ↓
-Specialized Agent.handle_task(sub_task)
-    ↓
-EventBus.publish("task_completed", result)
-    ↓
-VoiceAgent.speak(response)
+VoiceAgent / jarvis_say() → Windows SAPI TTS
 ```
 
 ---
@@ -118,26 +118,21 @@ python jarvis.py
     ↓
 JarvisEngine.__init__()
   → startup_guard.install_guard()     — patches jarvis_say() to defer output
-  → orchestrator.start()              — registers all 11 agents
-  → context_engine.start()           — silent background polling begins
-  → persistent_memory.on_startup()   — loads sessions.json (silent)
-  → proactive_intelligence.start()   — starts scheduler (gated, silent)
-  → whatsapp_intelligence.monitor_loop() — starts (gated, silent)
+  → context_engine.start()            — silent background polling begins
+  → persistent_memory.on_startup()    — loads sessions.json (silent)
+  → proactive_intelligence.start()    — starts scheduler (gated, silent)
     ↓
 startup_orchestrator.run(jarvis)
-  Phase 1: Core Init          → silent
-  Phase 2: Voice Ready        → silent
-  Phase 3: Context Init       → waits for first context poll
-  Phase 4: Memory Restore     → waits for sessions.json load
-  Phase 5: Boot Greeting      → 🔊 cinematic greeting (synchronous TTS)
-  Phase 6: Startup Animation  → brief visual pause
-  Phase 7: Daily Briefing     → 🔊 weather + news + trends (once/day)
-  Phase 8: Pending Tasks      → 🔊 task reminders
-  Phase 9: Proactive          → 🔊 behavior insight + resume suggestion
-  Phase 10: Background        → YouTube watcher starts
-  Phase 11: Notifications     → WhatsApp monitor unlocked
-  Phase 12: Ambient           → proactive intelligence unlocked
-  Phase 13: Idle Listening    → 🔊 "Ready, Boss."
+  Stage 1: BOOTING       → silent core init, waits for context engine first poll
+  Stage 2: GREETING      → 🔊 cinematic greeting banner + synchronous TTS
+  Stage 3: BRIEFING      → 🔊 weather + news + trends (once/day)
+  Stage 4: TASKS         → (handled inside briefing)
+  Stage 5: CONTEXT       → 🔊 resume context ("You were coding 8h ago, Boss.")
+  Stage 6: STATS         → (handled inside briefing)
+  Stage 7: CONTENT       → 🔊 YouTube new video announcements
+  Stage 8: READY         → final readiness signal
+  Stage 9: BACKGROUND    → YouTube watcher + WhatsApp monitor start (silent)
+  Stage 10: IDLE         → main input loop begins
     ↓
 startup_guard.remove_guard()  — restores original jarvis_say()
     ↓
@@ -401,7 +396,7 @@ SystemActions.close_app(target) (AI Routed)
 
 ---
 
-## Memory Schema (`logs/memory.json`)
+## Memory Schema (`Logs/memory.json`)
 
 ```json
 {
@@ -472,11 +467,11 @@ python jarvis.py --run "play lofi"
 ```
 User: "vision open word and type hello world"
     ↓
-LAYER -0: cmd_lower.startswith("vision ") → True
+LAYER -0A: cmd_lower.startswith("vision ") → True
   task = "open word and type hello world"
     ↓
 JarvisEngine._vision_agent is None → first use:
-  from vision.agent import VisionAgent
+  from VISION.agent import VisionAgent
   _vision_agent = VisionAgent(voice_enabled=False)
   _vision_agent.start()  → ScreenMonitor.start() (1 capture/sec)
     ↓
@@ -495,9 +490,33 @@ _vision_agent.run_task("open word and type hello world")
   result.startswith("DONE:")
     _jarvis_speak("Typed hello world in Word.")
     shared_hud.update_answer("Typed hello world in Word.")
-    shared_hud.close(delay=4.0)
+```
+
+## Data Flow: FRIDAY Mobile
+
+```
+User: "friday turn on flashlight"
+    ↓
+LAYER -0B: cmd_lower.startswith("friday ") → True
+  task = "turn on flashlight"
+    ↓
+JarvisEngine._friday_agent is None → first use:
+  from FRIDAY.friday_core.agent import FridayAgent
+  _friday_agent = FridayAgent()
+  _friday_agent.start_sync()
+    → FridayServer starts on ws://0.0.0.0:8765/ws
+    ↓
+_friday_agent.run_task_sync("turn on flashlight")
+  CommandRouter.route("turn on flashlight")
+    → _route_flashlight() matches → action="flashlight_on", payload={}
+    ↓
+  FridayServer.send_command_threadsafe("flashlight_on", {})
+    → WebSocket COMMAND message → Android FRIDAY app
+    → app executes flashlight, sends RESULT { status: "ok" }
+    ↓
+  _handle_result() → _jarvis_speak("Flashlight on, Boss.")
 ```
 
 ---
 
-**Last updated:** 2026-05-10
+**Last updated:** 2026-05-12

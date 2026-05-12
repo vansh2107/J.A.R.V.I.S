@@ -6025,7 +6025,18 @@ class SchedulerEngine:
 
     @staticmethod
     def _python_path() -> str:
-        """Return the absolute path of the current Python interpreter."""
+        """
+        Return the venv Python interpreter if running inside the project venv,
+        otherwise fall back to the venv path relative to this script's directory.
+        This ensures scheduled tasks created at runtime always use the venv.
+        """
+        import os as _os
+        # Prefer the venv Python next to this script
+        _script_dir = _os.path.dirname(_os.path.abspath(__file__))
+        _venv_python = _os.path.join(_script_dir, ".venv", "Scripts", "python.exe")
+        if _os.path.exists(_venv_python):
+            return _venv_python
+        # Fallback: whatever interpreter is currently running
         return sys.executable
 
     @staticmethod
@@ -7032,6 +7043,9 @@ class JarvisEngine:
         # Vision agent — lazy-initialised on first "vision ..." command
         self._vision_agent = None
 
+        # FRIDAY agent — lazy-initialised on first "friday ..." command
+        self._friday_agent = None
+
         # # NEW: Build local app cache at startup (runs once, non-blocking, silent)
         threading.Thread(target=LocalAppCache.build, daemon=True).start()
 
@@ -7213,13 +7227,13 @@ class JarvisEngine:
                 jarvis_say("Vision system online. What should I do, Boss?", Colors.CYAN)
                 return
             try:
-                # Add vision/ subfolder to sys.path so `from vision.xxx import`
+                # Add VISION/ subfolder to sys.path so `from VISION.xxx import`
                 # resolves correctly when running jarvis.py from the project root.
                 import sys as _sys, os as _os
-                _vision_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "vision")
+                _vision_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "VISION")
                 if _vision_dir not in _sys.path:
                     _sys.path.insert(0, _vision_dir)
-                from vision.agent import VisionAgent
+                from VISION.agent import VisionAgent
                 if self._vision_agent is None:
                     self._vision_agent = VisionAgent(voice_enabled=False)
                     self._vision_agent.start()
@@ -7228,6 +7242,51 @@ class JarvisEngine:
             except Exception as e:
                 jarvis_say(f"Vision error: {e}", Colors.RED)
                 logging.error(f"Vision dispatch error: {e}")
+            return
+
+        # =======================================================================
+        # LAYER -0B: FRIDAY INTERCEPT  ← RUNS RIGHT AFTER VISION
+        # Any command starting with "friday" is routed directly to the FRIDAY
+        # agent (mobile execution) and returns immediately — no JARVIS desktop
+        # logic runs at all.
+        # =======================================================================
+        _FRIDAY_PREFIXES = ("friday ", "friday,")
+        _FRIDAY_EXACT    = ("friday",)
+
+        if cmd_lower in _FRIDAY_EXACT:
+            jarvis_say("FRIDAY online. What should I do on your phone, Boss?", Colors.CYAN)
+            return
+
+        if any(cmd_lower.startswith(p) for p in _FRIDAY_PREFIXES):
+            # Strip the "friday" prefix, preserve original casing for task
+            for p in _FRIDAY_PREFIXES:
+                if cmd_lower.startswith(p):
+                    task = command[len(p):].strip()
+                    break
+            else:
+                task = command[7:].strip()
+
+            if not task:
+                jarvis_say("FRIDAY online. What should I do on your phone, Boss?", Colors.CYAN)
+                return
+            try:
+                # Add FRIDAY/ to sys.path so friday_core package resolves correctly
+                # when running jarvis.py from the project root.
+                import sys as _sys, os as _os
+                _friday_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "FRIDAY")
+                if _friday_dir not in _sys.path:
+                    _sys.path.insert(0, _friday_dir)
+                from friday_core.agent import FridayAgent
+                if self._friday_agent is None:
+                    self._friday_agent = FridayAgent()
+                    self._friday_agent.start_sync()
+                    jarvis_say("FRIDAY system activated.", Colors.CYAN)
+                # Log the raw task before dispatch so it appears in JARVIS logs
+                logging.info(f"[FRIDAY] task={task!r}")
+                self._friday_agent.run_task_sync(task)
+            except Exception as e:
+                jarvis_say(f"FRIDAY error: {e}", Colors.RED)
+                logging.error(f"[FRIDAY] dispatch error: {e}", exc_info=True)
             return
 
         # =======================================================================

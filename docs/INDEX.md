@@ -8,14 +8,14 @@ Complete guide to all JARVIS features and technical documentation.
 
 ### System Architecture
 
-#### [Multi-Agent Architecture](../MULTI_AGENT_ARCHITECTURE.md)
-Complete overview of the distributed intelligence system, 11 agents, and orchestrator.
+#### [Architecture](ARCHITECTURE.md)
+Complete system design, data flows, and component map.
 
 ### Core Features
 
 #### Startup Orchestration
-13-phase sequential boot pipeline that eliminates race conditions between agents and background services.
-- Strict phase ordering: Core Init → Voice Ready → Context Init → Memory Restore → Boot Greeting → Startup Animation → Daily Briefing → Pending Tasks → Proactive Suggestions → Background Activation → Notification Activation → Ambient Activation → Idle Listening
+10-stage sequential boot pipeline that eliminates race conditions between modules and background services.
+- Strict stage ordering: Booting → Greeting → Briefing → Tasks → Context → Stats → Content → Ready → Background → Idle
 - Startup Guard defers non-critical `jarvis_say()` output during boot
 - Events published: `SystemBootStarted`, `GreetingCompleted`, `BriefingCompleted`, `StartupSequenceCompleted`
 - Implementation: `core/startup_orchestrator.py`, `core/startup_guard.py`
@@ -201,6 +201,18 @@ Real-time desktop awareness — understand screen content, OCR, and visual groun
 - Workflow inference from screen context
 - Screenshot memory management with auto-cleanup
 - Multi-monitor support
+- Implementation: `VISION/` folder
+
+#### [FRIDAY Mobile](FRIDAY.md)
+Control your Android phone by voice through JARVIS over Wi-Fi.
+- Flashlight, calls, SMS, volume, brightness, Wi-Fi, Bluetooth, hotspot, DND
+- Battery status from live telemetry cache (no round-trip needed)
+- Phone notification forwarding to JARVIS
+- Alarm and timer setting
+- App launching on phone
+- Media controls (play, pause, next, previous)
+- Connectivity test: `friday test`
+- Implementation: `FRIDAY/friday_core/`
 
 #### [Reply System](REPLY_SYSTEM.md)
 Send WhatsApp messages and receive intelligent reply suggestions.
@@ -378,8 +390,9 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | Task reminder | Auto after briefing + `set tasks for` | No | No |
 | YouTube subscriptions | Auto on startup + every 30 min | No | No |
 | Screenshot | `take screenshot` / `capture screen` | No | No |
-| **Vision System** | `what's on screen?` / `click ...` | Yes | Yes (Groq) |
-| **Voice + Vision** | `Click this` / `Read here` | Yes | Yes (Groq) |
+| **Vision System** | `what's on screen?` / `vision click ...` | Yes | Yes (Groq) |
+| **Voice + Vision** | `vision click this` / `vision read here` | Yes | Yes (Groq) |
+| **FRIDAY Mobile** | `friday turn on flashlight` / `friday call mom` / `friday battery` | No | No |
 | **Ambient Intelligence** | Auto (background) — presence, focus, silent adaptation | No | No |
 | Routines | `set/activate routine` | No | No |
 | Scheduling | `schedule <cmd> <day> <time>` | No | No |
@@ -432,7 +445,7 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 | [EMOTIONAL_INTELLIGENCE.md](EMOTIONAL_INTELLIGENCE.md) | Stress-aware tone and interaction adaptation |
 | [EVENT_BUS.md](EVENT_BUS.md) | Scalable, real-time asynchronous communication |
 | [EXAMPLES.md](EXAMPLES.md) | Real-world usage examples |
-| [FILE_OPENER.md](FILE_OPENER.md) | File and folder opening |
+| [FRIDAY.md](FRIDAY.md) | FRIDAY mobile subsystem — phone control over Wi-Fi |
 | [HUD.md](HUD.md) | Persistent overlay widget, state machine, stats bar, mic button |
 | [IMPLEMENTATION.md](IMPLEMENTATION.md) | Technical implementation details |
 | [INDEX.md](INDEX.md) | This file |
@@ -460,6 +473,6 @@ JARVIS: Suggested reply: "bhai aa ja 😂" — say 'send it' to confirm.
 
 ---
 
-**Last updated:** 2026-05-11  
-**Total docs:** 39 files  
+**Last updated:** 2026-05-12
+**Total docs:** 40 files
 **Coverage:** All features documented

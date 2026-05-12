@@ -1,20 +1,39 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# J.A.R.V.I.S — .gitignore
+# Covers: Python, Flutter/Dart, Android, FRIDAY subsystem, secrets, OS files
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ── Secrets — NEVER commit these ─────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.key
+*_key.txt
+secrets.json
+
 # ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.pyd
 
-# ── Distribution / packaging ──────────────────────────────────────────────────
+# ── Python packaging / distribution ──────────────────────────────────────────
 *.egg
 *.egg-info/
 dist/
 build/
 *.manifest
 *.spec
-
-# ── Installer logs ────────────────────────────────────────────────────────────
 pip-log.txt
-pip-delete-this-directory.txt
+MANIFEST
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv/
+venv/
+ENV/
+env/
+.Python
 
 # ── Testing / coverage ────────────────────────────────────────────────────────
 htmlcov/
@@ -26,66 +45,80 @@ coverage.xml
 .cache
 nosetests.xml
 pytest_cache/
-logs/test_reports/
+.pytest_cache/
 
-# ── Virtual environments ──────────────────────────────────────────────────────
-.venv/
-venv/
-ENV/
-env/
+# ── JARVIS runtime data (generated at runtime, user-specific) ─────────────────
+Logs/memory.json
+Logs/logs.json
+Logs/routines.json
+Logs/hud_position.json
+Logs/sessions.json
+Logs/sessions.json.tmp
+Logs/event_history.jsonl
+Logs/test_reports/
 
-# ── Secrets — NEVER commit these ─────────────────────────────────────────────
-.env
-.env.local
-.env.*.local
-*.key
-*_key.txt
-secrets.json
-
-# API Keys (extra safety)
-*API_KEY*
-*api_key*
-
-# ── JARVIS runtime data (user-specific, generated at runtime) ─────────────────
-# All JSON data files now live under logs/
-logs/memory.json
-logs/logs.json
-logs/routines.json
-logs/hud_position.json
-logs/sessions.json
-logs/sessions.json.tmp
-
-# ── JARVIS event + diagnostic logs ───────────────────────────────────────────
-logs/event_history.jsonl
-logs/test_reports/
-
-# ── JARVIS screenshots (captured at runtime) ──────────────────────────────────
+# ── JARVIS screenshots ────────────────────────────────────────────────────────
 screenshots/
 
-# ── VISION / FRIDAY runtime files ────────────────────────────────────────────
-*.png
-*.jpg
-*.jpeg
+# ── Vision / audio runtime files ─────────────────────────────────────────────
 temp_screen_*.png
 temp_audio_*
 *.wav
 *.mp3
 whisper_cache/
 vision_log.txt
-vision/logs/
-
-# ── Jupyter ───────────────────────────────────────────────────────────────────
-.ipynb_checkpoints
-
-# ── Editors / IDEs ────────────────────────────────────────────────────────────
-.vscode/
-.idea/
-*.kiro/
+VISION/logs/
 
 # ── Context Engine runtime ────────────────────────────────────────────────────
 context_timeline.json
 
+# ── Flutter / Dart ────────────────────────────────────────────────────────────
+FRIDAY/jarvis_mobile/build/
+FRIDAY/jarvis_mobile/.dart_tool/
+.pub-cache/
+.pub/
+
+# Generated Flutter/Android files
+FRIDAY/jarvis_mobile/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+FRIDAY/jarvis_mobile/.flutter-plugins
+FRIDAY/jarvis_mobile/.flutter-plugins-dependencies
+
+# Android build outputs
+FRIDAY/jarvis_mobile/android/.gradle/
+FRIDAY/jarvis_mobile/android/app/build/
+FRIDAY/jarvis_mobile/android/local.properties
+FRIDAY/jarvis_mobile/android/key.properties
+*.jks
+*.keystore
+
+# iOS
+FRIDAY/jarvis_mobile/ios/Pods/
+FRIDAY/jarvis_mobile/ios/.symlinks/
+FRIDAY/jarvis_mobile/ios/Flutter/Flutter.framework
+FRIDAY/jarvis_mobile/ios/Flutter/Flutter.podspec
+
+# macOS
+FRIDAY/jarvis_mobile/macos/Flutter/GeneratedPluginRegistrant.swift
+
+# ── Editors / IDEs ────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.iml
+.kiro/
+
+# ── Jupyter ───────────────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+
 # ── OS generated ──────────────────────────────────────────────────────────────
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V500
+.Trashes
+ehthumbs.db
 Thumbs.db
 desktop.ini
+
+# ── Logs (generic) ────────────────────────────────────────────────────────────
+*.log
+*.log.*

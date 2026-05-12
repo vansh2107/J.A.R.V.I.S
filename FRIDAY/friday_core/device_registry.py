@@ -39,7 +39,7 @@ class DeviceRecord:
     @property
     def is_alive(self) -> bool:
         """True if the device sent a pong within the heartbeat timeout window."""
-        from friday.config import Config
+        from friday_core.config import Config
         return (time.time() - self.last_seen) < Config.HEARTBEAT_TIMEOUT
 
     def touch(self) -> None:

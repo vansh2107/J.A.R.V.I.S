@@ -13,10 +13,10 @@ import threading
 import time
 from typing import Optional
 
-from vision.actions import ActionExecutor
-from vision.ai_brain import AIBrain
-from vision.config import Config
-from vision.monitor import ScreenMonitor
+from VISION.actions import ActionExecutor
+from VISION.ai_brain import AIBrain
+from VISION.config import Config
+from VISION.monitor import ScreenMonitor
 
 
 # Keywords that trigger screen analysis instead of task execution

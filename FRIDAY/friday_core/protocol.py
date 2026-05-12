@@ -43,11 +43,12 @@ class MessageType(str, Enum):
     RESULT      = "result"       # client → server  (command completed / failed)
 
     # ── Device info ───────────────────────────────────────────────────────────
-    DEVICE_INFO = "device_info"  # client → server  (device metadata)
-    STATUS      = "status"       # client → server  (battery, connectivity, etc.)
+    DEVICE_INFO  = "device_info"   # client → server  (device metadata)
+    STATUS       = "status"        # client → server  (battery, connectivity, etc.)
+    NOTIFICATION = "notification"  # client → server  (phone notification event)
 
     # ── Errors ────────────────────────────────────────────────────────────────
-    ERROR       = "error"        # bidirectional
+    ERROR        = "error"         # bidirectional
 
 
 # ── Result status ─────────────────────────────────────────────────────────────

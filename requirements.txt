@@ -1,36 +1,34 @@
-# JARVIS Assistant - Python Dependencies
-# Install: pip install -r requirements.txt
+# J.A.R.V.I.S — Python Dependencies
+# Install all: pip install -r requirements.txt
+# Or with venv: .venv\Scripts\pip install -r requirements.txt
 
 # ── Windows API ───────────────────────────────────────────────────────────────
 pywin32==311
 psutil==7.2.2
 
-# ── Automation ────────────────────────────────────────────────────────────────
+# ── Desktop automation ────────────────────────────────────────────────────────
 pyautogui==0.9.54
 pyperclip==1.11.0
-keyboard==0.13.5
 pygetwindow==0.0.9
 
-# ── Screen capture (Vision / FRIDAY) ─────────────────────────────────────────
+# ── Screen capture (Vision system) ───────────────────────────────────────────
 mss==10.2.0
 Pillow==12.2.0
-opencv-python==4.13.0.92
 
-# ── OCR (Vision / FRIDAY) ────────────────────────────────────────────────────
+# ── OCR (Vision system) ───────────────────────────────────────────────────────
 # Requires Tesseract-OCR installed separately:
 # https://github.com/UB-Mannheim/tesseract/wiki
 pytesseract==0.3.13
 
-# ── Windows UI Automation (Vision / FRIDAY accessibility tree) ───────────────
+# ── Windows UI Automation (Vision accessibility tree) ────────────────────────
 uiautomation==2.0.18
 
-# ── Audio control ─────────────────────────────────────────────────────────────
+# ── Audio / volume control ────────────────────────────────────────────────────
 pycaw==20251023
 comtypes==1.4.16
 
 # ── HTTP requests ─────────────────────────────────────────────────────────────
 requests==2.33.1
-httpx==0.28.1
 
 # ── Environment variables ─────────────────────────────────────────────────────
 python-dotenv==1.2.2
@@ -43,19 +41,10 @@ feedparser==6.0.11
 yt-dlp==2026.3.17
 
 # ── Windows notification listener (WhatsApp real-time detection) ──────────────
-# Primary: winrt (modern, actively maintained)
-winrt-Windows.UI.Notifications==3.2.1
-winrt-Windows.UI.Notifications.Management==3.2.1
-# Fallback: winsdk (older, kept for compatibility)
 winsdk==1.0.0b10
-
-# ── Scheduling ────────────────────────────────────────────────────────────────
-schedule==1.2.2
 
 # ── AI models ─────────────────────────────────────────────────────────────────
 groq==1.2.0
-openai==2.32.0
-google-generativeai==0.8.6
 
 # ── Voice output (TTS) ────────────────────────────────────────────────────────
 pyttsx3==2.99
@@ -65,17 +54,14 @@ SpeechRecognition==3.16.1
 faster-whisper==1.2.1
 PyAudio==0.2.14
 
-# ── Data analysis (DataAnalyzer — optional, loaded inside try/except) ─────────
+# ── Data analysis (loaded lazily inside try/except) ───────────────────────────
 numpy==2.4.4
 pandas==3.0.2
 matplotlib==3.10.3
 scikit-learn==1.6.1
 openpyxl==3.1.5
 
-# ── Web automation (browser control) ─────────────────────────────────────────
-selenium==4.43.0
-
-# ── FRIDAY WebSocket server ───────────────────────────────────────────────────
+# ── FRIDAY — WebSocket server (mobile subsystem) ─────────────────────────────
 fastapi==0.115.12
 uvicorn[standard]==0.34.3
 websockets==15.0.1

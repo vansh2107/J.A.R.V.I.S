@@ -3,20 +3,19 @@ Configuration loader for VISION system.
 Reads all settings from .env file.
 
 When integrated into JARVIS (run from project root), loads the root .env.
-When run standalone from vision/ folder, loads vision/.env as fallback.
+When run standalone from VISION/ folder, loads VISION/.env as fallback.
 """
 
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-# Try root .env first (JARVIS integration), then vision/.env (standalone)
-_this_dir = Path(__file__).resolve().parent          # vision/vision/
-_vision_dir = _this_dir.parent                       # vision/
-_root_dir = _vision_dir.parent                       # project root
+# Try root .env first (JARVIS integration), then VISION/.env (standalone)
+_this_dir = Path(__file__).resolve().parent          # VISION/
+_root_dir = _this_dir.parent                         # project root
 
 _root_env = _root_dir / ".env"
-_vision_env = _vision_dir / ".env"
+_vision_env = _this_dir / ".env"
 
 if _root_env.exists():
     load_dotenv(_root_env)

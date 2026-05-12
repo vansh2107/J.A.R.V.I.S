@@ -10,7 +10,7 @@ from typing import Optional
 
 from groq import Groq
 
-from vision.config import Config
+from VISION.config import Config
 
 
 # System prompt that defines how the AI reasons about screen actions
