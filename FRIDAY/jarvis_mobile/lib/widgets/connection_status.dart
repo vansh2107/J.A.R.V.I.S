@@ -3,7 +3,7 @@
 /// Small status indicator that reflects the WebSocket connection state.
 
 import 'package:flutter/material.dart';
-import '../services/friday_connection.dart';
+import '../websocket/friday_connection.dart';
 
 class ConnectionStatusWidget extends StatelessWidget {
   const ConnectionStatusWidget({super.key, required this.state});

@@ -27,8 +27,9 @@ import 'package:battery_plus/battery_plus.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 
-import 'friday_connection.dart';
-import 'friday_protocol.dart';
+import '../services/native_device_service.dart';
+import '../websocket/friday_connection.dart';
+import '../websocket/friday_protocol.dart';
 
 class TelemetryService {
   TelemetryService({
@@ -102,27 +103,48 @@ class TelemetryService {
       debugPrint('[FRIDAY] Battery read error: $e');
     }
 
-    // Connectivity
+    // Connectivity (Flutter)
     String wifiSsid     = '';
     bool   wifiConnected = false;
     try {
       final results = await _connectivity.checkConnectivity();
       wifiConnected = results.contains(ConnectivityResult.wifi);
-      // SSID requires location permission on Android — skip for now,
-      // just report connected/disconnected state
       wifiSsid = wifiConnected ? 'connected' : '';
     } catch (e) {
       debugPrint('[FRIDAY] Connectivity read error: $e');
     }
 
+    // Native radio details (Wi‑Fi enabled flag, Bluetooth state)
+    bool? wifiEnabledNative;
+    bool? bluetoothEnabled;
+    try {
+      final snap = await NativeDeviceService.connectivitySnapshot();
+      final wifi = snap['wifi'] as Map<Object?, Object?>?;
+      final bt = snap['bluetooth'] as Map<Object?, Object?>?;
+      if (wifi != null) {
+        wifiEnabledNative = wifi['wifi_enabled'] as bool?;
+        final transport = wifi['wifi_transport_connected'] as bool?;
+        if (transport != null && wifiConnected != transport) {
+          wifiConnected = transport;
+        }
+      }
+      if (bt != null) {
+        bluetoothEnabled = bt['enabled'] as bool?;
+      }
+    } catch (e) {
+      debugPrint('[FRIDAY] Native connectivity snapshot error: $e');
+    }
+
     return {
-      'battery_pct':    batteryPct,
-      'is_charging':    isCharging,
-      'wifi_ssid':      wifiSsid,
-      'wifi_connected': wifiConnected,
-      'device_name':    deviceName,
-      'platform':       'android',
-      'app_version':    appVersion,
+      'battery_pct':            batteryPct,
+      'is_charging':            isCharging,
+      'wifi_ssid':              wifiSsid,
+      'wifi_connected':         wifiConnected,
+      'wifi_enabled_native':    wifiEnabledNative,
+      'bluetooth_enabled':      bluetoothEnabled,
+      'device_name':            deviceName,
+      'platform':               'android',
+      'app_version':            appVersion,
     };
   }
 

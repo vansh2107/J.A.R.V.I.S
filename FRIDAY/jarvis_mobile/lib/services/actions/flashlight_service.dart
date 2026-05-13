@@ -19,25 +19,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-// ── ActionResult ──────────────────────────────────────────────────────────────
-
-class ActionResult {
-  const ActionResult({required this.status, required this.message});
-
-  final String status;   // "ok" | "failed" | "denied"
-  final String message;
-
-  bool get isOk     => status == 'ok';
-  bool get isFailed => status == 'failed';
-  bool get isDenied => status == 'denied';
-
-  static ActionResult ok(String message)     => ActionResult(status: 'ok',     message: message);
-  static ActionResult failed(String message) => ActionResult(status: 'failed', message: message);
-  static ActionResult denied(String message) => ActionResult(status: 'denied', message: message);
-
-  @override
-  String toString() => 'ActionResult($status: $message)';
-}
+import '../../actions/action_result.dart';
 
 // ── FlashlightService ─────────────────────────────────────────────────────────
 

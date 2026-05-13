@@ -10,11 +10,11 @@
 
 import 'package:flutter/material.dart';
 
-import 'services/command_handler.dart';
-import 'services/friday_connection.dart';
+import 'handlers/command_handler.dart';
+import 'websocket/friday_connection.dart';
 import 'services/actions/flashlight_service.dart';
-import 'services/telemetry_service.dart';
-import 'services/notifications/notification_service.dart';
+import 'telemetry/telemetry_service.dart';
+import 'notifications/notification_service.dart';
 import 'widgets/connection_status.dart';
 
 // ── Server config ─────────────────────────────────────────────────────────────
@@ -118,7 +118,8 @@ class _FridayHomeState extends State<FridayHome> {
       final action  = payload['action'] as String? ?? '?';
       _addLog('← COMMAND: $action', const Color(0xFF00AAFF));
       CommandHandler.handle(
-        msg, _conn, context,
+        msg,
+        _conn,
         logCallback: _addLog,
       );
     };

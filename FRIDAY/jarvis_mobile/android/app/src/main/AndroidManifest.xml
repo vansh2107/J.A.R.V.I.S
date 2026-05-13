@@ -1,39 +1,55 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Network access for WebSocket connection to JARVIS desktop -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
     <uses-permission android:name="android.permission.INTERNET"/>
 
-    <!-- Camera permission required by Android to access the torch/flashlight -->
     <uses-permission android:name="android.permission.CAMERA"/>
 
-    <!-- Phone calling permissions -->
-    <!-- CALL_PHONE: allows directly initiating a call without user confirmation.
-         This is a DANGEROUS permission — Android will show a runtime dialog.
-         Without it, we fall back to ACTION_DIAL (opens dialer, user taps call). -->
     <uses-permission android:name="android.permission.CALL_PHONE"/>
 
-    <!-- READ_CONTACTS: allows searching device contacts by name.
-         Used to resolve "call mom" → phone number.
-         Also a DANGEROUS permission — runtime dialog. -->
     <uses-permission android:name="android.permission.READ_CONTACTS"/>
 
-    <!-- QUERY_ALL_PACKAGES: required on Android 11+ to check whether a specific
-         app is installed before launching it. Without this, canLaunch() always
-         returns false for arbitrary package names. -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission"
-        xmlns:tools="http://schemas.android.com/tools"/>
+    <!-- Volume / media routing -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
 
-    <!-- Notification listener — grants access to all status bar notifications.
-         NOTE: This is a SPECIAL permission. It cannot be granted at runtime.
-         The user must manually enable it in:
-         Settings → Apps → Special app access → Notification access → FRIDAY -->
-    <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-        tools:ignore="ProtectedPermissions"
-        xmlns:tools="http://schemas.android.com/tools"/>
+    <!-- Wi‑Fi -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
 
-    <!-- Declare flashlight hardware feature (not required, marks it as optional) -->
+    <!-- Bluetooth (API 31+ vs legacy) -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30"/>
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30"/>
+
+    <!-- Location (last-known fix for location_share) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+
+    <!-- SMS composer / telephony intents -->
+    <uses-permission android:name="android.permission.SEND_SMS"/>
+
+    <!-- Open default clock UI for alarms (implicit intent visibility on Android 11+) -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+
+    <!-- Do Not Disturb / interruption filter -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+
+    <!-- Package visibility (launch intents) -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission"/>
+
+    <!-- Notification listener -->
+    <uses-permission
+        android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+        tools:ignore="ProtectedPermissions"/>
+
     <uses-feature android:name="android.hardware.camera.flash" android:required="false"/>
-    <uses-feature android:name="android.hardware.camera"       android:required="false"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+
     <application
         android:label="jarvis_mobile"
         android:name="${applicationName}"
@@ -57,11 +73,6 @@
             </intent-filter>
         </activity>
 
-        <!-- FRIDAY Notification Listener Service
-             Receives all status bar notifications and forwards them to Flutter.
-             android:exported="false" — only the system can bind to this service.
-             The intent-filter with BIND_NOTIFICATION_LISTENER_SERVICE is required
-             for Android to recognise this as a notification listener. -->
         <service
             android:name=".FridayNotificationService"
             android:exported="false"
@@ -76,12 +87,12 @@
             android:name="flutterEmbedding"
             android:value="2" />
     </application>
+
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
-        <!-- Required on Android 11+ to query the dialer app -->
         <intent>
             <action android:name="android.intent.action.DIAL"/>
             <data android:scheme="tel"/>
@@ -89,6 +100,16 @@
         <intent>
             <action android:name="android.intent.action.CALL"/>
             <data android:scheme="tel"/>
+        </intent>
+        <!-- WhatsApp web redirect -->
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SET_TIMER" />
         </intent>
     </queries>
 </manifest>

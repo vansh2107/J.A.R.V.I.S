@@ -359,12 +359,21 @@ class FridayServer:
             "platform":    device.platform,
             "app_version": device.app_version,
         })
-        _banner(
-            f"TELEMETRY  device={device.device_name}  "
-            f"battery={snap.battery_pct}%  "
-            f"charging={snap.is_charging}  "
-            f"wifi={snap.wifi_ssid or 'off'}"
-        )
+        if Config.TELEMETRY_BANNER:
+            _banner(
+                f"TELEMETRY  device={device.device_name}  "
+                f"battery={snap.battery_pct}%  "
+                f"charging={snap.is_charging}  "
+                f"wifi={snap.wifi_ssid or 'off'}"
+            )
+        else:
+            log.debug(
+                "TELEMETRY  device=%s  battery=%d%%  charging=%s  wifi=%s",
+                device.device_name,
+                snap.battery_pct,
+                snap.is_charging,
+                snap.wifi_ssid or "off",
+            )
         self._publish_event("FridayDeviceStatus", {
             "device_id": device.device_id,
             **payload,

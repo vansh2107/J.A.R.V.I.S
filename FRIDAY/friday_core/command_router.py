@@ -25,19 +25,23 @@ Canonical action reference (sent to Flutter app)
   volume_down           { steps: int }
   volume_mute           {}
   volume_unmute         {}
+  volume_set            { level: int (0-100) }
   brightness_set        { level: int (0-100) }
   brightness_up         {}
   brightness_down       {}
-  wifi_on / wifi_off / wifi_toggle
-  bluetooth_on / bluetooth_off / bluetooth_toggle
-  hotspot_on / hotspot_off / hotspot_toggle
+  brightness_auto_on / brightness_auto_off / brightness_auto_toggle
+  wifi_on / wifi_off / wifi_toggle / wifi_status
+  bluetooth_on / bluetooth_off / bluetooth_toggle / bluetooth_status
+  hotspot_on / hotspot_off / hotspot_toggle / hotspot_status
   dnd_on / dnd_off / dnd_toggle
   screenshot            {}
   open_app              { name: str }
   alarm_set             { time: str, label: str }
+  alarm_cancel          {}
   timer_set             { duration_seconds: int }
   battery_status        {}
-  media_play / media_pause / media_next / media_previous
+  media_play / media_pause / media_stop / media_next / media_previous
+  whatsapp_contact      { contact: str, message: str }
   location_share        { contact: str }
 """
 
@@ -102,6 +106,11 @@ def _state(text: str) -> str:
         return "on"
     if _match(r"\b(turn off|disable|switch off|deactivate|stop)\b", text):
         return "off"
+    # Voice shorthand: "bluetooth on", "wifi off", "hotspot on" (no "turn on" prefix)
+    if _match(r"(?:^|\s)\bon\s*$", text):
+        return "on"
+    if _match(r"(?:^|\s)\boff\s*$", text):
+        return "off"
     return "toggle"
 
 
@@ -149,6 +158,15 @@ def _route_volume(text: str) -> tuple[str, dict] | None:
         return _make("volume_unmute")
     if _match(r"\b(mute|silence)\b", text):
         return _make("volume_mute")
+    m_level = _match(
+        r"\b(?:set\s+)?volume\s+to\s+(\d+)\s*(?:%|percent)?\b",
+        text,
+    )
+    if m_level:
+        return _make(
+            "volume_set",
+            {"level": min(100, max(0, int(m_level.group(1))))},
+        )
     m_steps = _match(r"(\d+)\s*(?:step|level|notch|percent|%)?", text)
     steps = int(m_steps.group(1)) if m_steps else 1
     if _match(r"\b(up|increase|raise|louder|higher)\b", text):
@@ -157,7 +175,16 @@ def _route_volume(text: str) -> tuple[str, dict] | None:
 
 
 def _route_brightness(text: str) -> tuple[str, dict] | None:
-    if not _match(r"\bbrightness\b", text):
+    has_brightness_word = _match(r"\bbrightness\b", text)
+    auto_phrase = _match(
+        r"\b(auto\s+brightness|adaptive\s+brightness|brightness\s+auto)\b",
+        text,
+    )
+    if auto_phrase or (
+        has_brightness_word and _match(r"\b(auto|adaptive)\b", text)
+    ):
+        return _make(f"brightness_auto_{_state(text)}")
+    if not has_brightness_word:
         return None
     m = _match(r"(\d+)\s*(?:%|percent)?", text)
     if m:
@@ -170,18 +197,24 @@ def _route_brightness(text: str) -> tuple[str, dict] | None:
 def _route_wifi(text: str) -> tuple[str, dict] | None:
     if not _match(r"\bwi-?fi\b", text):
         return None
+    if _match(r"\bstatus\b", text):
+        return _make("wifi_status")
     return _make(f"wifi_{_state(text)}")
 
 
 def _route_bluetooth(text: str) -> tuple[str, dict] | None:
     if not _match(r"\bbluetooth\b", text):
         return None
+    if _match(r"\bstatus\b", text):
+        return _make("bluetooth_status")
     return _make(f"bluetooth_{_state(text)}")
 
 
 def _route_hotspot(text: str) -> tuple[str, dict] | None:
     if not _match(r"\b(hotspot|tethering)\b", text):
         return None
+    if _match(r"\bstatus\b", text):
+        return _make("hotspot_status")
     return _make(f"hotspot_{_state(text)}")
 
 
@@ -202,6 +235,15 @@ def _route_open_app(text: str) -> tuple[str, dict] | None:
     if not m:
         return None
     return _make("open_app", {"name": m.group(1).strip()})
+
+
+def _route_alarm_cancel(text: str) -> tuple[str, dict] | None:
+    if not _match(
+        r"\b(cancel|delete|remove|turn\s+off)\s+(?:the\s+)?alarm\b",
+        text,
+    ):
+        return None
+    return _make("alarm_cancel")
 
 
 def _route_alarm(text: str) -> tuple[str, dict] | None:
@@ -242,11 +284,30 @@ def _route_test(text: str) -> tuple[str, dict] | None:
         return None
     return _make("test", {"message": "Hello from JARVIS"})
 
+def _route_whatsapp_contact(text: str) -> tuple[str, dict] | None:
+    m = _match(
+        r"\bwhatsapp\s+(?:contact|message|chat)\s+(?:with\s+)?(.+)",
+        text,
+    )
+    if not m:
+        return None
+    tail = m.group(1).strip().rstrip(".,")
+    msg_m = _match(r"(.+?)\s+(?:saying|with\s+text|:)\s+(.+)$", tail)
+    if msg_m:
+        return _make(
+            "whatsapp_contact",
+            {"contact": msg_m.group(1).strip(), "message": msg_m.group(2).strip()},
+        )
+    return _make("whatsapp_contact", {"contact": tail, "message": ""})
+
+
 def _route_media(text: str) -> tuple[str, dict] | None:
     if _match(r"\b(play|resume)\b", text):
         return _make("media_play")
-    if _match(r"\b(pause|stop)\b", text):
+    if _match(r"\bpause\b", text):
         return _make("media_pause")
+    if _match(r"\bstop\b", text):
+        return _make("media_stop")
     if _match(r"\b(next|skip)\b", text):
         return _make("media_next")
     if _match(r"\b(previous|prev|back)\b", text):
@@ -261,6 +322,7 @@ _HANDLERS: list[tuple[str, Any]] = [
     ("flashlight",  _route_flashlight),
     ("call",        _route_call),
     ("sms",         _route_sms),
+    ("whatsapp",    _route_whatsapp_contact),
     ("volume",      _route_volume),
     ("brightness",  _route_brightness),
     ("wifi",        _route_wifi),
@@ -269,6 +331,7 @@ _HANDLERS: list[tuple[str, Any]] = [
     ("dnd",         _route_dnd),
     ("screenshot",  _route_screenshot),
     ("open_app",    _route_open_app),
+    ("alarm_cancel", _route_alarm_cancel),
     ("alarm",       _route_alarm),
     ("timer",       _route_timer),
     ("battery",     _route_battery),

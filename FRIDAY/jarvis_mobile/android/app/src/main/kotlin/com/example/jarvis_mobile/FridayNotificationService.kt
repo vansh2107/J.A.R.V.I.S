@@ -52,7 +52,7 @@ class FridayNotificationService : NotificationListenerService() {
          * Open the system Notification Access settings screen.
          */
         fun openPermissionSettings(context: Context) {
-            val intent = Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+            val intent = Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }

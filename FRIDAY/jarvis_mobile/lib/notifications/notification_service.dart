@@ -24,8 +24,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../friday_connection.dart';
-import '../friday_protocol.dart';
+import '../websocket/friday_connection.dart';
+import '../websocket/friday_protocol.dart';
 import 'notification_filter.dart';
 import 'notification_model.dart';
 

@@ -26,7 +26,7 @@ import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'flashlight_service.dart';   // re-uses ActionResult
+import '../../actions/action_result.dart';
 
 // ── Contact resolver ──────────────────────────────────────────────────────────
 

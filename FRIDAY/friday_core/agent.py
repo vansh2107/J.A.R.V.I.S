@@ -318,25 +318,33 @@ class FridayAgent:
         # calls / messages
         "call":               "Calling {contact} now, Boss.",
         "sms":                "Message sent to {contact}, Boss.",
+        "whatsapp_contact":   "WhatsApp updated for {contact}, Boss.",
         # volume
         "volume_up":          "Volume up.",
         "volume_down":        "Volume down.",
         "volume_mute":        "Phone muted, Boss.",
         "volume_unmute":      "Phone unmuted, Boss.",
+        "volume_set":         "Volume set, Boss.",
         # brightness
         "brightness_set":     "Brightness set to {level} percent.",
         "brightness_up":      "Brightness increased.",
         "brightness_down":    "Brightness decreased.",
+        "brightness_auto_on": "Adaptive brightness on, Boss.",
+        "brightness_auto_off": "Adaptive brightness off, Boss.",
+        "brightness_auto_toggle": "Adaptive brightness toggled, Boss.",
         # connectivity
         "wifi_on":            "Wi-Fi on, Boss.",
         "wifi_off":           "Wi-Fi off, Boss.",
         "wifi_toggle":        "Wi-Fi toggled, Boss.",
+        "wifi_status":        "{device_reply}",
         "bluetooth_on":       "Bluetooth on, Boss.",
         "bluetooth_off":      "Bluetooth off, Boss.",
         "bluetooth_toggle":   "Bluetooth toggled, Boss.",
+        "bluetooth_status":   "{device_reply}",
         "hotspot_on":         "Hotspot on, Boss.",
         "hotspot_off":        "Hotspot off, Boss.",
         "hotspot_toggle":     "Hotspot toggled, Boss.",
+        "hotspot_status":     "{device_reply}",
         # DND
         "dnd_on":             "Do Not Disturb on, Boss.",
         "dnd_off":            "Do Not Disturb off, Boss.",
@@ -345,12 +353,14 @@ class FridayAgent:
         "screenshot":         "Screenshot taken on your phone, Boss.",
         "open_app":           "Opening {name} on your phone.",
         "alarm_set":          "Alarm set for {time}, Boss.",
+        "alarm_cancel":       "{device_reply}",
         "timer_set":          "Timer started, Boss.",
-        "battery_status":     "{message}",
+        "battery_status":     "{device_reply}",
         "location_share":     "Location shared with {contact}, Boss.",
         # media
         "media_play":         "Playing.",
         "media_pause":        "Paused.",
+        "media_stop":         "Stopped playback.",
         "media_next":         "Next track.",
         "media_previous":     "Previous track.",
         # test
@@ -363,8 +373,8 @@ class FridayAgent:
         if not template:
             return device_msg or f"{action.replace('_', ' ')} done, Boss."
         try:
-            # Merge device_msg into payload so {message} resolves
-            return template.format(message=device_msg, **payload)
+            # device_msg must not use key "message" — command payloads (e.g. sms) include "message".
+            return template.format(device_reply=device_msg, **payload)
         except KeyError:
             return device_msg or template
 

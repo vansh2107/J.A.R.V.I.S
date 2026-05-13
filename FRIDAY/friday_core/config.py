@@ -49,6 +49,9 @@ class Config:
     RECONNECT_DELAY:    float = float(os.getenv("FRIDAY_RECONNECT_DELAY",    "3.0"))
     MAX_RECONNECT_TRIES: int  = int(os.getenv("FRIDAY_MAX_RECONNECT_TRIES",  "10"))
 
+    # If true, every STATUS/telemetry frame is printed to the JARVIS terminal (very noisy).
+    TELEMETRY_BANNER: bool = os.getenv("FRIDAY_TELEMETRY_BANNER", "").lower() in ("1", "true", "yes")
+
     # Logging
     LOG_DIR: Path = _root_dir / "logs"
 

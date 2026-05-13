@@ -23,7 +23,8 @@ import 'package:android_intent_plus/flag.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import 'flashlight_service.dart';   // re-uses ActionResult
+import '../../actions/action_result.dart';
+import '../native_device_service.dart';
 
 // ── App alias map ─────────────────────────────────────────────────────────────
 
@@ -42,7 +43,9 @@ class AppAliasMap {
     'snapchat':           'com.snapchat.android',
     'snap':               'com.snapchat.android',
     'twitter':            'com.twitter.android',
-    'x':                  'com.twitter.android',
+    // 'x' alone removed — it hijacks queries like "crex" via q.contains("x").
+    'twitter x':          'com.twitter.android',
+    'x app':              'com.twitter.android',
     'facebook':           'com.facebook.katana',
     'fb':                 'com.facebook.katana',
     'messenger':          'com.facebook.orca',
@@ -81,6 +84,11 @@ class AppAliasMap {
     'mx player':          'com.mxtech.videoplayer.ad',
     'vlc':                'org.videolan.vlc',
     'twitch':             'tv.twitch.android.app',
+
+    // ── Sports / scores ────────────────────────────────────────────────────
+    'crex':               'in.cricketexchange.app.cricketexchange',
+    'cricket exchange':   'in.cricketexchange.app.cricketexchange',
+    'cricketexchange':    'in.cricketexchange.app.cricketexchange',
 
     // ── Music ─────────────────────────────────────────────────────────────
     'gaana':              'com.gaana',
@@ -200,16 +208,21 @@ class AppResolver {
     final exact = AppAliasMap.resolve(q);
     if (exact != null) return exact;
 
-    // 2. Starts-with
+    // 2. Starts-with (avoid 1-char keys: "crex".startsWith("c") must not match)
     for (final entry in AppAliasMap.all.entries) {
-      if (entry.key.startsWith(q) || q.startsWith(entry.key)) {
+      if (entry.key.length == 1) continue;
+      if (entry.key.startsWith(q) || (q.startsWith(entry.key) && entry.key.length >= 2)) {
         return entry.value;
       }
     }
 
-    // 3. Contains
+    // 3. Contains — never use q.contains(shortKey): "crex" falsely contained "x", "yt", "fb".
+    const minToken = 3;
     for (final entry in AppAliasMap.all.entries) {
-      if (entry.key.contains(q) || q.contains(entry.key)) {
+      if (entry.key.contains(q)) {
+        return entry.value;
+      }
+      if (entry.key.length >= minToken && q.contains(entry.key)) {
         return entry.value;
       }
     }
@@ -236,8 +249,9 @@ class AppLauncherService {
       return ActionResult.failed('No app name provided.');
     }
 
-    // Resolve to package ID
-    final packageId = AppResolver.resolve(appName);
+    // Resolve to package ID (aliases → installed launcher apps)
+    String? packageId = AppResolver.resolve(appName);
+    packageId ??= await _resolveInstalled(appName);
     if (packageId == null) {
       debugPrint('[FRIDAY] No package found for "$appName"');
       return ActionResult.failed(
@@ -248,15 +262,21 @@ class AppLauncherService {
 
     debugPrint('[FRIDAY] Resolved "$appName" → $packageId');
 
-    // Launch via android_intent_plus
+    // Prefer native launch intent — reliable across OEMs vs android_intent_plus action strings.
+    final native = await NativeDeviceService.launchPackage(packageId);
+    if (native['ok'] == true) {
+      debugPrint('[FRIDAY] Launched $packageId (native)');
+      return ActionResult.ok('Opening $appName.');
+    }
+
     try {
       final intent = AndroidIntent(
-        action:  'action_main',
+        action:  'android.intent.action.MAIN',
         package: packageId,
         flags:   [Flag.FLAG_ACTIVITY_NEW_TASK],
       );
       await intent.launch();
-      debugPrint('[FRIDAY] Launched $packageId');
+      debugPrint('[FRIDAY] Launched $packageId (android_intent fallback)');
       return ActionResult.ok('Opening $appName.');
     } on PlatformException catch (e) {
       // ActivityNotFoundException — app not installed
@@ -274,5 +294,14 @@ class AppLauncherService {
       debugPrint('[FRIDAY] Launch error: $e');
       return ActionResult.failed('Launch error: $e');
     }
+  }
+
+  /// Uses PackageManager query from Kotlin when aliases miss (dynamic installs).
+  static Future<String?> _resolveInstalled(String query) async {
+    final m = await NativeDeviceService.resolveLaunchableApp(query);
+    if (m['ok'] == true && m['package'] is String) {
+      return m['package'] as String;
+    }
+    return null;
   }
 }
