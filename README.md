@@ -1,283 +1,176 @@
-# J.A.R.V.I.S.
+# J.A.R.V.I.S. Cognitive Ecosystem
 
-> **J**ust **A** **R**ather **V**ersatile **I**nterface **S**ystem — a modular AI assistant that understands your environment, remembers your workflows, executes commands, and automates your daily life.
+> **J**ust **A** **R**ather **V**ersatile **I**nterface **S**ystem
 
----
+## Introduction
 
-## Quick Start
+J.A.R.V.I.S. is a production-grade, distributed AI cognitive architecture. Far beyond a simple conversational chatbot, it is an asynchronous, multi-agent ecosystem designed to observe, learn, and orchestrate across both desktop and mobile environments. 
 
-```bash
-pip install -r requirements.txt
-cp .env.example .env        # add your API keys
-python jarvis.py            # main entry point
-```
+Rather than relying entirely on slow, expensive LLM inferences, J.A.R.V.I.S. utilizes a hybrid execution pipeline. It leverages localized deterministic heuristics for rapid system control, while utilizing advanced AI models (Groq, xAI) for contextual extraction, visual perception, and dynamic response generation. 
 
-**OS:** Windows 10/11 · **Python:** 3.10+
-
----
-
-## API Keys (`.env`)
-
-```bash
-XAI_API_KEY=your_key_here       # Required — Groq (gsk_...) or xAI (xai-...)
-SERPER_API_KEY=your_key_here    # Recommended — real-time search (serper.dev)
-NEWS_API_KEY=your_key_here      # Optional — news headlines fallback (newsapi.org)
-GROQ_API_KEY=your_key_here      # Required for VISION commands (gsk_...)
-```
-
-> YouTube subscriptions use RSS feeds — no API key needed.
+Through its universal `EventBus`, isolated subsystems—such as **VISION** (Desktop Perception), **FRIDAY** (Mobile Companion), and the **Operational Memory Engine**—communicate asynchronously. This allows J.A.R.V.I.S. to silently map your habits, infer your presence, self-heal during network failures, and proactively execute automation workflows without requiring manual invocation.
 
 ---
 
 ## Features
 
-| Feature | One-line description | Docs |
-|---------|----------------------|------|
-| 🚀 Startup Orchestration | 10-stage sequential boot — cinematic greeting, briefing, context restore, background activation | — |
-| 💬 Dialogue Continuity | Persistent multi-turn dialogue, reference resolution (`it`, `this`, `that`), task stacking | [CONVERSATIONAL_CONTINUITY.md](Docs/CONVERSATIONAL_CONTINUITY.md) |
-| 🌍 Context Engine | Real-time world model — tracks active app, workflow, media, system state, resolves vague commands | [CONTEXT_ENGINE.md](Docs/CONTEXT_ENGINE.md) |
-| 🧠 Persistent Memory | Long-term session memory — remembers workflows, habits, projects, restores sessions across restarts | [PERSISTENT_MEMORY.md](Docs/PERSISTENT_MEMORY.md) |
-| ⚡ Proactive Intelligence | Attention-aware assistant — break reminders, focus tracking, music hints, system warnings | [PROACTIVE_INTELLIGENCE.md](Docs/PROACTIVE_INTELLIGENCE.md) |
-| 🎵 Media & App Controls | Play music, open/close apps and browser tabs, control playback | [MEDIA_CONTROLS.md](Docs/MEDIA_CONTROLS.md) |
-| 📁 File & Folder Opening | Open any file or folder by name — fuzzy search across your whole system | [FILE_OPENER.md](Docs/FILE_OPENER.md) |
-| 🔍 Query Automation | AI answers + auto-opens the right platform (Google, CREX, Maps, etc.) | [QUERY_AUTOMATION.md](Docs/QUERY_AUTOMATION.md) |
-| 🌐 Translation | Translate between 60+ languages, auto-detects source, no API key | [TRANSLATION.md](Docs/TRANSLATION.md) |
-| 📊 Data Analysis | Load CSV/Excel, get stats, generate a chart, predict next value | [DATA_ANALYSIS.md](Docs/DATA_ANALYSIS.md) |
-| 💬 WhatsApp Messaging | Send messages by voice and receive AI-suggested replies for incoming ones | [REPLY_SYSTEM.md](Docs/REPLY_SYSTEM.md) |
-| 👁️ Vision System | Real-time desktop awareness — understand screen content, OCR, and visual grounding | [VISION_SYSTEM.md](Docs/VISION_SYSTEM.md) |
-| 📱 FRIDAY Mobile | Control your Android phone by voice — flashlight, calls, volume, Wi-Fi, battery, and more | [FRIDAY.md](Docs/FRIDAY.md) |
-| 🔄 Routines | Create named multi-step command sequences and run them in one word | [ROUTINES.md](Docs/ROUTINES.md) |
-| ⏰ Scheduling | Schedule any command via Windows Task Scheduler — JARVIS doesn't need to stay open | [SCHEDULING.md](Docs/SCHEDULING.md) |
-| 🌅 Daily Briefing | Weather, news, and trending topics spoken once on first launch of the day | [DAILY_BRIEFING.md](Docs/DAILY_BRIEFING.md) |
-| 📺 YouTube Subscriptions | Detects new uploads from your channels via RSS — no API key, no quota | [YOUTUBE_SUBSCRIPTIONS.md](Docs/YOUTUBE_SUBSCRIPTIONS.md) |
-| 📋 Behavior Tracking | Tracks your start/sleep times, app habits, and gives contextual feedback | [BEHAVIOR_TRACKING.md](Docs/BEHAVIOR_TRACKING.md) |
-| 💡 Suggestion Engine | One smart follow-up suggestion after every command based on your patterns | [SUGGESTION_ENGINE.md](Docs/SUGGESTION_ENGINE.md) |
-| 🎤 Voice I/O | All responses spoken via Windows SAPI; say `mute`/`unmute` anytime | [VOICE_AND_RATE_LIMITING.md](Docs/VOICE_AND_RATE_LIMITING.md) |
-| 📸 Screenshot | Capture the screen instantly — HUD excluded, saved with timestamp | [SCREENSHOT.md](Docs/SCREENSHOT.md) |
-| 🛡️ Self-Healing | Watchdog monitors all background services, auto-restarts dead threads | [SELF_HEALING.md](Docs/SELF_HEALING.md) |
-| 🧬 Emotional Intelligence | Detects frustration and urgency, adapts tone and verbosity automatically | [EMOTIONAL_INTELLIGENCE.md](Docs/EMOTIONAL_INTELLIGENCE.md) |
+- **Ambient Intelligence & Presence:** Distills raw desktop telemetry and mobile Wi-Fi/Battery heartbeats into stable, semantic user states (e.g., `CODING`, `MEETING`, `AWAY`).
+- **Operational Habit Tracking:** An isolated memory engine tracks sequential application usage and context state over time, automatically identifying and surfacing behavioral habits via statistical modeling.
+- **Proactive Automation:** Triggers multi-step execution plans autonomously based on temporal contexts or habit recognition (e.g., automatically silencing the Android device and launching Spotify when a coding session is detected).
+- **FRIDAY Mobile Bridge:** A bidirectional LAN-based WebSocket integration with an Android Flutter app. It mirrors mobile notifications, executes phone commands, and enables J.A.R.V.I.S. to read your WhatsApp messages aloud.
+- **VISION Perception Subsystem:** A daemonized screen-monitoring engine equipped with OCR capabilities and an AI-bridge to semantically understand your active desktop environment.
+- **Self-Healing Architecture:** Integrated background `HealthManager` utilizing Circuit Breakers and Exponential Backoff to autonomously recover failing websocket connections or crashed modules.
+- **Unified Operational HUD:** A native, zero-dependency FastAPI-driven dashboard offering real-time observability of event streams, health badges, automation traces, and presence states.
+- **Contextual Dialogue Stack:** Maintains short-term conversational context, allowing rapid multi-turn execution (e.g., "What's the weather in Tokyo?" -> "What time is it there?").
 
 ---
 
-## How to Use JARVIS
+## Installation Guide
 
-Type any command at the `INPUT >` prompt. No special syntax — plain English.
+J.A.R.V.I.S. operates strictly on Windows (10/11) due to deep native OS and COM integrations. Python 3.10+ is required.
 
-```
-INPUT > play halka halka
-INPUT > open instagram
-INPUT > no wait, spotify
-INPUT > search for Interstellar
-INPUT > play it
-INPUT > close it
-INPUT > what's the weather?
-INPUT > translate hello to hindi
-INPUT > analyze sales.csv
-INPUT > vision click the login button
-INPUT > friday turn on flashlight
-INPUT > friday call mom
-INPUT > set routine work mode
-INPUT > schedule open youtube everyday at 21:00
-INPUT > pause this
-INPUT > open what i was working on
-INPUT > continue my coding session
-INPUT > goodnight jarvis
-```
+```bash
+# 1. Clone the repository
+git clone https://github.com/your-username/J.A.R.V.I.S.git
+cd J.A.R.V.I.S
 
-Full command reference → [Docs/EXAMPLES.md](Docs/EXAMPLES.md)  
-Command routing priority → [Docs/COMMAND_PRIORITY.md](Docs/COMMAND_PRIORITY.md)
+# 2. Initialize a Python Virtual Environment
+python -m venv .venv
+.venv\Scripts\activate
 
----
+# 3. Install required dependencies
+pip install -r requirements.txt
 
-## Project Structure
+# 4. Configure Environment Variables
+cp .env.example .env
+# Open .env and add your required Groq or xAI API keys, as well as the FRIDAY PSK Token.
 
-```
-J.A.R.V.I.S/
-├── jarvis.py               # Main entry point
-├── jarvis_hud.py           # Persistent HUD overlay widget
-├── run_jarvis.bat          # Windows launcher
-├── requirements.txt
-├── .env                    # API keys (never commit)
-├── .env.example            # API key template
-│
-├── core/                   # Intelligence layer
-│   ├── event_bus.py        # Pub/sub event bus
-│   ├── startup_orchestrator.py  # 10-stage boot pipeline
-│   ├── startup_guard.py    # Boot-time speech deferral
-│   ├── ambient.py          # Presence & focus awareness
-│   ├── dialogue_state.py   # Conversation history & task stack
-│   ├── emotional.py        # Frustration & urgency detection
-│   ├── operational.py      # Execution tracing & health monitoring
-│   ├── personality.py      # Adaptive tone & verbosity
-│   ├── self_healing.py     # Watchdog, retry, resource guard
-│   └── system_integration.py  # Window, process, file, IDE control
-│
-├── Modules/                # Feature modules
-│   ├── ai.py               # Intent routing & chat (Groq/xAI/Ollama)
-│   ├── behavior.py         # Habit analysis & recommendations
-│   ├── context_engine.py   # Real-time world model
-│   ├── persistent_memory.py # Session snapshots & habit memory
-│   ├── proactive_intelligence.py  # Break reminders, focus alerts
-│   ├── launcher.py         # Intent-classified app/file/URL opener
-│   ├── executor.py         # Command execution
-│   ├── media.py            # Media playback control
-│   ├── parser.py           # Command parsing
-│   ├── search.py           # Serper & NewsAPI wrappers
-│   ├── system.py           # OS operations
-│   ├── routine.py          # Routine sequences
-│   ├── action_context.py   # Short-term action memory
-│   ├── voice_input.py      # STT engine (Whisper + SpeechRecognition)
-│   ├── whatsapp.py         # WhatsApp messaging
-│   ├── whatsapp_listener.py # Background notification listener
-│   ├── RSSextractor.py     # YouTube channel ID tool
-│   └── colors.py           # Terminal color constants
-│
-├── VISION/                 # Screen awareness system
-│   ├── agent.py            # Vision agent coordinator
-│   ├── ai_brain.py         # Groq vision model integration
-│   ├── monitor.py          # Background screen capture (1/sec)
-│   ├── screen.py           # Screen capture & cursor overlay
-│   ├── accessibility.py    # Windows UI Automation tree
-│   ├── ocr.py              # Tesseract OCR engine
-│   ├── actions.py          # Click, type, scroll execution
-│   ├── context.py          # Visual workflow inference
-│   ├── memory.py           # Screenshot memory management
-│   └── config.py           # Vision configuration
-│
-├── FRIDAY/                 # Mobile subsystem
-│   └── friday_core/
-│       ├── agent.py        # Top-level interface (used by jarvis.py)
-│       ├── websocket_server.py  # FastAPI WebSocket server
-│       ├── command_router.py   # NL → structured action mapping
-│       ├── device_registry.py  # Connected device tracking
-│       ├── protocol.py         # JSON message schema
-│       ├── telemetry_store.py  # Battery/Wi-Fi cache
-│       ├── notification_store.py  # Phone notification cache
-│       └── config.py           # FRIDAY configuration
-│
-├── Docs/                   # Documentation
-│   └── INDEX.md            # Full feature index
-│
-└── Logs/                   # Runtime data (local only)
-    ├── memory.json         # Preferences & usage stats
-    ├── sessions.json       # Session snapshots
-    ├── logs.json           # Command history
-    ├── routines.json       # Saved routines
-    ├── hud_position.json   # HUD window position
-    └── event_history.jsonl # Event bus log
+# 5. Launch the Ecosystem
+run_jarvis.bat
 ```
 
 ---
 
-## VISION System
+## Phone Integration (FRIDAY)
 
-The VISION System gives JARVIS real-time visual awareness of your desktop.
+FRIDAY allows J.A.R.V.I.S. to cross the desktop boundary into your Android mobile device.
 
-```
-INPUT > vision what is on my screen?
-INPUT > vision read the text in this window
-INPUT > vision click the login button
-INPUT > vision open word and type hello world
-```
-
-JARVIS captures your screen, uses the Groq vision model to understand what it sees, and combines it with Windows Accessibility data for precise element targeting.
-
-Requires `GROQ_API_KEY` in `.env`. Full guide → [Docs/VISION_SYSTEM.md](Docs/VISION_SYSTEM.md)
-
----
-
-## FRIDAY Mobile
-
-FRIDAY lets you control your Android phone by voice through JARVIS.
-
-```
-INPUT > friday turn on flashlight
-INPUT > friday call mom
-INPUT > friday battery
-INPUT > friday set alarm for 7am
-INPUT > friday wifi off
-INPUT > friday test
-```
-
-The FRIDAY app on your phone connects to JARVIS over Wi-Fi via WebSocket. Full guide → [Docs/FRIDAY.md](Docs/FRIDAY.md)
+1. **Enable Developer Mode & Wireless Debugging:**
+   On your Android device, unlock Developer Options and enable "Wireless Debugging" and "USB Debugging".
+2. **Compile the Flutter App:**
+   ```bash
+   cd FRIDAY/jarvis_mobile
+   flutter pub get
+   flutter build apk
+   flutter install
+   ```
+3. **Bridge Configuration:**
+   - Launch J.A.R.V.I.S. on your desktop. The boot orchestrator will start the `FridayServer` on `0.0.0.0:PORT`.
+   - Open the FRIDAY app on your phone.
+   - Enter your desktop's LAN IP Address and the `SECRET_TOKEN` specified in your `.env`.
+4. **Verification:**
+   Upon a successful `HELLO` handshake, the desktop CLI will log `PHONE CONNECTED` and begin ingesting battery telemetry and notifications.
 
 ---
 
 ## Configuration
 
+J.A.R.V.I.S. utilizes local JSON files to map non-volatile preferences without database overhead.
+
 ### Behavior Baselines (`Logs/memory.json`)
-
 ```json
 {
-  "base_start_time": "14:00",
-  "base_sleep_time": "00:00"
+  "base_start_time": "09:00",
+  "base_sleep_time": "23:00"
 }
 ```
+These values ground the Context Engine, allowing it to determine if you are working "late" or waking "early", dynamically adjusting J.A.R.V.I.S.'s conversational tone and automation triggers.
 
-Set these to your actual daily schedule so JARVIS knows when you're early, on time, or late.
-
-### YouTube Channels (`Logs/memory.json`)
-
+### YouTube Subscriptions
+J.A.R.V.I.S. monitors YouTube channels using RSS feeds, avoiding quota-heavy API keys. You can extract a Channel ID using the built-in module:
 ```bash
-python Modules/RSSextractor.py    # prints UC... IDs for any YouTube URL you provide
+python Modules/RSSextractor.py
+```
+Paste a standard YouTube URL, and the tool will resolve the internal XML channel ID, which can then be added to the memory manifest.
+
+---
+
+## Project Architecture
+
+J.A.R.V.I.S. strictly enforces decoupling. Modules do not import each other directly; they communicate via a centralized `EventBus` using priority-tiered asynchronous queues.
+
+```mermaid
+graph TD
+    subgraph Cognitive Layer
+        JARVIS[J.A.R.V.I.S. Core]
+        PRES[Presence Engine]
+        MEM[Operational Memory]
+        AUTO[Automation Planner]
+    end
+
+    subgraph Perception Layer
+        VIS[VISION Desktop Node]
+        FRI[FRIDAY Mobile App]
+    end
+
+    subgraph Operational Layer
+        BUS[Universal Event Bus]
+        HLT[Health & Recovery]
+        HUD[Operational Dashboard]
+    end
+
+    VIS -->|Telemetry| BUS
+    FRI -->|Telemetry| BUS
+    
+    BUS --> PRES
+    BUS --> MEM
+    BUS --> HLT
+    BUS --> HUD
+    
+    PRES -->|Context State| BUS
+    MEM -->|Pattern Weights| BUS
+    BUS --> AUTO
+    AUTO -->|Dispatch| JARVIS
 ```
 
-```json
-{
-  "youtube_channels": [
-    "UCo8bcnLyZH8tBIH9V1mLgqQ",
-    "UCldiyVKQMpFBMiMkMEYFnEg"
-  ]
-}
-```
+### Runtime Lifecycle
+1. **Boot Orchestration:** `startup_orchestrator.py` sequentially loads the system in 13 distinct stages, ensuring the Event Bus, databases, and background WebSockets are bound before user input is accepted.
+2. **Telemetry Ingestion:** `VISION` hooks Windows UI trees; `FRIDAY` streams mobile notifications. Both flood the `EventBus`.
+3. **Cognitive Distillation:** The `PresenceEngine` filters noise into stable states. `OperationalMemory` records these states into SQLite to build associative habit matrices.
+4. **Action Routing:** The `IntentRouter` intercepts CLI/Voice input. If an action is deterministic (e.g., "Mute volume"), it executes natively via the OS. If it is complex, it is routed to an LLM.
 
 ---
 
 ## Privacy
 
-All data stays local. Nothing is transmitted except query text to your configured API endpoints.
+J.A.R.V.I.S. is designed to be highly localized. It does not send your personal telemetry to the cloud.
 
-| Data | Stored in | Sent? |
-|------|-----------|-------|
-| Commands & usage | `Logs/memory.json` | Never |
-| Logs | `Logs/logs.json` | Never |
-| Session snapshots | `Logs/sessions.json` | Never |
-| Routines | `Logs/routines.json` | Never |
-| API keys | `.env` | Only to the configured endpoint |
-| Query text | — | Only when querying Serper / Groq / xAI |
+| Data Type | Stored In | Sent to External APIs? |
+|-----------|-----------|------------------------|
+| **Window/Desktop Context** | Ephemeral Memory | No |
+| **Mobile Notifications** | RAM (`notification_store`) | No |
+| **Routine Patterns** | `Logs/operational_memory.db` | No |
+| **General CLI Queries** | `Logs/logs.json` | **Yes** (to Groq/xAI for LLM evaluation) |
+| **Screen OCR Text** | Volatile RAM | **Yes** (if a visual query is invoked) |
+| **API Keys** | `.env` | No |
 
----
-
-## Documentation
-
-Full index → [Docs/INDEX.md](Docs/INDEX.md)
-
-| File | Topic |
-|------|-------|
-| [Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md) | System design and data flows |
-| [Docs/IMPLEMENTATION.md](Docs/IMPLEMENTATION.md) | Technical implementation details |
-| [Docs/COMMAND_PRIORITY.md](Docs/COMMAND_PRIORITY.md) | Command routing priority |
-| [Docs/EXAMPLES.md](Docs/EXAMPLES.md) | Real-world usage examples |
-| [Docs/FRIDAY.md](Docs/FRIDAY.md) | FRIDAY mobile subsystem |
-| [Docs/VISION_SYSTEM.md](Docs/VISION_SYSTEM.md) | Real-time desktop awareness |
-| [Docs/CONTEXT_ENGINE.md](Docs/CONTEXT_ENGINE.md) | World model & workflow detection |
-| [Docs/PERSISTENT_MEMORY.md](Docs/PERSISTENT_MEMORY.md) | Long-term session memory |
-| [Docs/PROACTIVE_INTELLIGENCE.md](Docs/PROACTIVE_INTELLIGENCE.md) | Attention management & proactive alerts |
-| [Docs/MEDIA_CONTROLS.md](Docs/MEDIA_CONTROLS.md) | Media and app commands |
-| [Docs/REPLY_SYSTEM.md](Docs/REPLY_SYSTEM.md) | WhatsApp send + intelligence |
-| [Docs/ROUTINES.md](Docs/ROUTINES.md) | Command sequences |
-| [Docs/SCHEDULING.md](Docs/SCHEDULING.md) | Task scheduling |
-| [Docs/DAILY_BRIEFING.md](Docs/DAILY_BRIEFING.md) | Morning briefing |
-| [Docs/YOUTUBE_SUBSCRIPTIONS.md](Docs/YOUTUBE_SUBSCRIPTIONS.md) | YouTube subscription updates |
+*Note: J.A.R.V.I.S. relies on Groq and xAI for intent parsing and conversational response generation. While the underlying execution happens locally, the semantic meaning of your explicit text queries is evaluated remotely.*
 
 ---
 
-## Acknowledgments
+## Documentation Links
 
-Groq · xAI · Google Translate · Serper · NewsAPI · feedparser · Ollama / TinyLlama · Windows SAPI · FastAPI · Flutter
+For comprehensive engineering blueprints and operational guides, reference the `/Docs` directory:
+
+- [Architecture & Topology](Docs/Architecture.md)
+- [J.A.R.V.I.S. Core Orchestrator](Docs/Jarvis.md)
+- [Cognitive Systems (Presence, Memory, Automation)](Docs/CognitiveSystems.md)
+- [The Universal Event Bus](Docs/EventBus.md)
+- [FRIDAY Mobile Subsystem](Docs/Friday.md)
+- [VISION Perception Subsystem](Docs/Vision.md)
+- [Execution Examples](Docs/Examples.md)
 
 ---
 
-**Made with ❤️ for productivity and automation**
-
+**Made with ❤️ for productivity and cognitive automation.**  
 📬 **Contact:** [techcoddy@gmail.com](mailto:techcoddy@gmail.com)

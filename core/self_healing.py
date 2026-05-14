@@ -704,12 +704,11 @@ class SelfHealingEngine:
         except Exception as exc:
             logging.error(f"SelfHealingEngine._wire_events: {exc}")
 
-        # Also subscribe to context_engine's separate bus for resource events
+        # Battery / resource events (same centralized bus as core lifecycle)
         try:
-            from modules import context_engine as _ce
-            _ce.bus.subscribe("BatteryCritical", self._on_battery_critical)
+            bus.subscribe("BatteryCritical", self._on_battery_critical)
         except Exception as exc:
-            logging.debug(f"SelfHealingEngine: context_engine bus wire failed: {exc}")
+            logging.debug(f"SelfHealingEngine: battery event wire failed: {exc}")
 
     # ── Boot Event Handlers ────────────────────────────────────────────────
 

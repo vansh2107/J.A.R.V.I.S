@@ -17,14 +17,21 @@ J.A.R.V.I.S/
 ├── core/                        # Intelligence layer
 │   ├── ambient.py               # Presence & focus awareness
 │   ├── dialogue_state.py        # Conversation history & task stack
+│   ├── ecosystem_events.py      # Event bus topics and structures
 │   ├── emotional.py             # Frustration & urgency detection
 │   ├── event_bus.py             # Pub/sub event bus
 │   ├── operational.py           # Execution tracing & health monitoring
 │   ├── personality.py           # Adaptive tone & verbosity
 │   ├── self_healing.py          # Watchdog, retry, resource guard
 │   ├── startup_guard.py         # Boot-time speech deferral
-│   ├── startup_orchestrator.py  # 10-stage sequential boot pipeline
+│   ├── startup_orchestrator.py  # 13-stage sequential boot pipeline
 │   └── system_integration.py   # Window, process, file, IDE control
+│
+├── presence/                    # Real-time state resolution
+├── operational_memory/          # Long-term habit and routine learning
+├── automation/                  # Proactive execution planning
+├── health/                      # Subsystem heartbeat and self-healing
+├── dashboard/                   # Realtime Web UI & HUD
 │
 ├── Modules/                     # Feature modules
 │   ├── action_context.py        # Short-term action memory
@@ -82,6 +89,7 @@ J.A.R.V.I.S/
 ├── Docs/                        # Deep-dive documentation
 │   ├── INDEX.md                 # Doc index
 │   ├── ARCHITECTURE.md          # System design & data flows
+│   ├── COGNITIVESYSTEMS.md      # Presence, Memory, & Automation logic
 │   ├── IMPLEMENTATION.md        # Technical implementation details
 │   ├── COMMAND_PRIORITY.md      # Command routing priority
 │   ├── EXAMPLES.md              # Real-world usage examples
@@ -98,6 +106,7 @@ J.A.R.V.I.S/
 │   ├── FILE_OPENER.md           # File & folder opening
 │   ├── FRIDAY.md                # FRIDAY mobile subsystem
 │   ├── HUD.md                   # Persistent overlay widget
+│   ├── JARVIS.md                # Core Orchestrator logic
 │   ├── LAUNCHER.md              # Intent-classified launcher
 │   ├── MEDIA_CONTROLS.md        # Media & app commands
 │   ├── OPERATIONAL_AWARENESS.md # Execution tracking & health

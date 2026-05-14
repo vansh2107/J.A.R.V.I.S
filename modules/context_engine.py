@@ -4,6 +4,10 @@ from collections import deque
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.event_bus import EventPriority as _EventPriority
+from core.event_bus import bus as _ecosystem_bus
+from core.ecosystem_events import Subsystem as _Subsystem
+
 _POLL_INTERVAL  = 2.0
 _IDLE_THRESHOLD = 120
 _HISTORY_LEN    = 40
@@ -31,26 +35,19 @@ _WORKFLOW_RULES: List[tuple] = [
 ]
 
 _NEUTRAL_APPS = {"explorer","taskbar","desktop","start","jarvis","hud","context_engine","searchhost","shellexperiencehost","startmenuexperiencehost","applicationframehost","systemsettings"}
-class EventBus:
-    """Lightweight thread-safe publish/subscribe event bus."""
-    def __init__(self):
-        self._subs: Dict[str, List[Callable]] = {}
-        self._lock = threading.Lock()
-    def subscribe(self, event: str, callback: Callable) -> None:
-        with self._lock:
-            self._subs.setdefault(event, []).append(callback)
-    def unsubscribe(self, event: str, callback: Callable) -> None:
-        with self._lock:
-            if event in self._subs:
-                self._subs[event] = [c for c in self._subs[event] if c is not callback]
-    def publish(self, event: str, data: Any = None) -> None:
-        with self._lock:
-            callbacks = list(self._subs.get(event, []))
-        for cb in callbacks:
-            try:
-                threading.Thread(target=cb, args=(event, data), daemon=True).start()
-            except Exception as exc:
-                logging.debug(f"EventBus [{event}] error: {exc}")
+
+
+def _ctx_publish(event_type: str, data: Any, priority: _EventPriority = _EventPriority.MEDIUM) -> None:
+    """Publish to the centralized ecosystem bus (non-blocking)."""
+    payload = data if isinstance(data, dict) else {"value": data}
+    _ecosystem_bus.publish(
+        event_type,
+        payload,
+        priority=priority,
+        source="context_engine",
+        subsystem=_Subsystem.JARVIS.value,
+    )
+
 
 class ContextSnapshot:
     """Unified snapshot of the current world state."""
@@ -239,7 +236,6 @@ class ContextEngine:
     """
 
     def __init__(self):
-        self.bus            = EventBus()
         self._activity      = _ActivityTracker()
         self._media         = _MediaIntelligence()
         self._system        = _SystemMonitor()
@@ -338,35 +334,35 @@ class ContextEngine:
     def _detect_changes(self, snap: ContextSnapshot) -> None:
         # App changed
         if snap.active_app and snap.active_app != self._prev_app:
-            self.bus.publish("AppChanged", {"from": self._prev_app, "to": snap.active_app})
+            _ctx_publish("AppChanged", {"from": self._prev_app, "to": snap.active_app})
             self._prev_app = snap.active_app
 
         # Browser tab changed
         if snap.browser_tab and snap.browser_tab != self._prev_tab:
-            self.bus.publish("BrowserTabChanged", {"tab": snap.browser_tab})
+            _ctx_publish("BrowserTabChanged", {"tab": snap.browser_tab})
             self._prev_tab = snap.browser_tab
 
         # Media events
         if snap.media_title != self._prev_media_title or snap.media_status != self._prev_media_status:
             if snap.media_status == "playing" and self._prev_media_status != "playing":
-                self.bus.publish("MediaStarted", {"title": snap.media_title, "source": snap.media_source})
+                _ctx_publish("MediaStarted", {"title": snap.media_title, "source": snap.media_source})
             elif snap.media_status == "paused" and self._prev_media_status == "playing":
-                self.bus.publish("MediaPaused", {"title": snap.media_title})
+                _ctx_publish("MediaPaused", {"title": snap.media_title})
             elif snap.media_status == "nothing" and self._prev_media_status in ("playing","paused"):
-                self.bus.publish("MediaStopped", {})
+                _ctx_publish("MediaStopped", {})
             self._prev_media_title  = snap.media_title
             self._prev_media_status = snap.media_status
 
         # Workflow changed
         if snap.workflow != self._prev_workflow and snap.workflow != "idle":
-            self.bus.publish("WorkflowChanged", {"from": self._prev_workflow, "to": snap.workflow})
+            _ctx_publish("WorkflowChanged", {"from": self._prev_workflow, "to": snap.workflow})
             self._prev_workflow = snap.workflow
 
         # Idle state changed
         if snap.idle and not self._prev_idle:
-            self.bus.publish("UserIdle", {"seconds": snap.idle_seconds})
+            _ctx_publish("UserIdle", {"seconds": snap.idle_seconds})
         elif not snap.idle and self._prev_idle:
-            self.bus.publish("UserActive", {})
+            _ctx_publish("UserActive", {})
         self._prev_idle = snap.idle
 
         # Battery alerts
@@ -393,7 +389,12 @@ class ContextEngine:
         cooldown = _COOLDOWN.get(event, 60.0)
         if now - self._last_alert.get(event, 0.0) >= cooldown:
             self._last_alert[event] = now
-            self.bus.publish(event, data)
+            pri = (
+                _EventPriority.HIGH
+                if event in ("BatteryCritical", "BatteryLow")
+                else _EventPriority.MEDIUM
+            )
+            _ctx_publish(event, data, priority=pri)
 
     # ── Public API ───────────────────────────────────────────────────────────
     def get_context(self) -> Optional[ContextSnapshot]:
@@ -678,5 +679,5 @@ def log_action(action: str) -> None:
     """Feed an action into session memory."""
     _engine.log_action(action)
 
-bus: EventBus = _engine.bus
+bus = _ecosystem_bus
 

@@ -55,6 +55,7 @@ Logs/hud_position.json
 Logs/sessions.json
 Logs/sessions.json.tmp
 Logs/event_history.jsonl
+Logs/operational_memory.db
 Logs/test_reports/
 
 # ── JARVIS screenshots ────────────────────────────────────────────────────────

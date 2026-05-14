@@ -603,6 +603,57 @@ class StartupOrchestrator:
             engine = self._engine
             memory = getattr(engine, "memory", None) if engine else None
 
+            # Initialize Presence Engine
+            try:
+                from presence import PresenceManager
+                if not hasattr(engine, "presence_engine") or engine.presence_engine is None:
+                    if engine:
+                        engine.presence_engine = PresenceManager()
+                        logging.debug("BootOrchestrator: Presence Engine started.")
+            except ImportError as exc:
+                logging.debug(f"BootOrchestrator: Could not load Presence Engine: {exc}")
+
+            # Initialize Operational Memory Engine
+            try:
+                from operational_memory import MemoryManager
+                if not hasattr(engine, "operational_memory") or engine.operational_memory is None:
+                    if engine:
+                        engine.operational_memory = MemoryManager()
+                        logging.debug("BootOrchestrator: Operational Memory Engine started.")
+            except ImportError as exc:
+                logging.debug(f"BootOrchestrator: Could not load Operational Memory Engine: {exc}")
+
+            # Initialize Proactive Automation Engine
+            try:
+                from automation import AutomationManager
+                if not hasattr(engine, "automation_engine") or engine.automation_engine is None:
+                    if engine:
+                        engine.automation_engine = AutomationManager()
+                        logging.debug("BootOrchestrator: Proactive Automation Engine started.")
+            except ImportError as exc:
+                logging.debug(f"BootOrchestrator: Could not load Proactive Automation Engine: {exc}")
+
+            # Initialize Ecosystem Health Manager
+            try:
+                from health import HealthManager
+                if not hasattr(engine, "health_manager") or engine.health_manager is None:
+                    if engine:
+                        engine.health_manager = HealthManager()
+                        logging.debug("BootOrchestrator: Ecosystem Health Manager started.")
+            except ImportError as exc:
+                logging.debug(f"BootOrchestrator: Could not load Ecosystem Health Manager: {exc}")
+
+            # Initialize Operational Dashboard
+            try:
+                from dashboard import DashboardManager
+                if not hasattr(engine, "dashboard_manager") or engine.dashboard_manager is None:
+                    if engine:
+                        engine.dashboard_manager = DashboardManager(port=8080)
+                        engine.dashboard_manager.start()
+                        logging.debug("BootOrchestrator: Operational Dashboard UI started on port 8080.")
+            except ImportError as exc:
+                logging.debug(f"BootOrchestrator: Could not load Operational Dashboard: {exc}")
+
             # WhatsApp monitor — starts HERE, never during __init__
             wa = getattr(engine, "whatsapp_intelligence", None)
             if wa is not None:

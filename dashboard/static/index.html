@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>J.A.R.V.I.S. Operational Dashboard</title>
+    <style>
+        :root {
+            --bg-base: #0f172a;
+            --bg-panel: #1e293b;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent-blue: #38bdf8;
+            --accent-green: #34d399;
+            --accent-red: #f87171;
+            --accent-yellow: #fbbf24;
+            --border-color: #334155;
+        }
+
+        body {
+            background-color: var(--bg-base);
+            color: var(--text-main);
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            display: grid;
+            grid-template-columns: 300px 1fr 300px;
+            gap: 20px;
+            height: 100vh;
+            box-sizing: border-box;
+            overflow: hidden;
+        }
+
+        .panel {
+            background-color: var(--bg-panel);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+        }
+
+        .panel-header {
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-muted);
+            margin-bottom: 12px;
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 8px;
+        }
+
+        /* Column 1: System Health & Presence */
+        .left-col {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        /* Column 2: Event Stream */
+        .center-col {
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Column 3: Automation & Memory */
+        .right-col {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .metric-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+            font-size: 0.9rem;
+        }
+
+        .status-badge {
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .status-healthy { background: rgba(52, 211, 153, 0.1); color: var(--accent-green); }
+        .status-degraded { background: rgba(251, 191, 36, 0.1); color: var(--accent-yellow); }
+        .status-failed { background: rgba(248, 113, 113, 0.1); color: var(--accent-red); }
+
+        .event-item {
+            padding: 8px;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+            font-size: 0.85rem;
+            line-height: 1.4;
+        }
+        .event-time { color: var(--text-muted); font-family: monospace; font-size: 0.75rem; }
+        .event-type { color: var(--accent-blue); font-weight: 600; }
+        
+        .insight-item {
+            background: rgba(255,255,255,0.03);
+            border-left: 3px solid var(--accent-blue);
+            padding: 8px 12px;
+            margin-bottom: 8px;
+            font-size: 0.85rem;
+        }
+        
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: var(--bg-base); }
+        ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 3px; }
+    </style>
+</head>
+<body>
+
+    <div class="left-col">
+        <div class="panel" style="flex: 1;">
+            <div class="panel-header">System Health</div>
+            <div id="health-container">
+                <!-- Populated via JS -->
+            </div>
+        </div>
+
+        <div class="panel" style="flex: 1;">
+            <div class="panel-header">Context & Presence</div>
+            <div class="metric-row">
+                <span>Active State</span>
+                <span id="presence-state" class="status-badge status-healthy">UNKNOWN</span>
+            </div>
+            <div class="metric-row">
+                <span>Primary Device</span>
+                <span id="presence-device" style="color: var(--text-muted)">-</span>
+            </div>
+        </div>
+        
+        <div class="panel" style="flex: 1;">
+            <div class="panel-header">FRIDAY Telemetry</div>
+            <div class="metric-row">
+                <span>Battery</span>
+                <span id="friday-battery">-</span>
+            </div>
+            <div class="metric-row">
+                <span>Network</span>
+                <span id="friday-network">-</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="center-col panel">
+        <div class="panel-header">Operational Event Stream</div>
+        <div id="event-stream" style="flex: 1; overflow-y: auto;">
+            <!-- Populated via JS -->
+        </div>
+    </div>
+
+    <div class="right-col">
+        <div class="panel" style="flex: 1;">
+            <div class="panel-header">Proactive Automation</div>
+            <div class="metric-row">
+                <span>Status</span>
+                <span id="automation-status" class="status-badge status-healthy">IDLE</span>
+            </div>
+            <div class="metric-row">
+                <span>Active Workflow</span>
+                <span id="automation-workflow" style="color: var(--accent-blue)">None</span>
+            </div>
+            <div class="metric-row">
+                <span>Last Action</span>
+                <span id="automation-action" style="color: var(--text-muted)">-</span>
+            </div>
+        </div>
+
+        <div class="panel" style="flex: 1;">
+            <div class="panel-header">Memory Insights</div>
+            <div id="memory-container">
+                <!-- Populated via JS -->
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const ws = new WebSocket(`ws://${window.location.host}/dashboard/ws`);
+
+        ws.onmessage = function(event) {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "full_snapshot" || msg.type === "state_update") {
+                renderDashboard(msg.data);
+            }
+        };
+
+        ws.onclose = function() {
+            console.warn("WebSocket disconnected. Retrying in 5s...");
+            setTimeout(() => window.location.reload(), 5000);
+        };
+
+        function renderDashboard(state) {
+            // Health
+            const healthContainer = document.getElementById("health-container");
+            healthContainer.innerHTML = "";
+            for (const [id, data] of Object.entries(state.health || {})) {
+                let badgeClass = "status-healthy";
+                if (["degraded", "recovering", "stalled"].includes(data.status)) badgeClass = "status-degraded";
+                if (["disconnected", "failed"].includes(data.status)) badgeClass = "status-failed";
+                
+                healthContainer.innerHTML += `
+                    <div class="metric-row">
+                        <span>${data.name}</span>
+                        <span class="status-badge ${badgeClass}">${data.status}</span>
+                    </div>
+                `;
+            }
+
+            // Presence
+            document.getElementById("presence-state").innerText = (state.presence?.state || "UNKNOWN").toUpperCase();
+            document.getElementById("presence-device").innerText = state.presence?.device || "-";
+
+            // Friday
+            document.getElementById("friday-battery").innerText = state.friday_device?.battery || "-";
+            document.getElementById("friday-network").innerText = state.friday_device?.network || "-";
+
+            // Automation
+            document.getElementById("automation-status").innerText = (state.automation?.status || "IDLE").toUpperCase();
+            document.getElementById("automation-workflow").innerText = state.automation?.active_workflow || "None";
+            document.getElementById("automation-action").innerText = state.automation?.last_action || "-";
+
+            // Memory Insights
+            const memoryContainer = document.getElementById("memory-container");
+            memoryContainer.innerHTML = (state.memory_insights || []).map(insight => 
+                `<div class="insight-item">${insight}</div>`
+            ).join("");
+
+            // Event Stream
+            const eventStream = document.getElementById("event-stream");
+            eventStream.innerHTML = (state.event_stream || []).map(ev => {
+                const date = new Date(ev.timestamp * 1000).toLocaleTimeString();
+                return `
+                    <div class="event-item">
+                        <span class="event-time">[${date}]</span>
+                        <span class="event-type">${ev.type}</span>
+                        <div style="color: var(--text-muted); margin-top: 4px;">${ev.payload_preview}</div>
+                    </div>
+                `;
+            }).join("");
+        }
+    </script>
+</body>
+</html>

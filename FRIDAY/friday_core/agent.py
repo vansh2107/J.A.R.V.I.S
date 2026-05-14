@@ -31,23 +31,17 @@ from typing import Any
 
 from friday_core.command_router import CommandRouter, ParsedCommand
 from friday_core.config import Config
+from friday_core.friday_voice import friday_jarvis_say
 from friday_core.websocket_server import FridayServer
 from friday_core.telemetry_store import telemetry_store
 
 log = logging.getLogger("friday.agent")
 
 
-# ── TTS bridge (delegates to JARVIS speak(), same pattern as vision/agent.py) ─
+# ── TTS bridge (jarvis_say = coloured line + TTS, same as rest of JARVIS) ─────
 
 def _jarvis_speak(text: str, blocking: bool = True) -> None:
-    try:
-        import jarvis as _j
-        if blocking:
-            _j.speak(text)
-        else:
-            threading.Thread(target=_j.speak, args=(text,), daemon=True).start()
-    except Exception:
-        print(f"[FRIDAY] {text}")
+    friday_jarvis_say(text, blocking=blocking)
 
 
 # ── Agent ─────────────────────────────────────────────────────────────────────

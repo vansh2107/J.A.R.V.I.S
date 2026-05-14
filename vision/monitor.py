@@ -79,6 +79,22 @@ class ScreenMonitor:
                     with self._lock:
                         self._latest_b64 = b64
                         self._capture_count += 1
+                        cap = self._capture_count
+                    if cap % 20 == 0:
+                        try:
+                            from core.event_bus import bus
+                            from core.event_bus import EventPriority
+                            from core.ecosystem_events import Subsystem
+
+                            bus.publish(
+                                "screen_context_changed",
+                                {"capture_count": cap},
+                                priority=EventPriority.BACKGROUND,
+                                source="vision.monitor",
+                                subsystem=Subsystem.VISION.value,
+                            )
+                        except Exception:
+                            pass
                 except Exception:
                     pass
                 time.sleep(self.interval)

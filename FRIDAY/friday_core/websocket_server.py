@@ -11,7 +11,7 @@ Responsibilities
 • Expose send_command() for JARVIS to push actions to the phone
 • Fire event hooks on connect / disconnect / result
 • Publish events to the JARVIS event bus
-• Print clear startup / connection banners to the JARVIS console
+• Log startup / connection banners; important user-facing lines also use jarvis_say (TTS)
 
 Endpoint
 ────────
@@ -47,18 +47,36 @@ from friday_core.protocol import (
 )
 from friday_core.telemetry_store import telemetry_store
 from friday_core.notification_store import notification_store
+from friday_core.friday_voice import friday_jarvis_say
 
 log = logging.getLogger("friday.server")
 
-# ── Console print helper ──────────────────────────────────────────────────────
-# Uses print() so output is guaranteed visible in the JARVIS terminal
-# regardless of whether the Python logger is configured.
+# ── FRIDAY console + voice ────────────────────────────────────────────────────
+# Technical lines go to the logger. User-facing phrases use jarvis.jarvis_say
+# (same as the rest of JARVIS: coloured terminal line + TTS).
 
-def _banner(text: str) -> None:
-    """Print a timestamped FRIDAY banner to stdout."""
+
+def _banner(
+    text: str,
+    *,
+    speak: str | None = None,
+    decorative: bool = False,
+) -> None:
+    """
+    Log a FRIDAY line; optionally speak a short phrase via jarvis_say.
+
+    Args:
+        text: Full technical line for logs (may include timestamps in message body).
+        speak: If set, passed to jarvis_say (plain language). If None, nothing is spoken.
+        decorative: Separator / ASCII art — log at DEBUG only, never spoken.
+    """
     ts = time.strftime("%H:%M:%S")
-    print(f"[{ts}] [FRIDAY] {text}", flush=True)
-    log.info(text)
+    if decorative:
+        log.debug("[%s] [FRIDAY] %s", ts, text)
+        return
+    log.info("[%s] [FRIDAY] %s", ts, text)
+    if speak:
+        friday_jarvis_say(speak, blocking=False)
 
 
 # ── Local IP helper ───────────────────────────────────────────────────────────
@@ -123,18 +141,28 @@ class FridayServer:
             """Called by uvicorn once the server is fully bound and listening."""
             ip   = _local_ip()
             port = Config.PORT
-            _banner("━" * 52)
-            _banner(f"FRIDAY WebSocket server ONLINE")
+            for sep in ("━" * 52,):
+                _banner(sep, decorative=True)
+            _banner(
+                "FRIDAY WebSocket server ONLINE",
+            )
             _banner(f"  Endpoint  : ws://{ip}:{port}/ws")
             _banner(f"  Health    : http://{ip}:{port}/health")
             _banner(f"  Binding   : {Config.HOST}:{port}  (all interfaces)")
             _banner(f"  Token     : {Config.SECRET_TOKEN[:4]}{'*' * (len(Config.SECRET_TOKEN)-4)}")
-            _banner("━" * 52)
+            for sep in ("━" * 52,):
+                _banner(sep, decorative=True)
             _banner("Waiting for FRIDAY app to connect…")
             _banner(f"  → Open the FRIDAY app on your phone")
             _banner(f"  → Make sure phone is on the same Wi-Fi as this PC")
             _banner(f"  → Set server IP to {ip} in the app")
-            _banner("━" * 52)
+            for sep in ("━" * 52,):
+                _banner(sep, decorative=True)
+            friday_jarvis_say(
+                f"FRIDAY is listening on port {port}. "
+                f"In the app, set the desktop address to {ip}.",
+                blocking=False,
+            )
             self._bind_event.set()   # unblock start()
 
         @app.get("/health")
@@ -175,7 +203,10 @@ class FridayServer:
                 timeout=Config.CONNECT_TIMEOUT,
             )
             if device is None:
-                _banner(f"Connection rejected  remote={remote}")
+                _banner(
+                    f"Connection rejected  remote={remote}",
+                    speak="FRIDAY rejected that connection.",
+                )
                 return
 
             # Step 2: Register
@@ -183,7 +214,8 @@ class FridayServer:
             await self.registry.register(device)
             self._publish_event("FridayDeviceConnected", device.to_dict())
 
-            _banner("━" * 52)
+            for sep in ("━" * 52,):
+                _banner(sep, decorative=True)
             _banner(f"PHONE CONNECTED")
             _banner(f"  Name     : {device.device_name}")
             _banner(f"  ID       : {device.device_id}")
@@ -191,7 +223,8 @@ class FridayServer:
             _banner(f"  Version  : {device.app_version}")
             _banner(f"  Remote   : {remote}")
             _banner(f"  Total    : {self.registry.alive_count} device(s) online")
-            _banner("━" * 52)
+            for sep in ("━" * 52,):
+                _banner(sep, decorative=True)
 
             # Step 3: Message loop + heartbeat (run concurrently)
             await asyncio.gather(
@@ -200,21 +233,28 @@ class FridayServer:
             )
 
         except asyncio.TimeoutError:
-            _banner(f"Handshake timed out  remote={remote}")
+            _banner(
+                f"Handshake timed out  remote={remote}",
+                speak="FRIDAY handshake timed out. Check Wi-Fi and the app.",
+            )
             try:
                 await self._send(ws, make_reject("Handshake timeout"))
             except Exception:
                 pass
 
         except WebSocketDisconnect as exc:
+            dn = device.device_name if device else "unknown"
             _banner(
                 f"WebSocket disconnected  "
                 f"code={exc.code}  "
-                f"device={device.device_name if device else remote}"
+                f"device={dn}",
             )
 
         except Exception as exc:
-            _banner(f"ERROR in connection handler  remote={remote}  error={exc}")
+            _banner(
+                f"ERROR in connection handler  remote={remote}  error={exc}",
+                speak="FRIDAY connection error. Check the log for details.",
+            )
             log.exception("Unexpected error in connection handler: %s", exc)
 
         finally:
@@ -227,12 +267,14 @@ class FridayServer:
                 self._fail_pending_for_device(device.device_id)
                 telemetry_store.clear(device.device_id)
                 notification_store.clear(device.device_id)
-                _banner("━" * 52)
+                for sep in ("━" * 52,):
+                    _banner(sep, decorative=True)
                 _banner(f"PHONE DISCONNECTED")
                 _banner(f"  Name   : {device.device_name}")
                 _banner(f"  ID     : {device.device_id}")
                 _banner(f"  Total  : {self.registry.alive_count} device(s) online")
-                _banner("━" * 52)
+                for sep in ("━" * 52,):
+                    _banner(sep, decorative=True)
 
     # ── Handshake ─────────────────────────────────────────────────────────────
 
@@ -244,24 +286,36 @@ class FridayServer:
         try:
             raw = await ws.receive_text()
         except Exception as exc:
-            _banner(f"Failed to receive HELLO  remote={remote}  error={exc}")
+            _banner(
+                f"Failed to receive HELLO  remote={remote}  error={exc}",
+                speak="FRIDAY did not receive a valid hello from the phone.",
+            )
             return None
 
         try:
             msg = Message.from_dict(json.loads(raw))
         except Exception as exc:
-            _banner(f"Malformed HELLO JSON  remote={remote}  error={exc}")
+            _banner(
+                f"Malformed HELLO JSON  remote={remote}  error={exc}",
+                speak="FRIDAY received a bad hello message from the phone.",
+            )
             await self._send(ws, make_reject("Malformed HELLO message"))
             return None
 
         if msg.type != MessageType.HELLO:
-            _banner(f"Expected HELLO, got {msg.type}  remote={remote}")
+            _banner(
+                f"Expected HELLO, got {msg.type}  remote={remote}",
+                speak="FRIDAY expected a hello handshake first.",
+            )
             await self._send(ws, make_reject(f"Expected HELLO, got {msg.type}"))
             return None
 
         token = msg.payload.get("token", "")
         if token != Config.SECRET_TOKEN:
-            _banner(f"AUTH FAILED  remote={remote}  (wrong token)")
+            _banner(
+                f"AUTH FAILED  remote={remote}  (wrong token)",
+                speak="FRIDAY security token mismatch. Update the token on your phone.",
+            )
             log.warning("Auth failed  remote=%s  token_prefix=%r", remote, token[:4])
             await self._send(ws, make_reject("Invalid token"))
             return None
@@ -290,7 +344,10 @@ class FridayServer:
             try:
                 msg = Message.from_dict(json.loads(raw))
             except Exception as exc:
-                _banner(f"Bad JSON from {device.device_name}: {exc}")
+                _banner(
+                    f"Bad JSON from {device.device_name}: {exc}",
+                    speak="FRIDAY received invalid JSON from your phone.",
+                )
                 await self._send(ws, make_error("Malformed message"))
                 continue
             await self._dispatch(msg, device)
@@ -325,9 +382,11 @@ class FridayServer:
     async def _on_result(self, msg: Message, device: DeviceRecord) -> None:
         ref_id = msg.payload.get("ref_id", "")
         status = msg.payload.get("status", "?")
-        _banner(
-            f"RESULT  device={device.device_name}  "
-            f"ref={ref_id[:8]}  status={status}"
+        log.info(
+            "RESULT  device=%s  ref=%s  status=%s",
+            device.device_name,
+            ref_id[:8],
+            status,
         )
 
         with self._pending_lock:
@@ -348,7 +407,10 @@ class FridayServer:
 
     async def _on_device_info(self, msg: Message, device: DeviceRecord) -> None:
         device.metadata.update(msg.payload)
-        _banner(f"Device info updated  device={device.device_name}  info={msg.payload}")
+        _banner(
+            f"Device info updated  device={device.device_name}  info={msg.payload}",
+            speak="FRIDAY updated device information from your phone.",
+        )
 
     async def _on_status(self, msg: Message, device: DeviceRecord) -> None:
         payload = msg.payload
@@ -380,21 +442,34 @@ class FridayServer:
         })
 
     async def _on_error(self, msg: Message, device: DeviceRecord) -> None:
-        _banner(f"ERROR from device={device.device_name}  payload={msg.payload}")
+        _banner(
+            f"ERROR from device={device.device_name}  payload={msg.payload}",
+            speak="FRIDAY error reported from your phone.",
+        )
 
     async def _on_notification(self, msg: Message, device: DeviceRecord) -> None:
         """Store inbound notification and publish to event bus."""
+        from core.ecosystem_events import Topics
+
         payload = msg.payload
         record  = notification_store.add(device.device_id, payload)
+        title_snip = (record.title or "")[:80].replace('"', "").strip()
         _banner(
             f"NOTIFICATION  device={device.device_name}  "
             f"app={record.app_name}  "
-            f"title=\"{record.title[:50]}\""
+            f"title=\"{record.title[:50]}\"",
+            speak=(
+                f"FRIDAY notification from {record.app_name}. "
+                f"{title_snip or 'No title.'}"
+            ),
         )
-        self._publish_event("FridayNotification", {
+        self._publish_event(
+            Topics.NOTIFICATION_RECEIVED,
+            {
             "device_id": device.device_id,
             **payload,
-        })
+        },
+        )
 
     # ── Heartbeat ─────────────────────────────────────────────────────────────
 
@@ -404,7 +479,8 @@ class FridayServer:
             if not device.is_alive:
                 _banner(
                     f"Heartbeat timeout  device={device.device_name}  "
-                    f"last_seen={time.time() - device.last_seen:.1f}s ago"
+                    f"last_seen={time.time() - device.last_seen:.1f}s ago",
+                    speak="FRIDAY lost heartbeat from your phone. Connection will close.",
                 )
                 try:
                     await ws.close(code=1001, reason="Heartbeat timeout")
@@ -454,7 +530,11 @@ class FridayServer:
             await self._send(device._ws, msg)
             _banner(
                 f"COMMAND sent  action={action}  "
-                f"device={device.device_name}  id={cmd_id[:8]}"
+                f"device={device.device_name}  id={cmd_id[:8]}",
+                speak=(
+                    f"FRIDAY sending {action.replace('_', ' ')} "
+                    f"to {device.device_name}."
+                ),
             )
             self._publish_event("FridayCommandSent", {
                 "action": action, "params": params,
@@ -510,11 +590,17 @@ class FridayServer:
         Blocks until the server is confirmed bound and listening.
         """
         if self._running:
-            _banner("Server already running — skipping start.")
+            _banner(
+                "Server already running — skipping start.",
+                speak="FRIDAY server was already running.",
+            )
             return
 
         Config.validate()
-        _banner(f"Starting FRIDAY WebSocket server on {Config.HOST}:{Config.PORT}…")
+        _banner(
+            f"Starting FRIDAY WebSocket server on {Config.HOST}:{Config.PORT}…",
+            speak="FRIDAY is starting the phone link server.",
+        )
 
         cfg = uvicorn.Config(
             app              = self._app,
@@ -539,9 +625,15 @@ class FridayServer:
         # or timeout after 8 seconds
         bound = self._bind_event.wait(timeout=8.0)
         if not bound:
-            _banner("WARNING: Server may not have bound to port — startup event not received")
+            _banner(
+                "WARNING: Server may not have bound to port — startup event not received",
+                speak="FRIDAY warning: server may not have bound to the port.",
+            )
         else:
-            _banner(f"Server confirmed listening on port {Config.PORT}")
+            _banner(
+                f"Server confirmed listening on port {Config.PORT}",
+                speak=f"FRIDAY server is listening on port {Config.PORT}.",
+            )
 
     def _run_server_thread(self) -> None:
         """Runs in a daemon thread — owns its own event loop."""
@@ -551,17 +643,20 @@ class FridayServer:
         try:
             loop.run_until_complete(self._server.serve())
         except Exception as exc:
-            _banner(f"Server thread crashed: {exc}")
+            _banner(
+                f"Server thread crashed: {exc}",
+                speak="FRIDAY server thread crashed. Check the log.",
+            )
             log.exception("Server thread crashed: %s", exc)
 
     async def stop(self) -> None:
         if not self._running:
             return
-        _banner("Stopping FRIDAY server…")
+        _banner("Stopping FRIDAY server…", speak="FRIDAY phone link server is stopping.")
         if self._server:
             self._server.should_exit = True
         self._running = False
-        _banner("FRIDAY server stopped.")
+        _banner("FRIDAY server stopped.", speak="FRIDAY server stopped.")
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -578,12 +673,17 @@ class FridayServer:
     @staticmethod
     def _publish_event(event_type: str, payload: dict) -> None:
         try:
-            from core.event_bus import bus, Event, EventPriority
-            bus.publish(Event(
-                event_type   = event_type,
-                payload      = payload,
-                source_agent = "friday",
-                priority     = EventPriority.MEDIUM,
-            ))
+            from core.event_bus import Event, EventPriority, bus
+            from core.ecosystem_events import Subsystem
+
+            bus.publish(
+                Event(
+                    event_type=event_type,
+                    payload=payload,
+                    source_agent="friday",
+                    priority=EventPriority.MEDIUM,
+                    subsystem=Subsystem.FRIDAY.value,
+                )
+            )
         except Exception:
             pass
