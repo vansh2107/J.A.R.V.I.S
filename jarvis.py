@@ -7157,12 +7157,29 @@ class JarvisEngine:
             sw = data.get("switches", 0) if data else 0
             jarvis_say(f"You seem distracted, Boss — {sw} app switches in the last minute.", Colors.YELLOW)
 
+        def on_adaptive_response(event, data):
+            if not _so.is_boot_complete():
+                return
+            text = (data or {}).get("text", "")
+            mode = (data or {}).get("mode", "hud")
+            
+            if not text:
+                return
+                
+            if mode == "hud":
+                shared_hud.activate(query="JARVIS Awareness", platforms=["Environment"])
+                shared_hud.update_answer(text)
+                shared_hud.mark_success()
+            else:
+                jarvis_say(text, Colors.CYAN)
+
         context_engine.bus.subscribe("BatteryLow",       on_battery_low)
         context_engine.bus.subscribe("BatteryCritical",  on_battery_crit)
         context_engine.bus.subscribe("UserIdle",         on_user_idle)
         context_engine.bus.subscribe("WorkflowChanged",  on_workflow_changed)
         context_engine.bus.subscribe("CodingStreak",     on_coding_streak)
         context_engine.bus.subscribe("DistractionAlert", on_distraction)
+        context_engine.bus.subscribe("adaptive_response_suggested", on_adaptive_response)
 
         # Keep action_ctx session context in sync with live system state
         def on_app_changed(event, data):

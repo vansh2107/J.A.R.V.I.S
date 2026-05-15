@@ -677,6 +677,17 @@ class StartupOrchestrator:
                 ).start()
                 logging.debug("BootOrchestrator: YouTube watcher started.")
 
+            # Initialize Environment Awareness System
+            try:
+                from environment_awareness import EnvironmentManager
+                if not hasattr(engine, "environment_awareness") or engine.environment_awareness is None:
+                    if engine:
+                        engine.environment_awareness = EnvironmentManager()
+                        engine.environment_awareness.start()
+                        logging.debug("BootOrchestrator: Environment Awareness System started.")
+            except ImportError as exc:
+                logging.debug(f"BootOrchestrator: Could not load Environment Awareness System: {exc}")
+
         except Exception as exc:
             logging.debug(f"BootOrchestrator: background activation failed: {exc}")
 

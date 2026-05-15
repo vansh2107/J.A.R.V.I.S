@@ -75,7 +75,7 @@ class SubsystemHeartbeatTracker:
                     priority=EventPriority.HIGH,
                     source_agent="health_monitor"
                 ))
-                logger.warning(f"Subsystem {node.name} state changed to {new_state.value} (Silence: {time_since_beat:.1f}s)")
+                logger.debug(f"Subsystem {node.name} state changed to {new_state.value} (Silence: {time_since_beat:.1f}s)")
 
             # If node is disconnected or stalled, it needs recovery
             if new_state in (HealthState.DISCONNECTED, HealthState.STALLED):

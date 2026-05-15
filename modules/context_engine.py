@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.event_bus import EventPriority as _EventPriority
 from core.event_bus import bus as _ecosystem_bus
 from core.ecosystem_events import Subsystem as _Subsystem
+from environment_awareness import EnvTopics
 
 _POLL_INTERVAL  = 2.0
 _IDLE_THRESHOLD = 120
@@ -255,15 +256,59 @@ class ContextEngine:
         self._prev_idle     = False
         self._prev_battery  = 100.0
 
+    def _wire_foundation(self):
+        """Subscribe to foundation events."""
+        _ecosystem_bus.subscribe(EnvTopics.STATE_UPDATED, self._on_foundation_state)
+        # Note: We can also subscribe to specific classification events if needed
+
+    def _on_foundation_state(self, event):
+        """Update internal snapshot from foundation state."""
+        state = event.payload
+        now = datetime.now().isoformat()
+        
+        # Build snapshot from foundation state
+        snap = ContextSnapshot(
+            timestamp           = now,
+            active_app          = state.get("active_app"),
+            active_window       = state.get("active_window"),
+            browser_tab         = state.get("browser_domain"), # Mapping domain to tab for now
+            media_playing       = state.get("media_playing"),
+            media_source        = state.get("media_source"),
+            media_title         = state.get("media_title"),
+            media_status        = "playing" if state.get("media_playing") else "nothing",
+            cpu                 = state.get("cpu_usage"),
+            ram                 = state.get("ram_usage"),
+            battery             = state.get("battery", 100),
+            charging            = state.get("charging", True),
+            network             = True, # Placeholder
+            idle                = state.get("idle"),
+            idle_seconds        = state.get("idle_seconds"),
+            workflow            = state.get("current_activity"),
+            workflow_confidence = state.get("activity_confidence"),
+            recent_actions      = list(self._memory.recent_actions)[-5:],
+            session_memory      = self._memory.to_dict(),
+        )
+
+        with self._lock:
+            self._snapshot = snap
+            
+        # Feed session memory (duplicated for now to maintain history)
+        self._memory.add_workflow(snap.workflow)
+        self._memory.add_app(snap.active_app)
+
+        # Fire legacy change events
+        self._detect_changes(snap)
+
     # ── Lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
         """Start the background polling loop."""
         if self._thread and self._thread.is_alive():
             return
         self._stop_evt.clear()
+        self._wire_foundation() # Wire foundation events
         self._thread = threading.Thread(target=self._loop, daemon=True, name="ContextEngine")
         self._thread.start()
-        logging.debug("ContextEngine: started")
+        logging.debug("ContextEngine: started (Event-Driven mode)")
 
     def stop(self) -> None:
         """Graceful shutdown."""
@@ -274,20 +319,15 @@ class ContextEngine:
 
     # ── Main poll loop ───────────────────────────────────────────────────────
     def _loop(self) -> None:
-        import psutil
-        psutil.cpu_percent(interval=None)  # prime the CPU counter
+        """Passive loop, just waiting for stop signal as logic is now event-driven."""
         while not self._stop_evt.is_set():
+            # Signal liveness to self-healing watchdog
             try:
-                self._refresh()
-                # Signal liveness to self-healing watchdog
-                try:
-                    from core import self_healing as _sh
-                    _sh.heartbeat("ContextEngine")
-                except Exception:
-                    pass
-            except Exception as exc:
-                logging.debug(f"ContextEngine._loop error: {exc}")
-            self._stop_evt.wait(_POLL_INTERVAL)
+                from core import self_healing as _sh
+                _sh.heartbeat("ContextEngine")
+            except Exception:
+                pass
+            self._stop_evt.wait(5.0) # Long wait
 
     def _refresh(self) -> None:
         now = datetime.now().isoformat()

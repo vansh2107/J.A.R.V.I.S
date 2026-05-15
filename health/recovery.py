@@ -46,7 +46,7 @@ class RecoveryCoordinator:
             node.recovery_attempts += 1
             node.last_recovery_time = now
 
-            logger.warning(f"Attempting recovery for {node.name} (Attempt {node.recovery_attempts}/{self.max_attempts})")
+            logger.debug(f"Attempting recovery for {node.name} (Attempt {node.recovery_attempts}/{self.max_attempts})")
 
             # Route specific recovery actions
             self._dispatch_recovery_signal(node)
