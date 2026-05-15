@@ -34,7 +34,7 @@ class WatchdogManager:
             # For now, we monitor collector health as a proxy
             for name, collector in self.env_manager.collectors.items():
                 if not collector.health.is_running:
-                    self.logger.critical(f"CRITICAL: Collector {name} has stalled. Triggering emergency restart.")
+                    self.logger.debug(f"CRITICAL: Collector {name} has stalled. Triggering emergency restart.")
                     try:
                         collector.start()
                         bus.publish(EnvTopics.HEALING_ACTION, {"subsystem": name, "action": "restart"})

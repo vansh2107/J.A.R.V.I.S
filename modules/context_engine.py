@@ -20,22 +20,7 @@ _COOLDOWN: Dict[str, float] = {
     "CodingStreak": 600.0, "DistractionAlert": 120.0,
 }
 
-_WORKFLOW_RULES: List[tuple] = [
-    (["code","vscode","vs code","kiro","pycharm","intellij","sublime","atom","vim","neovim","terminal","cmd","powershell","bash","git","github","stackoverflow","localhost","127.0.0.1","debugger","compiler","python","javascript","typescript","react","node"], "coding"),
-    (["figma","canva","photoshop","illustrator","xd","sketch","blender","inkscape","gimp","design","wireframe","prototype"], "designing"),
-    (["word","docs","notion","obsidian","typora","notepad","writing","essay","document","draft"], "writing"),
-    (["excel","sheets","tableau","powerbi","data","jupyter","notebook","pandas","analysis","csv"], "data work"),
-    (["zoom","meet","teams","webex","discord","call","meeting","conference","gmeet"], "meeting"),
-    (["youtube","netflix","hotstar","primevideo","vlc","mpv","episode","movie","twitch","stream","jiohotstar"], "watching"),
-    (["spotify","music","soundcloud","gaana","jiosaavn","listening"], "listening"),
-    (["valorant","minecraft","steam","epic games","fortnite","pubg","gta","game","gaming","battlenet","origin","roblox"], "gaming"),
-    (["udemy","coursera","khan","lecture","study","learn","tutorial","course","classroom","edx","nptel","byju"], "studying"),
-    (["instagram","twitter","facebook","reddit","snapchat","tiktok","social","feed","reels"], "browsing social"),
-    (["gmail","outlook","mail","inbox","email","compose"], "email"),
-    (["whatsapp","telegram","messenger","chat","message"], "messaging"),
-]
 
-_NEUTRAL_APPS = {"explorer","taskbar","desktop","start","jarvis","hud","context_engine","searchhost","shellexperiencehost","startmenuexperiencehost","applicationframehost","systemsettings"}
 
 
 def _ctx_publish(event_type: str, data: Any, priority: _EventPriority = _EventPriority.MEDIUM) -> None:
@@ -66,127 +51,6 @@ class ContextSnapshot:
         return {k: getattr(self, k) for k in self.__slots__}
     def __repr__(self) -> str:
         return f"<Context app={self.active_app!r} workflow={self.workflow!r} media={self.media_title!r} idle={self.idle}>"
-
-class _ActivityTracker:
-    """Tracks foreground app, window title, browser tab, idle seconds."""
-    def get_active_window_info(self) -> Tuple[str, str, str]:
-        app_name = win_title = browser_tab = ""
-        try:
-            import win32gui, win32process, psutil
-            hwnd = win32gui.GetForegroundWindow()
-            if not hwnd:
-                return app_name, win_title, browser_tab
-            win_title = win32gui.GetWindowText(hwnd) or ""
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-            try:
-                app_name = psutil.Process(pid).name().lower().replace(".exe", "")
-            except Exception:
-                pass
-            for b in ("chrome","brave","edge","firefox","opera"):
-                if b in app_name or b in win_title.lower():
-                    parts = re.split(r"\s[-–]\s", win_title)
-                    if len(parts) >= 2:
-                        browser_tab = parts[0].strip()
-                    break
-        except Exception as exc:
-            logging.debug(f"ActivityTracker: {exc}")
-        return app_name, win_title, browser_tab
-
-    def get_idle_seconds(self) -> float:
-        try:
-            class _LII(ctypes.Structure):
-                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-            lii = _LII()
-            lii.cbSize = ctypes.sizeof(lii)
-            ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii))
-            millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
-            return max(millis / 1000.0, 0.0)
-        except Exception:
-            return 0.0
-
-class _MediaIntelligence:
-    """Reads media state from Windows SMTC (Spotify, YouTube, VLC, etc.)."""
-    def get_media_state(self) -> Dict[str, Any]:
-        result: Dict[str, Any] = {"playing": False, "source": "", "title": "", "status": "nothing"}
-        try:
-            from winsdk.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as _MM
-            async def _fetch() -> Dict[str, Any]:
-                mgr = await _MM.request_async()
-                session = mgr.get_current_session()
-                if session is None:
-                    return result
-                pb = session.get_playback_info()
-                status = {4: "playing", 5: "paused", 3: "stopped"}.get(pb.playback_status if pb else 0, "nothing")
-                title = ""
-                try:
-                    props = await session.try_get_media_properties_async()
-                    t = (props.title or "").strip()
-                    a = (props.artist or "").strip()
-                    title = f"{a} - {t}" if a else t
-                except Exception:
-                    pass
-                source = ""
-                try:
-                    raw = (session.source_app_user_model_id or "").lower()
-                    for name in ("spotify","chrome","brave","edge","vlc","firefox"):
-                        if name in raw:
-                            source = name.capitalize()
-                            break
-                    if not source:
-                        source = raw.split("!")[-1].split(".")[0].capitalize()
-                except Exception:
-                    pass
-                return {"playing": status == "playing", "source": source, "title": title, "status": status}
-            result = asyncio.run(_fetch())
-        except Exception as exc:
-            logging.debug(f"MediaIntelligence: {exc}")
-        return result
-
-class _SystemMonitor:
-    """Tracks CPU, RAM, battery, network via psutil."""
-    def get_system_state(self) -> Dict[str, Any]:
-        state: Dict[str, Any] = {"cpu": 0.0, "ram": 0.0, "battery": 100.0, "charging": True, "network": True}
-        try:
-            import psutil
-            state["cpu"] = round(psutil.cpu_percent(interval=None), 1)
-            state["ram"] = round(psutil.virtual_memory().percent, 1)
-            batt = psutil.sensors_battery()
-            if batt:
-                state["battery"] = round(batt.percent, 1)
-                state["charging"] = bool(batt.power_plugged)
-            net = psutil.net_io_counters()
-            state["network"] = (net.bytes_sent + net.bytes_recv) > 0
-        except Exception as exc:
-            logging.debug(f"SystemMonitor: {exc}")
-        return state
-
-class _WorkflowDetector:
-    """Infers user workflow from app + window + browser tab + media state."""
-    def __init__(self):
-        self._recent: deque = deque(maxlen=8)
-    def infer(self, app: str, window: str, tab: str, media: Dict[str, Any]) -> Tuple[str, float]:
-        if app.lower() in _NEUTRAL_APPS:
-            return "idle", 0.0
-        haystack = f"{app} {window} {tab}".lower()
-        scores: Dict[str, float] = {}
-        for keywords, label in _WORKFLOW_RULES:
-            hits = sum(1 for kw in keywords if kw in haystack)
-            if hits:
-                scores[label] = hits / max(len(keywords), 1)
-        if media.get("playing"):
-            src = (media.get("source") or "").lower()
-            if "spotify" in src or "music" in haystack:
-                scores["listening"] = scores.get("listening", 0.0) + 0.5
-            if "youtube" in haystack or "netflix" in haystack:
-                scores["watching"] = scores.get("watching", 0.0) + 0.5
-        if not scores:
-            return "idle", 0.0
-        best = max(scores, key=scores.__getitem__)
-        conf = min(scores[best] * 4.0, 1.0)
-        self._recent.append(best)
-        if len(self._recent) >= 3 and list(self._recent)[-3:] == [best, best, best]:
-            conf = min(conf + 0.2, 1.0)
-        return best, round(conf, 2)
 
 class _SessionMemory:
     """Short-term session state: recent actions, commands, workflow log."""
@@ -237,10 +101,6 @@ class ContextEngine:
     """
 
     def __init__(self):
-        self._activity      = _ActivityTracker()
-        self._media         = _MediaIntelligence()
-        self._system        = _SystemMonitor()
-        self._workflow      = _WorkflowDetector()
         self._memory        = _SessionMemory()
         self._snapshot: Optional[ContextSnapshot] = None
         self._lock          = threading.Lock()
@@ -328,48 +188,6 @@ class ContextEngine:
             except Exception:
                 pass
             self._stop_evt.wait(5.0) # Long wait
-
-    def _refresh(self) -> None:
-        now = datetime.now().isoformat()
-        app, window, tab = self._activity.get_active_window_info()
-        idle_secs        = self._activity.get_idle_seconds()
-        media            = self._media.get_media_state()
-        sys_state        = self._system.get_system_state()
-        workflow, conf   = self._workflow.infer(app, window, tab, media)
-
-        idle = idle_secs >= _IDLE_THRESHOLD
-
-        snap = ContextSnapshot(
-            timestamp          = now,
-            active_app         = app,
-            active_window      = window,
-            browser_tab        = tab,
-            media_playing      = media["playing"],
-            media_source       = media["source"],
-            media_title        = media["title"],
-            media_status       = media["status"],
-            cpu                = sys_state["cpu"],
-            ram                = sys_state["ram"],
-            battery            = sys_state["battery"],
-            charging           = sys_state["charging"],
-            network            = sys_state["network"],
-            idle               = idle,
-            idle_seconds       = idle_secs,
-            workflow           = workflow,
-            workflow_confidence= conf,
-            recent_actions     = list(self._memory.recent_actions)[-5:],
-            session_memory     = self._memory.to_dict(),
-        )
-
-        with self._lock:
-            self._snapshot = snap
-
-        # Feed session memory
-        self._memory.add_workflow(workflow)
-        self._memory.add_app(app)
-
-        # Fire change events
-        self._detect_changes(snap)
 
     def _detect_changes(self, snap: ContextSnapshot) -> None:
         # App changed

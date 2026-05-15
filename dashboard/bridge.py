@@ -72,7 +72,7 @@ class RealtimeUpdateBridge:
             self._broadcast_task = asyncio.create_task(broadcast_loop())
             logger.info("Realtime Dashboard broadcast bridge online.")
         except RuntimeError:
-            logger.error("Cannot start broadcast bridge: No active asyncio event loop found.")
+            logger.debug("Cannot start broadcast bridge: No active asyncio event loop found.")
 
     def stop_broadcasting(self):
         self._running = False

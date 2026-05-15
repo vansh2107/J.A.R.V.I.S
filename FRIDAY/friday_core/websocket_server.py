@@ -143,26 +143,19 @@ class FridayServer:
             port = Config.PORT
             for sep in ("━" * 52,):
                 _banner(sep, decorative=True)
-            _banner(
-                "FRIDAY WebSocket server ONLINE",
-            )
-            _banner(f"  Endpoint  : ws://{ip}:{port}/ws")
-            _banner(f"  Health    : http://{ip}:{port}/health")
-            _banner(f"  Binding   : {Config.HOST}:{port}  (all interfaces)")
-            _banner(f"  Token     : {Config.SECRET_TOKEN[:4]}{'*' * (len(Config.SECRET_TOKEN)-4)}")
+            _banner("FRIDAY WebSocket server ONLINE", decorative=True)
+            _banner(f"  Endpoint  : ws://{ip}:{port}/ws", decorative=True)
+            _banner(f"  Health    : http://{ip}:{port}/health", decorative=True)
+            _banner(f"  Binding   : {Config.HOST}:{port}  (all interfaces)", decorative=True)
+            _banner(f"  Token     : {Config.SECRET_TOKEN[:4]}{'*' * (len(Config.SECRET_TOKEN)-4)}", decorative=True)
             for sep in ("━" * 52,):
                 _banner(sep, decorative=True)
-            _banner("Waiting for FRIDAY app to connect…")
-            _banner(f"  → Open the FRIDAY app on your phone")
-            _banner(f"  → Make sure phone is on the same Wi-Fi as this PC")
-            _banner(f"  → Set server IP to {ip} in the app")
+            _banner("Waiting for FRIDAY app to connect…", decorative=True)
+            _banner(f"  → Open the FRIDAY app on your phone", decorative=True)
+            _banner(f"  → Make sure phone is on the same Wi-Fi as this PC", decorative=True)
+            _banner(f"  → Set server IP to {ip} in the app", decorative=True)
             for sep in ("━" * 52,):
                 _banner(sep, decorative=True)
-            friday_jarvis_say(
-                f"FRIDAY is listening on port {port}. "
-                f"In the app, set the desktop address to {ip}.",
-                blocking=False,
-            )
             self._bind_event.set()   # unblock start()
 
         @app.get("/health")
@@ -599,7 +592,7 @@ class FridayServer:
         Config.validate()
         _banner(
             f"Starting FRIDAY WebSocket server on {Config.HOST}:{Config.PORT}…",
-            speak="FRIDAY is starting the phone link server.",
+            decorative=True
         )
 
         cfg = uvicorn.Config(
@@ -632,7 +625,7 @@ class FridayServer:
         else:
             _banner(
                 f"Server confirmed listening on port {Config.PORT}",
-                speak=f"FRIDAY server is listening on port {Config.PORT}.",
+                decorative=True
             )
 
     def _run_server_thread(self) -> None:

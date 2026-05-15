@@ -61,7 +61,10 @@ class DashboardManager:
             asyncio.set_event_loop(loop)
             config = uvicorn.Config(app=self.app, host="0.0.0.0", port=self.port, log_level="warning")
             server = uvicorn.Server(config)
-            loop.run_until_complete(server.serve())
+            try:
+                loop.run_until_complete(server.serve())
+            except Exception as e:
+                logger.debug(f"Dashboard server could not bind to port {self.port}: {e}")
             
         self._server_thread = threading.Thread(target=run_server, daemon=True, name="DashboardServer")
         self._server_thread.start()

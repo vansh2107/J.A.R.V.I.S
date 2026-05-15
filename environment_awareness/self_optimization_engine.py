@@ -28,7 +28,7 @@ class SelfOptimizationEngine:
             # Check collector health
             for name, collector in self.env_manager.collectors.items():
                 if not collector.health.is_running:
-                    self.logger.warning(f"Collector {name} is down. Attempting self-repair.")
+                    self.logger.debug(f"Collector {name} is down. Attempting self-repair.")
                     try:
                         collector.start()
                         bus.publish(EnvTopics.HEALTH_SELF_REPAIR, {"subsystem": name, "status": "restarted"})
