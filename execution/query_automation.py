@@ -15,10 +15,14 @@ import pygetwindow as gw
 import pyautogui
 import pyperclip
 import win32gui
+import win32process
 from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from jarvis import jarvis_say, shared_hud, resolve_browser, _encode_query, SUPPORTED_PLATFORMS
+from execution.system_actions import SystemActions
+from utilities.logger import JarvisLogger
 
 class QueryAutomation:
     """Intent-type classification system that selects platforms based on what kind

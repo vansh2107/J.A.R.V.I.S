@@ -19,6 +19,9 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+import win32process
+from execution.system_actions import SystemActions
+from jarvis import jarvis_say, SUPPORTED_PLATFORMS, SUPPORTED_BROWSERS
 
 class MediaSearcher:
     """Handles searching and playing media with Auto-Play capability."""

@@ -49,6 +49,17 @@ class ActionExecutor:
     @staticmethod
     def execute_manual(context_name: str, command: str, memory: JarvisMemory = None):
         """# UPDATED: Instant manual execution bypassing AI with Memory integration."""
+        from jarvis import jarvis_say, mute_voice, unmute_voice, _extract_percent, close_web_app, shared_hud, persistent_memory, _take_screenshot, resolve_browser
+        from execution.system_actions import SystemActions
+        from awareness.behavior_tracker import BehaviorTracker
+        from cognition.command_parser import CommandParser
+        from execution.whatsapp_messenger import WhatsAppMessenger
+        from utilities.logger import JarvisLogger
+        from execution.media_search import MediaSearcher
+        from execution.media_controller import MediaController
+        
+        WEB_APPS = SystemActions.WEB_APPS
+
         cmd_lower = command.lower().strip()
         
         # Helper to find browser in text
@@ -467,7 +478,16 @@ class ActionExecutor:
 
     @staticmethod
     def execute(context_name: str, command: str, ai_data: Dict = None, memory: JarvisMemory = None):
-        
+        from jarvis import jarvis_say, _take_screenshot, resolve_browser
+        from execution.system_actions import SystemActions
+        from cognition.command_parser import CommandParser
+        from utilities.logger import JarvisLogger
+        from execution.media_search import MediaSearcher
+        from integrations.translator import TranslationEngine
+        from cognition.data_analyzer import DataAnalyzer
+        from execution.file_opener import FileOpener
+        from interfaces.chat_manager import ChatManager
+
         # Scenario A: Use AI Structured Data
         if ai_data and ai_data.get("type") == "command":
             intent = ai_data.get("intent")

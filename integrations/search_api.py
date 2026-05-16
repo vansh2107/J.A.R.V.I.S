@@ -19,6 +19,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from cognition.intent_router import IntentRouter
 
 class SearchManager:
     """Fetches real-time search results and news, integrates with AI responses."""

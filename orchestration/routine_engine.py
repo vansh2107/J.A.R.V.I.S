@@ -19,6 +19,9 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+import difflib
+from jarvis import jarvis_say
+from execution.action_executor import ActionExecutor
 
 class RoutineEngine:
     """Manages named routines: create, persist, and execute multi-step command sequences.

@@ -19,6 +19,8 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+import difflib
+from execution.system_actions import SystemActions
 
 class FileOpener:
     """Scans user directories and drives for files and folders. Call once at startup."""

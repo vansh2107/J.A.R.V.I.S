@@ -14,6 +14,7 @@ _IDLE_THRESHOLD = 120
 _HISTORY_LEN    = 40
 _BATTERY_LOW    = 20
 _BATTERY_CRIT   = 10
+_NEUTRAL_APPS = {"explorer", "cmd", "powershell", "taskmgr", "settings", "jarvis"}
 _COOLDOWN: Dict[str, float] = {
     "BatteryLow": 300.0, "BatteryCritical": 60.0,
     "UserIdle": 180.0, "WorkflowChanged": 30.0,

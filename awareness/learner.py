@@ -17,8 +17,11 @@ import pyperclip
 import win32gui
 from typing import Optional, Dict, Any, List, Tuple
 import itertools
+from collections import Counter
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from utilities.logger import JarvisLogger
+from jarvis import jarvis_say
 
 from memory.persistent_memory import JarvisMemory
 

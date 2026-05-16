@@ -19,6 +19,8 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from execution.system_actions import SystemActions
+from jarvis import jarvis_say
 
 class YouTubeSubscriptions:
     """Monitors subscribed YouTube channels for new uploads via RSS (feedparser).
@@ -166,6 +168,18 @@ class YouTubeSubscriptions:
                     f"New video detected: '{v['title']}' from {v['channel']}.",
                     Colors.GREEN
                 )
+
+        # Inject into central Action Context for "play it" support
+        first_video = show[0]
+        url = first_video.get("link") or f"https://www.youtube.com/watch?v={first_video['id']}"
+        action_ctx.update_ctx(active_media=first_video['title'], active_media_url=url)
+        action_ctx.set_pending(PendingAction(
+            type=ActionType.BROWSER_TARGET,
+            target=url,
+            payload={"url": url},
+            source="youtube_subscriptions",
+            description=f"Play YouTube video: {first_video['title']}"
+        ))
 
         jarvis_say("Say 'play it' to watch the first one, Boss.", Colors.MAGENTA)
 

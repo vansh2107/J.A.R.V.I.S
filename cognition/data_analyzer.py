@@ -1,25 +1,15 @@
 import os
-import json
-import time
-import re
-import sys
 import logging
-import requests
-import urllib.parse
-import subprocess
-import threading
-import datetime
-from datetime import datetime, timedelta
-import psutil
-import pygetwindow as gw
-import pyautogui
-import pyperclip
-import win32gui
 from typing import Optional, Dict, Any, List, Tuple
-import itertools
-from utilities.colors import Colors
-from modules.action_context import action_ctx, ActionType, PendingAction
 
+try:
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from sklearn.linear_model import LinearRegression
+    _DATA_LIBS_AVAILABLE = True
+except ImportError:
+    _DATA_LIBS_AVAILABLE = False
 class DataAnalyzer:
     """Loads CSV/Excel files, generates insights, charts, and linear predictions.
     

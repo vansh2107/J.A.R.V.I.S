@@ -20,6 +20,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from execution.system_actions import SystemActions
 
 class MediaController:
     """Universal media control system using Windows Media Transport API.

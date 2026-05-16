@@ -20,6 +20,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from awareness.behavior_tracker import BehaviorTracker
 
 class TaskReminder:
     """Persistent daily task reminder system.
@@ -164,6 +165,8 @@ class TaskReminder:
         pending = TaskReminder.get_pending_tasks(memory)
         if not pending:
             return  # stay silent — no tasks
+
+        from jarvis import jarvis_say
 
         count = len(pending)
         label = "task" if count == 1 else "tasks"

@@ -253,7 +253,8 @@ class AppLauncher:
         tgt_lower = tgt.lower()
 
         try:
-            from jarvis import LocalAppCache, SystemActions, jarvis_say
+            from memory.app_cache import LocalAppCache
+            from execution.system_actions import SystemActions
             from utilities.colors import Colors
         except Exception as e:
             return False, f"Import error: {e}"
@@ -351,7 +352,7 @@ class FileResolver:
         tgt_lower = target.lower().strip()
 
         try:
-            from jarvis import FileOpener
+            from execution.file_opener import FileOpener
         except Exception as e:
             return False, "", f"Import error: {e}"
 
@@ -469,7 +470,8 @@ class LauncherOrchestrator:
         # want_app, file-extension, generic file-first, app fallback.
         # It calls jarvis_say() internally, so we just need to return a result dict.
         try:
-            from jarvis import SystemActions, jarvis_say
+            from execution.system_actions import SystemActions
+            from jarvis import jarvis_say
         except Exception as e:
             return {
                 "success": False, "intent": Intent.UNKNOWN, "confidence": 0.0,

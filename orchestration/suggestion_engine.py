@@ -19,6 +19,8 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from cognition.intent_router import IntentRouter
+import random
 
 class SuggestionEngine:
     """Analyzes user behavior from memory and generates 1 smart suggestion

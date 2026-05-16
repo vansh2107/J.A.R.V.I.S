@@ -20,6 +20,11 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+import webbrowser
+import shutil
+import win32process
+from execution.file_opener import FileOpener
+from memory.app_cache import LocalAppCache
 
 class SystemActions:
     """Enhanced system commands with robust local detection."""
@@ -507,6 +512,7 @@ class SystemActions:
         """
         target = target.strip()
         target_lower = target.lower()
+        from jarvis import jarvis_say
 
         # ── helpers ───────────────────────────────────────────────────────────
         def _launch_exe(path: str) -> bool:
@@ -797,7 +803,8 @@ class SystemActions:
         # ======================================================================
         # STEP 0: INTENT DETECTION
         # ======================================================================
-        
+        from jarvis import SUPPORTED_BROWSERS
+
         # -- Handle "close this / current" -------------------------------------
         if not target or target.strip().lower() in ("this", "this app", "current", "current app", "it"):
             try:

@@ -19,6 +19,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from jarvis import jarvis_say
 
 class IntentRouter:
     """Uses Grok AI (xAI) to analyze user input and extract intent/entities."""

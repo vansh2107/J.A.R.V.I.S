@@ -19,6 +19,8 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
+from jarvis import jarvis_say
+from execution.whatsapp_messenger import WhatsAppMessenger
 
 class WhatsAppIntelligence:
     """Background WhatsApp message monitor with AI-suggested replies.

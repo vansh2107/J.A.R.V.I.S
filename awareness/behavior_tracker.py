@@ -106,6 +106,7 @@ class BehaviorTracker:
     @staticmethod
     def start_time_analysis(memory: JarvisMemory):
         """Analyze if user started early, late, or on time."""
+        from jarvis import jarvis_say
         base = BehaviorTracker.time_to_minutes(memory.base_start_time)
         now = BehaviorTracker.current_time_in_minutes()
         diff = now - base  # positive = late, negative = early
@@ -127,6 +128,7 @@ class BehaviorTracker:
     @staticmethod
     def handle_daily_end(memory: JarvisMemory):
         """Handle end-of-day logout - analyze sleep time."""
+        from jarvis import jarvis_say
         today = BehaviorTracker.get_today_date()
         
         # Prevent overwriting if already logged out today
@@ -143,6 +145,7 @@ class BehaviorTracker:
     @staticmethod
     def sleep_time_analysis(memory: JarvisMemory):
         """Analyze if user is logging out early, late, or on time."""
+        from jarvis import jarvis_say
         base = BehaviorTracker.time_to_minutes(memory.base_sleep_time)
         now = BehaviorTracker.current_time_in_minutes()
         
@@ -224,6 +227,7 @@ class BehaviorTracker:
     @staticmethod
     def daily_insight(memory: JarvisMemory, last_logout_time: str = ""):
         """Show daily insight on first launch."""
+        from jarvis import jarvis_say
         favourite_song = BehaviorTracker.get_favourite_song(memory)
         preferred_browser = BehaviorTracker.get_preferred_browser(memory)
         song_count = sum(memory.music_preferences.values())
@@ -271,6 +275,7 @@ class BehaviorTracker:
     @staticmethod
     def late_night_check(memory: JarvisMemory):
         """Check if user is still active past midnight and warn them."""
+        from jarvis import jarvis_say
         now = BehaviorTracker.current_time_in_minutes()
         
         # After 00:30 (30 mins past midnight) and before 06:00
