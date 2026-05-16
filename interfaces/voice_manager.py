@@ -16,7 +16,6 @@ import pyautogui
 import pyperclip
 import win32gui
 from typing import Optional, Dict, Any, List, Tuple
-from jarvis import jarvis_say
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
@@ -30,7 +29,8 @@ class VoiceManager:
         try:
             import speech_recognition as sr
         except ImportError:
-            jarvis_say("Speech recognition library not found. Please run: pip install SpeechRecognition PyAudio", Colors.RED)
+            import jarvis
+            jarvis.jarvis_say("Speech recognition library not found. Please run: pip install SpeechRecognition PyAudio", Colors.RED)
             return None
 
         recognizer = sr.Recognizer()

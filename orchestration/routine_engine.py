@@ -20,7 +20,6 @@ import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
 import difflib
-from jarvis import jarvis_say
 from execution.action_executor import ActionExecutor
 
 class RoutineEngine:
@@ -242,7 +241,8 @@ class RoutineEngine:
         display_name = routine.get("display_name", name.title())
 
         print()  # blank line before routine banner
-        jarvis_say(f"Starting routine: {display_name}, Boss.", Colors.CYAN)
+        import jarvis
+        jarvis.jarvis_say(f"Starting routine: {display_name}, Boss.", Colors.CYAN)
 
         for i, step in enumerate(steps, start=1):
             cmd   = step.get("cmd", "").strip()
@@ -271,7 +271,8 @@ class RoutineEngine:
             if delay > 0:
                 time.sleep(delay)
 
-        jarvis_say("Routine completed, Boss.", Colors.GREEN)
+        import jarvis
+        jarvis.jarvis_say("Routine completed, Boss.", Colors.GREEN)
         print()  # blank line for spacing
         return True
 

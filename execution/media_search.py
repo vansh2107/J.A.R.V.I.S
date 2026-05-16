@@ -21,7 +21,6 @@ from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
 import win32process
 from execution.system_actions import SystemActions
-from jarvis import jarvis_say, SUPPORTED_PLATFORMS, SUPPORTED_BROWSERS
 
 class MediaSearcher:
     """Handles searching and playing media with Auto-Play capability."""
@@ -35,6 +34,7 @@ class MediaSearcher:
         
         # 1. Clean Query: Remove browser, platform and control keywords
         clean_query = query_lower
+        from jarvis import SUPPORTED_BROWSERS, SUPPORTED_PLATFORMS
         browsers = SUPPORTED_BROWSERS
         platforms = SUPPORTED_PLATFORMS
         modifiers = ["on", "in", "using", "with"]
@@ -90,7 +90,8 @@ class MediaSearcher:
         found, hwnd, media_type = SystemActions.find_media_window()
         
         if found and not force_new:
-            jarvis_say(f"Reusing existing {media_type.capitalize()} session, Boss.", Colors.CYAN)
+            import jarvis
+            jarvis.jarvis_say(f"Reusing existing {media_type.capitalize()} session, Boss.", Colors.CYAN)
             if SystemActions.focus_app(media_type):
                 time.sleep(0.6) # Wait for window to stabilize
                 
@@ -118,7 +119,8 @@ class MediaSearcher:
         
         # 4. Fallback: Open in new tab
         if force_new:
-            jarvis_say("Opening in new tab, Boss.", Colors.CYAN)
+            import jarvis
+            jarvis.jarvis_say("Opening in new tab, Boss.", Colors.CYAN)
 
         browser_app = SystemActions.BROWSERS.get(browser_exec, browser_exec) if browser_exec else "default browser"
         logging.debug(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")

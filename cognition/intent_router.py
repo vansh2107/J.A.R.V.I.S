@@ -19,7 +19,6 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
-from jarvis import jarvis_say
 
 class IntentRouter:
     """Uses Grok AI (xAI) to analyze user input and extract intent/entities."""
@@ -45,7 +44,8 @@ class IntentRouter:
     def _ollama_fallback(text: str, is_intent: bool = True):
         """# NEW: Fallback to local Ollama if Groq/Grok limits reached."""
         try:
-            jarvis_say("Local engine (Ollama) engaged...", Colors.YELLOW)
+            import jarvis
+            jarvis.jarvis_say("Local engine (Ollama) engaged...", Colors.YELLOW)
             url = "http://localhost:11434/api/generate"
             
             if is_intent:

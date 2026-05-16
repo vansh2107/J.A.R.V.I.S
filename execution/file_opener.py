@@ -20,7 +20,6 @@ import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
 import difflib
-from execution.system_actions import SystemActions
 
 class FileOpener:
     """Scans user directories and drives for files and folders. Call once at startup."""
@@ -168,6 +167,7 @@ class FileOpener:
         Find file or folder matching query.
         Returns: (full_path, match_count) or None
         """
+        from execution.system_actions import SystemActions
         # Never match queries that look like URLs or domain names
         # e.g. "lovable.dev", "github.com", "example.co.in"
         if SystemActions.is_url(query.lower().strip()):

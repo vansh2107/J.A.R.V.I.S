@@ -19,7 +19,6 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
-from jarvis import jarvis_say
 from utilities.logger import JarvisLogger
 import difflib
 from execution.system_actions import SystemActions
@@ -169,7 +168,8 @@ class WhatsAppMessenger:
         #      each switch — stop when title contains "WhatsApp"
         #   4. If WhatsApp tab not found after cycling all tabs → open new tab
         #   5. If Chrome not open at all → launch it fresh
-        jarvis_say(f"Opening WhatsApp Web for {target.title()}, Boss.", Colors.CYAN)
+        import jarvis
+        jarvis.jarvis_say(f"Opening WhatsApp Web for {target.title()}, Boss.", Colors.CYAN)
 
         def _get_chrome_hwnd():
             """Return hwnd of the first visible Chrome window, or None."""
@@ -241,14 +241,16 @@ class WhatsAppMessenger:
                     pyautogui.hotkey("ctrl", "v")
                     time.sleep(0.2)
                     pyautogui.press("enter")
-                    jarvis_say("Loading WhatsApp Web...", Colors.YELLOW)
+                    import jarvis
+                    jarvis.jarvis_say("Loading WhatsApp Web...", Colors.YELLOW)
                     time.sleep(WhatsAppMessenger.T_PAGE_LOAD)
                 else:
                     time.sleep(1.0)  # let the tab settle after switching
         else:
             # Chrome not open at all — launch fresh
             SystemActions.open_url(WhatsAppMessenger.WHATSAPP_URL, browser_name="chrome")
-            jarvis_say("Waiting for WhatsApp Web to load...", Colors.YELLOW)
+            import jarvis
+            jarvis.jarvis_say("Waiting for WhatsApp Web to load...", Colors.YELLOW)
             time.sleep(WhatsAppMessenger.T_PAGE_LOAD)
 
         # -- Step 2: Reset UI state -------------------------------------------
@@ -284,7 +286,8 @@ class WhatsAppMessenger:
             similarity = WhatsAppMessenger._fuzzy_match(target, header)
             logging.debug(f"WhatsApp similarity: {similarity:.2f}")
             if similarity < 0.55:
-                jarvis_say(
+                import jarvis
+                jarvis.jarvis_say(
                     f"Chat opened is '{header}', not '{target}'. Aborting to avoid misfire, Boss.",
                     Colors.RED
                 )
@@ -326,7 +329,8 @@ class WhatsAppMessenger:
         time.sleep(WhatsAppMessenger.T_SEND_CONFIRM)
 
         # -- Step 10: Confirm -------------------------------------------------
-        jarvis_say(f"Message sent to {target.title()}, Boss.", Colors.GREEN)
+        import jarvis
+        jarvis.jarvis_say(f"Message sent to {target.title()}, Boss.", Colors.GREEN)
         JarvisLogger.log_action({
             "intent": "whatsapp_send",
             "target": target,

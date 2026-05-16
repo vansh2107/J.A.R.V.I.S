@@ -21,7 +21,6 @@ from collections import Counter
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
 from utilities.logger import JarvisLogger
-from jarvis import jarvis_say
 
 from memory.persistent_memory import JarvisMemory
 
@@ -31,6 +30,7 @@ class JarvisLearner:
     @staticmethod
     def update_preferences_from_logs(memory: JarvisMemory):
         """# NEW: Analyzes logs to detect usage patterns and update memory preferences."""
+        from jarvis import jarvis_say
         try:
             if not os.path.exists(JarvisLogger.LOG_FILE): return
             

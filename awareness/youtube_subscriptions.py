@@ -20,7 +20,6 @@ import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
 from execution.system_actions import SystemActions
-from jarvis import jarvis_say
 
 class YouTubeSubscriptions:
     """Monitors subscribed YouTube channels for new uploads via RSS (feedparser).
@@ -159,12 +158,14 @@ class YouTubeSubscriptions:
 
         for v in show:
             if startup:
-                jarvis_say(
+                import jarvis
+                jarvis.jarvis_say(
                     f"Boss, you have new video '{v['title']}' from {v['channel']}.",
                     Colors.GREEN
                 )
             else:
-                jarvis_say(
+                import jarvis
+                jarvis.jarvis_say(
                     f"New video detected: '{v['title']}' from {v['channel']}.",
                     Colors.GREEN
                 )
@@ -181,7 +182,8 @@ class YouTubeSubscriptions:
             description=f"Play YouTube video: {first_video['title']}"
         ))
 
-        jarvis_say("Say 'play it' to watch the first one, Boss.", Colors.MAGENTA)
+        import jarvis
+        jarvis.jarvis_say("Say 'play it' to watch the first one, Boss.", Colors.MAGENTA)
 
     # ── Memory persistence ────────────────────────────────────────────────────
 
@@ -216,12 +218,14 @@ class YouTubeSubscriptions:
             return False
 
         if not cls._pending_videos:
-            jarvis_say("No video queued right now, Boss.", Colors.YELLOW)
+            import jarvis
+            jarvis.jarvis_say("No video queued right now, Boss.", Colors.YELLOW)
             return True
 
         video = cls._pending_videos[0]
         url   = video.get("link") or f"https://www.youtube.com/watch?v={video['id']}"
-        jarvis_say(f"Opening '{video['title']}' by {video['channel']}, Boss.", Colors.CYAN)
+        import jarvis
+        jarvis.jarvis_say(f"Opening '{video['title']}' by {video['channel']}, Boss.", Colors.CYAN)
         SystemActions.open_url(url, browser_name="brave")
         cls._pending_videos = []   # clear after playing
         return True

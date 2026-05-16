@@ -19,7 +19,6 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
-from jarvis import jarvis_say
 from execution.whatsapp_messenger import WhatsAppMessenger
 
 class WhatsAppIntelligence:
@@ -128,10 +127,12 @@ class WhatsAppIntelligence:
 
         # Notify
         if new_count > 1:
-            jarvis_say(f"{sender} sent {new_count} new messages.", "")
+            import jarvis
+            jarvis.jarvis_say(f"{sender} sent {new_count} new messages.", "")
         else:
             msg_preview = f": {message}" if message else ""
-            jarvis_say(f"New WhatsApp message from {sender}{msg_preview}", "")
+            import jarvis
+            jarvis.jarvis_say(f"New WhatsApp message from {sender}{msg_preview}", "")
 
         # Don't overwrite a pending reply that hasn't been confirmed yet
         with cls._lock:
@@ -170,12 +171,14 @@ class WhatsAppIntelligence:
             # Also update session context so "reply to him" works later
             action_ctx.update_ctx(last_sender=sender, active_chat=sender)
 
-            jarvis_say(
+            import jarvis
+            jarvis.jarvis_say(
                 f"Suggested reply to {sender}: \"{suggestion}\"  —  say 'send it' to confirm.",
                 Colors.MAGENTA
             )
         else:
-            jarvis_say(
+            import jarvis
+            jarvis.jarvis_say(
                 "No reply suggestion available. Open WhatsApp to respond, Boss.",
                 Colors.YELLOW
             )
@@ -196,7 +199,8 @@ class WhatsAppIntelligence:
             if cls._pending_reply is not None:
                 if time.time() - cls._pending_timestamp > cls.REPLY_EXPIRY_SECS:
                     cls._pending_reply = None
-                    jarvis_say(
+                    import jarvis
+                    jarvis.jarvis_say(
                         "The reply suggestion expired. Ask me again if you want to respond.",
                         Colors.YELLOW
                     )
@@ -208,9 +212,11 @@ class WhatsAppIntelligence:
             if reply:
                 success, feedback = WhatsAppMessenger.send(reply["name"], reply["message"])
                 if success:
-                    jarvis_say("Message sent, Boss.", Colors.GREEN)
+                    import jarvis
+                    jarvis.jarvis_say("Message sent, Boss.", Colors.GREEN)
                 else:
-                    jarvis_say(f"Could not send — {feedback}", Colors.RED)
+                    import jarvis
+                    jarvis.jarvis_say(f"Could not send — {feedback}", Colors.RED)
                 return True   # consumed — had a pending reply
             else:
                 # No pending reply — don't consume the command, let it fall through
@@ -221,7 +227,8 @@ class WhatsAppIntelligence:
                 had_reply = cls._pending_reply is not None
                 cls._pending_reply = None
             if had_reply:
-                jarvis_say("Reply cancelled, Boss.", Colors.YELLOW)
+                import jarvis
+                jarvis.jarvis_say("Reply cancelled, Boss.", Colors.YELLOW)
                 return True   # consumed
             else:
                 return False  # nothing to cancel — let it fall through

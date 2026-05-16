@@ -20,7 +20,6 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
-from jarvis import jarvis_say, shared_hud, resolve_browser, _encode_query, SUPPORTED_PLATFORMS
 from execution.system_actions import SystemActions
 from utilities.logger import JarvisLogger
 
@@ -141,6 +140,8 @@ class QueryAutomation:
         if not query_text:
             return
 
+        from jarvis import shared_hud, resolve_browser, _encode_query
+
         shared_hud.activate(query=query_text, platforms=[])
         shared_hud.update_status("SCANNING", "#ffaa00")
         shared_hud.set_progress(10)
@@ -242,7 +243,8 @@ class QueryAutomation:
         # ── 9. Contextual JARVIS feedback ─────────────────────────────────────
         if platforms_opened:
             labels = " and ".join(PLATFORM_LABELS.get(k, k) for k in platforms_opened)
-            jarvis_say(f"Opening {labels} for that, Boss.", Colors.GREEN)
+            import jarvis
+            jarvis.jarvis_say(f"Opening {labels} for that, Boss.", Colors.GREEN)
         # (no feedback when open_platforms=False — AI answer already shown above)
 
         # ── 10. Log ────────────────────────────────────────────────────────────
