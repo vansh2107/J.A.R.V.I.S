@@ -254,7 +254,7 @@ class AppLauncher:
 
         try:
             from jarvis import LocalAppCache, SystemActions, jarvis_say
-            from modules.colors import Colors
+            from utilities.colors import Colors
         except Exception as e:
             return False, f"Import error: {e}"
 

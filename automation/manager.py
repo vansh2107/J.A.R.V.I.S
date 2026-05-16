@@ -2,7 +2,7 @@ import logging
 import threading
 from typing import Dict, Any
 
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 from .workflows import WorkflowRegistry
 from .triggers import TriggerEngine
 from .planner import ActionPlanner

@@ -1,7 +1,7 @@
 import psutil
 from .base_collector import BaseCollector
 from ..environment_events import EnvTopics
-from core.event_bus import bus
+from event_bus import bus
 
 class SystemMetricsCollector(BaseCollector):
     """Tracks CPU, RAM, and Battery metrics."""

@@ -3,7 +3,7 @@ import logging
 import copy
 from typing import Dict, Any, List, Optional
 
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .models import PresenceContext, PresenceState
 from .aggregator import SignalAggregator
 from .resolver import StateResolver

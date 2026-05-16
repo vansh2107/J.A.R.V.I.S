@@ -3,7 +3,7 @@ import time
 import logging
 import traceback
 from typing import Optional
-from core.event_bus import bus
+from event_bus import bus
 from ..environment_events import EnvTopics
 from ..environment_models import CollectorHealth
 

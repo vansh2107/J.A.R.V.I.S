@@ -2,7 +2,7 @@ import time
 import logging
 from typing import Dict, Any
 
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 from .store import MemoryStore
 from .engines import PatternDetector, ContextIndexer, HabitTracker
 

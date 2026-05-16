@@ -1,7 +1,7 @@
 import logging
 import json
 import os
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .environment_events import EnvTopics
 
 class RelationshipMemoryEngine:

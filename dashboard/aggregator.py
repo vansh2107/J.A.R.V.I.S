@@ -5,7 +5,7 @@ import json
 from collections import deque
 import logging
 
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 
 logger = logging.getLogger("LiveStateAggregator")
 

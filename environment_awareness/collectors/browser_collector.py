@@ -2,7 +2,7 @@ import re
 import time
 from .base_collector import BaseCollector
 from ..environment_events import EnvTopics
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 
 class BrowserCollector(BaseCollector):
     """Tracks browser domains and tab switches."""

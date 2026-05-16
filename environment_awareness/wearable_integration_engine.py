@@ -1,5 +1,5 @@
 import logging
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 
 class WearableIntegrationEngine:
     """

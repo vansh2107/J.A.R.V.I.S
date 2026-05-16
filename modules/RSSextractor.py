@@ -52,7 +52,7 @@ import sys
 import time
 import requests
 import feedparser
-from modules.colors import Colors
+from utilities.colors import Colors
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 

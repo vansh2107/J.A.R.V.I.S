@@ -5,7 +5,7 @@ import win32gui
 import win32con
 import psutil
 from typing import List, Dict, Optional, Any
-from core.event_bus import bus
+from event_bus import bus
 
 class WindowManager:
     """Handles deep window manipulation."""

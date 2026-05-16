@@ -666,7 +666,7 @@ class FridayServer:
     @staticmethod
     def _publish_event(event_type: str, payload: dict) -> None:
         try:
-            from core.event_bus import Event, EventPriority, bus
+            from event_bus import Event, EventPriority, bus
             from core.ecosystem_events import Subsystem
 
             bus.publish(

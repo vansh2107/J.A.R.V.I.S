@@ -1,6 +1,6 @@
 import logging
 import uuid
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .environment_events import EnvTopics
 from .environment_models import PlanState
 

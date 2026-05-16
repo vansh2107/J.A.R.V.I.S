@@ -3,7 +3,7 @@ import threading
 import logging
 from typing import Dict, Any
 
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 from .models import HealthRegistry
 from .tracker import SubsystemHeartbeatTracker
 from .recovery import RecoveryCoordinator

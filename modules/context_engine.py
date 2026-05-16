@@ -4,8 +4,8 @@ from collections import deque
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core.event_bus import EventPriority as _EventPriority
-from core.event_bus import bus as _ecosystem_bus
+from event_bus import EventPriority as _EventPriority
+from event_bus import bus as _ecosystem_bus
 from core.ecosystem_events import Subsystem as _Subsystem
 from environment_awareness import EnvTopics
 

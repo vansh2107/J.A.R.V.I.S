@@ -3,7 +3,7 @@ import logging
 import win32api
 from .base_collector import BaseCollector
 from ..environment_events import EnvTopics
-from core.event_bus import bus
+from event_bus import bus
 
 class InputCollector(BaseCollector):
     """

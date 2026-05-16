@@ -1,7 +1,7 @@
 import logging
 import time
 import uuid
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .environment_events import EnvTopics
 from .environment_models import TrustLevel, ActionAudit
 

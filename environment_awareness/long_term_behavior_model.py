@@ -1,7 +1,7 @@
 import logging
 import time
 from collections import defaultdict
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .environment_events import EnvTopics
 
 class LongTermBehaviorModel:

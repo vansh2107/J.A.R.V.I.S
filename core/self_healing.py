@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core.event_bus import bus, EventPriority
+from event_bus import bus, EventPriority
 
 # ---------------------------------------------------------------------------
 # SNAPSHOT FILE PATH

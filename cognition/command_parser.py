@@ -1,0 +1,217 @@
+import os
+import json
+import time
+import re
+import sys
+import logging
+import requests
+import urllib.parse
+import subprocess
+import threading
+import datetime
+from datetime import datetime, timedelta
+import psutil
+import pygetwindow as gw
+import pyautogui
+import pyperclip
+import win32gui
+from typing import Optional, Dict, Any, List, Tuple
+import itertools
+from utilities.colors import Colors
+from modules.action_context import action_ctx, ActionType, PendingAction
+
+from execution.system_actions import SystemActions
+from config import Config
+
+class CommandParser:
+    """Extracts clean intent from natural language commands.
+    
+    Handles:
+      - "open whatsapp on chrome" → app=whatsapp, browser=chrome, force_browser=True
+      - "play lofi on spotify" → query=lofi, platform=spotify
+      - "open github.com" → app=github.com (preserves URLs)
+    """
+    
+    BROWSERS = Config.SUPPORTED_BROWSERS
+    PLATFORMS = Config.SUPPORTED_PLATFORMS
+    
+    @staticmethod
+    def parse_open(command: str) -> dict:
+        """Parse open/launch/start commands.
+
+        Returns:
+            {
+                "app":           str,        # cleaned target (name, filename, or URL)
+                "browser":       str|None,   # detected browser name
+                "force_browser": bool,       # True if user said "in browser / on chrome"
+                "skip_files":    bool,       # True if user explicitly wants app/website
+                "want_app":      bool,       # True if user said "app" / "application"
+            }
+        """
+        cmd = command.strip()
+        cmd_lower = cmd.lower()
+
+        # ── Step 1: Strip leading verb (preserve casing for URLs) ─────────────
+        for verb in ("open", "launch", "start"):
+            if cmd_lower.startswith(verb + " ") or cmd_lower == verb:
+                cmd = cmd[len(verb):].strip()
+                cmd_lower = cmd.lower()
+                break
+
+        # ── Step 2: Detect browser modifier ───────────────────────────────────
+        browser = None
+        force_browser = False
+        for b in CommandParser.BROWSERS:
+            for pattern in (f"on {b}", f"in {b}", f"using {b}", f"with {b}"):
+                if pattern in cmd_lower:
+                    browser = b
+                    force_browser = True
+                    cmd_lower = cmd_lower.replace(pattern, "").strip()
+                    cmd = cmd.lower().replace(pattern, "").strip()
+                    break
+            if browser:
+                break
+
+        # Bare "in browser" / "on browser" / "online"
+        if not force_browser:
+            for phrase in ("in browser", "on browser", "on the web", "on web", "online"):
+                if phrase in cmd_lower:
+                    force_browser = True
+                    cmd_lower = cmd_lower.replace(phrase, "").strip()
+                    cmd = cmd[:len(cmd_lower)].strip()
+                    break
+
+        # ── Step 3: Detect explicit app/website keywords ──────────────────────
+        want_app = False
+        skip_files = force_browser  # browser flag already implies skip files
+        for keyword in (" app", " application", " program", " software",
+                        " website", " site", " web app"):
+            if keyword in cmd_lower:
+                want_app = True
+                skip_files = True
+                idx = cmd_lower.find(keyword)
+                cmd_lower = (cmd_lower[:idx] + cmd_lower[idx + len(keyword):]).strip()
+                cmd = (cmd[:idx] + cmd[idx + len(keyword):]).strip()
+                break
+
+        # ── Step 4: Clean trailing noise (only if not a URL) ──────────────────
+        if not SystemActions.is_url(cmd_lower):
+            for noise in ("locally",):
+                cmd_lower = cmd_lower.replace(noise, "").strip()
+            if cmd_lower.endswith(" on"):
+                cmd_lower = cmd_lower[:-3].strip()
+
+        app = cmd_lower.strip()
+
+        return {
+            "app":           app,
+            "browser":       browser,
+            "force_browser": force_browser,
+            "skip_files":    skip_files,
+            "want_app":      want_app,
+        }
+    
+    @staticmethod
+    def parse_play(command: str) -> dict:
+        """Parse play commands.
+        
+        Returns:
+            {
+                "query": str,         # song/video query
+                "platform": str|None, # youtube or spotify
+                "browser": str|None   # detected browser
+            }
+        """
+        cmd_lower = command.lower().strip()
+        
+        # Step 1: Strip "play"
+        if cmd_lower.startswith("play"):
+            cmd_lower = cmd_lower[4:].strip()
+        
+        # Step 2: Detect platform
+        platform = None
+        for p in CommandParser.PLATFORMS:
+            if f"on {p}" in cmd_lower:
+                platform = p
+                cmd_lower = cmd_lower.replace(f"on {p}", "")
+                break
+        
+        # Step 3: Detect browser
+        browser = None
+        for b in CommandParser.BROWSERS:
+            patterns = [f"on {b}", f"in {b}", f"using {b}"]
+            for pattern in patterns:
+                if pattern in cmd_lower:
+                    browser = b
+                    cmd_lower = cmd_lower.replace(pattern, "")
+                    break
+            if browser:
+                break
+        
+        query = cmd_lower.strip()
+        
+        return {
+            "query": query,
+            "platform": platform,
+            "browser": browser
+        }
+
+    @staticmethod
+    def parse_whatsapp(command: str) -> dict:
+        """Parse WhatsApp messaging commands.
+
+        Handles patterns like:
+          "reply to hdk on whatsapp that hi i am doing good"
+          "send message to mom on whatsapp that reached home"
+          "whatsapp hdk that hello"
+          "message hdk on whatsapp hi there"
+
+        Returns:
+            {
+                "target": str,    # contact name
+                "message": str,   # message text
+                "valid": bool     # False if parsing failed
+            }
+        """
+        cmd = command.strip()
+        cmd_lower = cmd.lower()
+
+        target = ""
+        message = ""
+
+        # ── Pattern 1: "reply to <name> on whatsapp that <msg>"
+        #               "send message to <name> on whatsapp that <msg>"
+        m = re.search(
+            r'(?:reply to|send(?:\s+\w+)?\s+to|message)\s+(.+?)\s+(?:on\s+)?whatsapp\s+that\s+(.+)',
+            cmd_lower
+        )
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            # Recover original casing for message
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        # ── Pattern 2: "whatsapp <name> that <msg>"
+        m = re.search(r'whatsapp\s+(.+?)\s+that\s+(.+)', cmd_lower)
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        # ── Pattern 3: "reply to <name> that <msg>"  (whatsapp implied)
+        m = re.search(r'reply to\s+(.+?)\s+that\s+(.+)', cmd_lower)
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        return {"target": "", "message": "", "valid": False}

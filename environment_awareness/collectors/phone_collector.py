@@ -1,5 +1,5 @@
 import logging
-from core.event_bus import bus
+from event_bus import bus
 from environment_awareness.environment_events import EnvTopics
 
 logger = logging.getLogger("EnvironmentAwareness.Collectors.Phone")

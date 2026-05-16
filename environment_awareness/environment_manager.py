@@ -1,6 +1,6 @@
 import logging
 from typing import Dict, List, Any
-from core.event_bus import bus
+from event_bus import bus
 from .environment_events import EnvTopics
 from .state_aggregator import StateAggregator
 from .activity_classifier import ActivityClassifier
@@ -140,7 +140,7 @@ class EnvironmentManager:
         
         try:
             from jarvis import jarvis_say_sync
-            from modules.colors import Colors
+            from utilities.colors import Colors
             jarvis_say_sync(message, Colors.CYAN)
         except ImportError:
             self.logger.error("Could not import jarvis_say_sync from jarvis.py")

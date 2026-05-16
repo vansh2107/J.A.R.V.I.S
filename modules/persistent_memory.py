@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 persistent_memory.py - J.A.R.V.I.S Long-Term Persistent Memory System
 
@@ -12,8 +13,7 @@ Storage: sessions.json (new file, separate from memory.json)
 Reuses:  JarvisMemory, JarvisLogger, context_engine.bus, BehaviorTracker patterns
 Does NOT duplicate: app_usage, command_frequency, music_preferences, tasks, routines
 """
-
-from __future__ import annotations
+from memory.persistent_memory import JarvisMemory
 import json, logging, os, re, threading, time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta

@@ -1,7 +1,7 @@
 import time
 import logging
 from datetime import datetime
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .environment_events import EnvTopics
 
 class TemporalEngine:

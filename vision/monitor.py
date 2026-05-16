@@ -82,8 +82,8 @@ class ScreenMonitor:
                         cap = self._capture_count
                     if cap % 20 == 0:
                         try:
-                            from core.event_bus import bus
-                            from core.event_bus import EventPriority
+                            from event_bus import bus
+                            from event_bus import EventPriority
                             from core.ecosystem_events import Subsystem
 
                             bus.publish(

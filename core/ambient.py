@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Dict, Any, Optional
 from dataclasses import dataclass, field
-from core.event_bus import bus, EventPriority
+from event_bus import bus, EventPriority
 
 @dataclass
 class AmbientState:

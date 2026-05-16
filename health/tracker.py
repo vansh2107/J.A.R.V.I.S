@@ -2,7 +2,7 @@ import time
 import logging
 from typing import Dict, Any
 from .models import HealthRegistry, HealthState
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 
 logger = logging.getLogger("HeartbeatTracker")
 

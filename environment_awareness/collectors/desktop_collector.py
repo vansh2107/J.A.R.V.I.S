@@ -4,7 +4,7 @@ import psutil
 import logging
 from .base_collector import BaseCollector
 from ..environment_events import EnvTopics
-from core.event_bus import bus
+from event_bus import bus
 
 class DesktopCollector(BaseCollector):
     """Tracks active window and application."""

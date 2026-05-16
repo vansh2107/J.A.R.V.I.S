@@ -39,7 +39,7 @@ from datetime import datetime
 from enum import Enum, auto
 from typing import Any, Callable, Dict, List, Optional
 
-from core.event_bus import bus, EventPriority
+from event_bus import bus, EventPriority
 
 
 # ---------------------------------------------------------------------------
@@ -393,7 +393,7 @@ class StartupOrchestrator:
             greeting = "Good day, Boss. J.A.R.V.I.S. online."
 
         try:
-            from modules.colors import Colors
+            from utilities.colors import Colors
         except Exception:
             class Colors:
                 CYAN = '\033[96m'; YELLOW = '\033[93m'
@@ -496,7 +496,7 @@ class StartupOrchestrator:
     def _deliver_resume_context(self) -> None:
         try:
             from modules import persistent_memory
-            from modules.colors import Colors
+            from utilities.colors import Colors
             from jarvis import jarvis_say_sync
 
             last = persistent_memory.get_last_session()
@@ -718,7 +718,7 @@ class StartupOrchestrator:
 
         try:
             from jarvis import jarvis_say_sync
-            from modules.colors import Colors
+            from utilities.colors import Colors
         except Exception:
             return
 

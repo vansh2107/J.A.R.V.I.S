@@ -1,6 +1,6 @@
 import logging
 from typing import List, Dict, Tuple
-from core.event_bus import bus, Event
+from event_bus import bus, Event
 from .environment_events import EnvTopics
 from .environment_models import ActivityProfile
 

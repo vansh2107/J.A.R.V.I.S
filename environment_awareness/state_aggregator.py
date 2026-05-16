@@ -2,7 +2,7 @@ import logging
 import threading
 import time
 from typing import Dict, Any, Optional
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 from .environment_models import EnvironmentState
 from .environment_events import EnvTopics
 

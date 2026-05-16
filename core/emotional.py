@@ -2,7 +2,7 @@ import time
 import logging
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, field
-from core.event_bus import bus, EventPriority
+from event_bus import bus, EventPriority
 
 @dataclass
 class EmotionalState:

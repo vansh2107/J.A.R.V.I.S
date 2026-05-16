@@ -2,7 +2,7 @@ import time
 import logging
 from typing import List
 from .models import SubsystemHealth, HealthState
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 
 logger = logging.getLogger("RecoveryCoordinator")
 

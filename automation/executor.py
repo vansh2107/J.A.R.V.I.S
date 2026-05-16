@@ -2,7 +2,7 @@ import logging
 import time
 from typing import List, Dict, Any, Tuple
 from .workflows import Workflow, ActionStep
-from core.event_bus import bus, Event, EventPriority
+from event_bus import bus, Event, EventPriority
 
 logger = logging.getLogger("ExecutionEngine")
 
