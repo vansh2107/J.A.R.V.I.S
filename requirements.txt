@@ -18,3 +18,7 @@ yt-dlp
 feedparser
 pyautogui
 PyAudio
+fastapi
+uvicorn
+mss
+Pillow

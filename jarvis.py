@@ -43,6 +43,7 @@ from typing import Optional, Tuple, Dict, List
 from dotenv import load_dotenv
 
 from jarvis_hud import JarvisHUD
+from config import Config
 shared_hud = JarvisHUD()
 
 # Suppress all Python warnings
@@ -69,14 +70,9 @@ except Exception:
 # ==============================================================================
 
 # Supported browsers and platforms (single source of truth)
-SUPPORTED_BROWSERS  = ["chrome", "brave", "edge", "msedge", "firefox"]
-SUPPORTED_PLATFORMS = ["youtube", "spotify"]
-
-WEB_APPS = {
-    "snapchat": "snapchat.com",
-    "whatsapp": "web.whatsapp.com",
-    "instagram": "instagram.com"
-}
+SUPPORTED_BROWSERS  = Config.SUPPORTED_BROWSERS
+SUPPORTED_PLATFORMS = Config.SUPPORTED_PLATFORMS
+WEB_APPS = Config.WEB_APPS
 
 # Browser process names that support tab cycling
 _BROWSER_PROCS = ["chrome.exe", "brave.exe", "msedge.exe", "firefox.exe"]
@@ -989,13 +985,13 @@ class JarvisEngine:
                 jarvis_say("Vision system online. What should I do, Boss?", Colors.CYAN)
                 return
             try:
-                # Add VISION/ subfolder to sys.path so `from VISION.xxx import`
-                # resolves correctly when running jarvis.py from the project root.
+                # Add project root to sys.path so `from vision.xxx import`
+                # resolves correctly when running jarvis.py from any location.
                 import sys as _sys, os as _os
-                _vision_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "VISION")
-                if _vision_dir not in _sys.path:
-                    _sys.path.insert(0, _vision_dir)
-                from VISION.agent import VisionAgent
+                _root_dir = _os.path.dirname(_os.path.abspath(__file__))
+                if _root_dir not in _sys.path:
+                    _sys.path.insert(0, _root_dir)
+                from vision.agent import VisionAgent
                 if self._vision_agent is None:
                     self._vision_agent = VisionAgent(voice_enabled=False)
                     self._vision_agent.start()

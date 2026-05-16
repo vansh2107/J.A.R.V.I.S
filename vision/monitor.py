@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Optional
 
-from VISION.screen import ScreenCapture
+from vision.screen import ScreenCapture
 
 
 class ScreenMonitor:
@@ -63,7 +63,7 @@ class ScreenMonitor:
 
                     # Draw cursor crosshair
                     try:
-                        from VISION.screen import _draw_cursor
+                        from vision.screen import _draw_cursor
                         mx, my = pyautogui.position()
                         draw = ImageDraw.Draw(img)
                         _draw_cursor(draw, mx, my, scale)
@@ -119,7 +119,7 @@ class ScreenMonitor:
         import mss as _mss
         import pyautogui
         from PIL import Image, ImageDraw, ImageFont
-        from VISION.screen import _draw_cursor
+        from vision.screen import _draw_cursor
 
         with _mss.mss() as sct:
             monitor = sct.monitors[1]
