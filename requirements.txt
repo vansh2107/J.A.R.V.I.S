@@ -1,67 +1,20 @@
-# J.A.R.V.I.S — Python Dependencies
-# Install all: pip install -r requirements.txt
-# Or with venv: .venv\Scripts\pip install -r requirements.txt
-
-# ── Windows API ───────────────────────────────────────────────────────────────
-pywin32==311
-psutil==7.2.2
-
-# ── Desktop automation ────────────────────────────────────────────────────────
-pyautogui==0.9.54
-pyperclip==1.11.0
-pygetwindow==0.0.9
-
-# ── Screen capture (Vision system) ───────────────────────────────────────────
-mss==10.2.0
-Pillow==12.2.0
-
-# ── OCR (Vision system) ───────────────────────────────────────────────────────
-# Requires Tesseract-OCR installed separately:
-# https://github.com/UB-Mannheim/tesseract/wiki
-pytesseract==0.3.13
-
-# ── Windows UI Automation (Vision accessibility tree) ────────────────────────
-uiautomation==2.0.18
-
-# ── Audio / volume control ────────────────────────────────────────────────────
-pycaw==20251023
-comtypes==1.4.16
-
-# ── HTTP requests ─────────────────────────────────────────────────────────────
-requests==2.33.1
-
-# ── Environment variables ─────────────────────────────────────────────────────
-python-dotenv==1.2.2
-
-# ── Web scraping ──────────────────────────────────────────────────────────────
-beautifulsoup4==4.14.3
-
-# ── YouTube (RSS feed + video URL resolution) ─────────────────────────────────
-feedparser==6.0.11
-yt-dlp==2026.3.17
-
-# ── Windows notification listener (WhatsApp real-time detection) ──────────────
-winsdk==1.0.0b10
-
-# ── AI models ─────────────────────────────────────────────────────────────────
-groq==1.2.0
-
-# ── Voice output (TTS) ────────────────────────────────────────────────────────
-pyttsx3==2.99
-
-# ── Voice input (STT) ─────────────────────────────────────────────────────────
-SpeechRecognition==3.16.1
-faster-whisper==1.2.1
-PyAudio==0.2.14
-
-# ── Data analysis (loaded lazily inside try/except) ───────────────────────────
-numpy==2.4.4
-pandas==3.0.2
-matplotlib==3.10.3
-scikit-learn==1.6.1
-openpyxl==3.1.5
-
-# ── FRIDAY — WebSocket server (mobile subsystem) ─────────────────────────────
-fastapi==0.115.12
-uvicorn[standard]==0.34.3
-websockets==15.0.1
+groq>=0.5.0
+python-dotenv>=1.0.0
+pywin32>=306
+psutil>=5.9.0
+WMI>=1.5.1
+pygetwindow
+requests
+urllib3
+pandas
+matplotlib
+scikit-learn
+numpy
+beautifulsoup4
+SpeechRecognition
+pycaw
+winsdk
+yt-dlp
+feedparser
+pyautogui
+PyAudio

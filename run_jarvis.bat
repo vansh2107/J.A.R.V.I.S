@@ -19,3 +19,4 @@ if not exist "%VENV_PYTHON%" (
 
 echo [JARVIS] Using Python: %VENV_PYTHON%
 "%VENV_PYTHON%" "%PROJECT_DIR%jarvis.py" %*
+pause
