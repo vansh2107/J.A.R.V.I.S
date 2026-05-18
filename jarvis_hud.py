@@ -72,11 +72,14 @@ _DRAG_HANDLE_H    = 30                  # height of the drag handle bar at top
 _DRAG_HANDLE_FILE = "logs/hud_position.json" # persisted window position
 
 # ── System stats polling ──────────────────────────────────────────────────────
-_stats_cache = {"cpu": 0.0, "gpu": 0.0, "battery": 0, "charging": False}
+_stats_cache = {"cpu": 0.0, "gpu": 0.0, "battery": 0, "charging": False, "focus": 0.5, "stress": 0.2, "frustration": False}
 _stats_lock  = threading.Lock()
+_wmi_client  = None
+_wmi_failed  = False
 
 def _poll_stats():
-    """Background thread: refresh CPU / GPU / battery every 2 s."""
+    """Background thread: refresh CPU / GPU / battery / cognitive focus every 2 s."""
+    global _wmi_client, _wmi_failed
     while True:
         try:
             import psutil
@@ -97,21 +100,47 @@ def _poll_stats():
             ).decode().strip()
             gpu = float(out.split("\n")[0].strip())
         except Exception:
-            try:
-                import wmi
-                w = wmi.WMI(namespace="root\\OpenHardwareMonitor")
-                for s in w.Sensor():
-                    if s.SensorType == "Load" and "GPU" in s.Name:
-                        gpu = float(s.Value)
-                        break
-            except Exception:
-                gpu = 0.0
+            if not _wmi_failed:
+                try:
+                    import wmi
+                    if _wmi_client is None:
+                        # Initialize WMI interface once
+                        import pythoncom
+                        pythoncom.CoInitialize()
+                        _wmi_client = wmi.WMI(namespace="root\\OpenHardwareMonitor")
+                    
+                    sensors = _wmi_client.Sensor()
+                    for s in sensors:
+                        if s.SensorType == "Load" and "GPU" in s.Name:
+                            gpu = float(s.Value)
+                            break
+                except Exception:
+                    _wmi_failed = True
+                    gpu = 0.0
+
+        # Dynamic cognitive tracking ingest from VERONICA DI singletons
+        focus, stress, frustration = 0.5, 0.2, False
+        try:
+            from veronica.di import container as _v_container
+            from veronica.cognition.tracker import VeronicaCognitiveStateTracker as _v_Tracker
+            _v_tracker = _v_container.resolve(_v_Tracker)
+            if _v_tracker:
+                _v_state = getattr(_v_tracker, "_cached_state", None)
+                if _v_state:
+                    focus = _v_state.focus_level
+                    stress = _v_state.stress_level
+                    frustration = _v_state.frustration_loop_detected
+        except Exception:
+            pass
 
         with _stats_lock:
             _stats_cache["cpu"]      = cpu
             _stats_cache["gpu"]      = gpu
             _stats_cache["battery"]  = bat_pct
             _stats_cache["charging"] = bat_charging
+            _stats_cache["focus"]    = focus
+            _stats_cache["stress"]   = stress
+            _stats_cache["frustration"] = frustration
 
         time.sleep(2)
 
@@ -1068,7 +1097,9 @@ class JarvisHUD:
         """Draw CPU / GPU / Battery stats — pinned at fixed Y below reactor."""
         with _stats_lock:
             cpu = _stats_cache["cpu"]
-            gpu = _stats_cache["gpu"]
+            focus = _stats_cache.get("focus", 0.5) * 100.0
+            stress = _stats_cache.get("stress", 0.2) * 100.0
+            frustration = _stats_cache.get("frustration", False)
             bat = _stats_cache["battery"]
             charging = _stats_cache["charging"]
 
@@ -1080,11 +1111,11 @@ class JarvisHUD:
             fill=self.cyan_dim, width=1
         )
 
-        col_w  = (_W - 32) // 3
-        labels = ["CPU", "GPU", "BAT"]
-        values = [cpu, gpu, float(bat)]
-        bar_w  = col_w - 20   # fill-bar width
-        bar_h  = 7            # fill-bar height
+        col_w  = (_W - 32) // 4
+        labels = ["CPU", "FCS", "STR", "BAT"]
+        values = [cpu, focus, stress, float(bat)]
+        bar_w  = col_w - 14   # fill-bar width (scaled for 4 columns)
+        bar_h  = 6            # fill-bar height
 
         for i, (label, val) in enumerate(zip(labels, values)):
             x0 = 16 + i * col_w
@@ -1097,6 +1128,17 @@ class JarvisHUD:
                 pct_str = f"{int(val)}%"
                 if charging:
                     pct_str += " ⚡"
+            elif label == "FCS":
+                t = val / 100.0
+                col = self._lerp_color("#ffaa00", self.green, t)
+                pct_str = f"{int(val)}%"
+            elif label == "STR":
+                t = val / 100.0
+                col = self._lerp_color(self.green, "#ff3300", t)
+                pct_str = f"{int(val)}%"
+                if frustration and int(time.time() * 2) % 2 == 0:
+                    col = "#ff3300"
+                    pct_str = "ERR ⚠"
             else:
                 t   = val / 100.0
                 col = self._lerp_color(self.green, "#ff4400",

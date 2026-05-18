@@ -38,7 +38,8 @@ class IDEIntegration:
     def open_project(path: str):
         """Open a directory or file in VS Code."""
         try:
-            subprocess.Popen(["code", path], shell=True)
+            # Execute safely via explicit cmd list without shell injection risk
+            subprocess.Popen(["cmd.exe", "/c", "code", path], shell=False)
             return True
         except:
             return False
@@ -76,8 +77,8 @@ class DeviceManager:
     def set_volume(level: int):
         """Set system volume (0-100). Requires nircmd or similar, or native comtypes."""
         try:
-            # Using nircmd fallback if available, otherwise simplified
-            subprocess.run(f"nircmd.exe setsysvolume {int(level * 655.35)}", shell=True)
+            # Parameter list execution strictly shell-less
+            subprocess.run(["nircmd.exe", "setsysvolume", str(int(level * 655.35))], shell=False)
         except:
             pass
 

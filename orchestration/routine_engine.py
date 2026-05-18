@@ -368,3 +368,164 @@ class RoutineEngine:
         routine["modified"] = datetime.now().isoformat()
         self._save()
         return True, cmd
+
+    def handle_cli_command(self, command: str, engine) -> bool:
+        """Parse and execute a routine-related command.
+        
+        Returns True if the command was routine-related and handled, False otherwise.
+        """
+        import re
+        import jarvis
+        from utilities.colors import Colors
+        from utilities.logger import JarvisLogger
+
+        cmd_lower = command.lower().strip()
+
+        if cmd_lower.startswith("set routine"):
+            routine_name = cmd_lower.replace("set routine", "").strip()
+            if not routine_name:
+                jarvis.jarvis_say("Please give the routine a name. Example: set routine work mode", Colors.YELLOW)
+                return True
+            
+            # Check if routine already exists
+            if self.exists(routine_name):
+                jarvis.jarvis_say(f"Routine '{routine_name.title()}' already exists. Use 'update routine {routine_name}' to modify it.", Colors.YELLOW)
+                return True
+
+            jarvis.jarvis_say(f"Creating routine '{routine_name.title()}'. Enter commands one by one. Type done when finished.", Colors.CYAN)
+            print(f"        Type {Colors.BOLD}'done'{Colors.END}{Colors.CYAN} when finished.{Colors.END}")
+
+            steps = []
+            step_num = 1
+            while True:
+                raw = jarvis.live_input(f"  {Colors.YELLOW}Step {step_num} > {Colors.END}").strip()
+                if not raw:
+                    continue
+                if raw.lower() == "done":
+                    break
+                steps.append({"cmd": raw, "delay": 1})
+                print(f"  {Colors.GREEN}✓ Added: {raw}{Colors.END}")
+                step_num += 1
+
+            if steps:
+                success, message = self.create(routine_name, steps, overwrite=False)
+                if success:
+                    jarvis.jarvis_say(f"Routine '{routine_name.title()}' created with {len(steps)} step(s), Boss.", Colors.GREEN)
+                    JarvisLogger.log_action({"intent": "set_routine", "name": routine_name, "steps": len(steps), "success": True})
+                else:
+                    jarvis.jarvis_say(f"Could not create routine: {message}", Colors.RED)
+            else:
+                jarvis.jarvis_say("No steps recorded. Routine not saved.", Colors.YELLOW)
+            return True
+
+        if cmd_lower.startswith("activate"):
+            routine_name = cmd_lower.replace("activate", "").strip()
+            if not routine_name:
+                names = self.list_routines()
+                if names:
+                    jarvis.jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
+                else:
+                    jarvis.jarvis_say("No routines saved yet, Boss.", Colors.YELLOW)
+                return True
+
+            found = self.execute(routine_name, engine=engine, memory=engine.memory)
+            if not found:
+                jarvis.jarvis_say(f"No routine named '{routine_name.title()}' found, Boss.", Colors.RED)
+                names = self.list_routines()
+                if names:
+                    jarvis.jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
+            JarvisLogger.log_action({"intent": "activate_routine", "name": routine_name, "success": found})
+            return True
+
+        if cmd_lower.startswith("list routines"):
+            names = self.list_routines()
+            if names:
+                jarvis.jarvis_say("Saved routines:", Colors.CYAN)
+                for n in names:
+                    routine = self.read(n)
+                    if routine:
+                        steps = routine.get("steps", [])
+                        print(f"  {Colors.YELLOW}• {n}{Colors.END} — {len(steps)} step(s)")
+            else:
+                jarvis.jarvis_say("No routines saved yet, Boss.", Colors.YELLOW)
+            return True
+
+        if cmd_lower.startswith("delete routine") or cmd_lower.startswith("remove routine"):
+            routine_name = cmd_lower.replace("delete routine", "").replace("remove routine", "").strip()
+            if not routine_name:
+                jarvis.jarvis_say("Please specify which routine to delete.", Colors.YELLOW)
+                return True
+            
+            success, message = self.delete(routine_name)
+            if success:
+                jarvis.jarvis_say(f"Routine '{message}' deleted successfully, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": True})
+            else:
+                jarvis.jarvis_say(f"No routine named '{routine_name.title()}' found, Boss.", Colors.RED)
+                names = self.list_routines()
+                if names:
+                    jarvis.jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": False})
+            return True
+
+        # -- Routine editing (fuzzy matching) ----------------------------------
+        remove_pattern = r'remove\s+"([^"]+)"\s+from\s+(?:routine\s+)?(.+)'
+        remove_match = re.search(remove_pattern, cmd_lower)
+        if remove_match:
+            query = remove_match.group(1).strip()
+            routine_name = remove_match.group(2).strip()
+            
+            success, message = self.remove_step_by_text(routine_name, query)
+            if success:
+                jarvis.jarvis_say(f"Removed step '{message}' from {routine_name.title()}, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "step": message, "success": True})
+            else:
+                jarvis.jarvis_say(f"Could not remove step: {message}", Colors.RED)
+                if message == "Routine not found":
+                    names = self.list_routines()
+                    if names:
+                        jarvis.jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "success": False})
+            return True
+
+        update_pattern = r'update\s+"([^"]+)"\s+to\s+"([^"]+)"\s+in\s+(?:routine\s+)?(.+)'
+        update_match = re.search(update_pattern, cmd_lower)
+        if update_match:
+            old_query = update_match.group(1).strip()
+            new_cmd = update_match.group(2).strip()
+            routine_name = update_match.group(3).strip()
+            
+            success, message = self.update_step_by_text(routine_name, old_query, new_cmd)
+            if success:
+                jarvis.jarvis_say(f"Updated step to '{message}' in {routine_name.title()}, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "new_cmd": message, "success": True})
+            else:
+                jarvis.jarvis_say(f"Could not update step: {message}", Colors.RED)
+                if message == "Routine not found":
+                    names = self.list_routines()
+                    if names:
+                        jarvis.jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "success": False})
+            return True
+
+        add_pattern = r'add\s+"([^"]+)"\s+to\s+(?:routine\s+)?(.+)'
+        add_match = re.search(add_pattern, cmd_lower)
+        if add_match:
+            new_cmd = add_match.group(1).strip()
+            routine_name = add_match.group(2).strip()
+            
+            success, message = self.add_step_by_text(routine_name, new_cmd)
+            if success:
+                jarvis.jarvis_say(f"Added new step '{message}' to {routine_name.title()}, Boss.", Colors.GREEN)
+                JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "step": message, "success": True})
+            else:
+                jarvis.jarvis_say(f"Could not add step: {message}", Colors.RED)
+                if message == "Routine not found":
+                    names = self.list_routines()
+                    if names:
+                        jarvis.jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
+                JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "success": False})
+            return True
+
+        return False
+

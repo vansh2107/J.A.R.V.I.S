@@ -16,6 +16,7 @@ class Subsystem(str, Enum):
     JARVIS = "jarvis"
     VISION = "vision"
     FRIDAY = "friday"
+    VERONICA = "veronica"
 
 
 # Explicit remaps where auto PascalCase→snake would not match product vocabulary.
@@ -48,6 +49,8 @@ class Topics:
     INCOMING_CALL = "incoming_call"
     MICROPHONE_ACTIVITY = "microphone_activity"
     SCREEN_CONTEXT_CHANGED = "screen_context_changed"
+    VERONICA_INITIATIVE_FIRED = "veronica_initiative_fired"
+    VERONICA_FEEDBACK_RECEIVED = "veronica_feedback_received"
 
 
 class NotificationReceivedPayload(TypedDict, total=False):

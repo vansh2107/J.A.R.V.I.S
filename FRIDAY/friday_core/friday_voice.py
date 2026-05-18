@@ -32,7 +32,7 @@ def friday_jarvis_say(text: str, *, blocking: bool = False) -> None:
             import jarvis as _j
 
             col = getattr(getattr(_j, "Colors", None), "CYAN", "") or ""
-            _j.jarvis_say(str(text).strip(), col)
+            _j.jarvis_say(str(text).strip(), col, voice="female")
         except Exception as exc:
             log.warning("FRIDAY jarvis_say failed: %s  text=%r", exc, text[:200])
 

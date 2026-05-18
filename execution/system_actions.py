@@ -188,7 +188,8 @@ class SystemActions:
         try:
             # Using wttr.in (Free, no-key weather service)
             # format=%C+%t -> Condition + Temperature
-            response = requests.get(f"https://wttr.in/{location}?format=%C+%t", timeout=5)
+            from core.http_service import CentralHTTPService
+            response = CentralHTTPService.get_session().get(f"https://wttr.in/{location}?format=%C+%t", timeout=5)
             if response.status_code == 200:
                 weather_data = response.text
                 return f"The current weather in {location.capitalize()} is {weather_data}."
@@ -517,13 +518,7 @@ class SystemActions:
         # ── helpers ───────────────────────────────────────────────────────────
         def _launch_exe(path: str) -> bool:
             try:
-                subprocess.Popen(
-                    f'start "" "{path}"',
-                    shell=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
+                os.startfile(path)
                 return True
             except Exception as e:
                 logging.warning(f"open_app: launch failed for {path!r}: {e}")
@@ -531,6 +526,11 @@ class SystemActions:
 
         def _open_file(path: str) -> bool:
             try:
+                from core.sandbox import SecureExecutionSandbox
+                if not SecureExecutionSandbox.is_safe_path(path):
+                    logging.error(f"open_app: blocked unsafe file path {path!r}")
+                    jarvis_say("Access denied, Boss. The target file is outside whitelisted boundaries.", Colors.RED)
+                    return False
                 os.startfile(path)
                 return True
             except Exception as e:

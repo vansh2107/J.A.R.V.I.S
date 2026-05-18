@@ -688,6 +688,37 @@ class StartupOrchestrator:
             except ImportError as exc:
                 logging.debug(f"BootOrchestrator: Could not load Environment Awareness System: {exc}")
 
+            # Initialize VERONICA Cognitive Companion Subsystem
+            try:
+                import threading as _t
+                import asyncio as _asyncio
+                from veronica import orchestrator
+                
+                def _boot_veronica():
+                    _loop = _asyncio.new_event_loop()
+                    _asyncio.set_event_loop(_loop)
+                    
+                    # Set the event loop in the central event bus so async handlers run safely
+                    from event_bus import bus as _central_bus
+                    _central_bus.set_async_loop(_loop)
+                    
+                    # Run orchestrator initialization inside the new event loop
+                    _loop.run_until_complete(orchestrator.initialize())
+                    
+                    try:
+                        _loop.run_forever()
+                    except Exception as e:
+                        logging.debug(f"BootOrchestrator: VERONICA loop terminated: {e}")
+                
+                _t.Thread(
+                    target=_boot_veronica,
+                    daemon=True,
+                    name="VERONICACognitiveEngine",
+                ).start()
+                logging.debug("BootOrchestrator: VERONICA Cognitive Subsystem thread spawned.")
+            except Exception as exc:
+                logging.debug(f"BootOrchestrator: Could not load VERONICA Subsystem: {exc}")
+
         except Exception as exc:
             logging.debug(f"BootOrchestrator: background activation failed: {exc}")
 

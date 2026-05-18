@@ -421,6 +421,70 @@ class PersistentMemoryEngine:
             msg = f"You were {wf} ({last.browser_tab}) {time_str}. Resume?"
         jarvis_say_fn(msg, "\033[96m")  # Colors.CYAN equivalent
 
+        # Register a pending action for the resume suggestion
+        try:
+            from modules.action_context import action_ctx, PendingAction, ActionType
+            from core.dialogue_continuity import continuity_engine, ConversationProposal
+            
+            def _confirm_resume(action: PendingAction):
+                try:
+                    import jarvis as _j
+                    if getattr(_j, "_engine_instance", None):
+                        plan = self.get_resume_plan()
+                        resolved = plan.get("resolved")
+                        if resolved:
+                            _j.jarvis_say(f"Opening your session now, Boss.", "\033[92m")
+                            import threading
+                            threading.Thread(
+                                target=_j._engine_instance.handle_command,
+                                args=(resolved,),
+                                daemon=True
+                            ).start()
+                            return True, "Restoring session."
+                    return False, "Engine not loaded yet."
+                except Exception as e:
+                    return False, str(e)
+
+            def _cancel_resume(action: PendingAction):
+                import random
+                responses = [
+                    "Understood, Sir.",
+                    "Very well. Standing by.",
+                    "Alright. I won't reopen the session."
+                ]
+                return True, random.choice(responses)
+
+            # 1. Register in action context
+            action_ctx.set_pending(PendingAction(
+                type=ActionType.TASK_CONFIRMATION,
+                target="proactive_resume",
+                payload={"workflow": wf},
+                source="persistent_memory",
+                description=f"Resume your recent {wf} session",
+                execute_fn=_confirm_resume,
+                cancel_fn=_cancel_resume,
+            ))
+
+            # 2. Register in dialogue continuity engine
+            def _confirm_proposal(prop: ConversationProposal):
+                success, msg = _confirm_resume(None)
+                return success, msg
+
+            def _reject_proposal(prop: ConversationProposal):
+                _, msg = _cancel_resume(None)
+                return True, msg
+
+            continuity_engine.set_proposal(ConversationProposal(
+                id="proactive_resume",
+                text=msg,
+                intent="workflow_restore",
+                payload={"workflow": wf},
+                on_accept=_confirm_proposal,
+                on_reject=_reject_proposal,
+            ))
+        except Exception as e:
+            logging.debug(f"PersistentMemory: failed to register pending resume action: {e}")
+
     # ── Public retrieval API ─────────────────────────────────────────────────
 
     def get_last_session(self) -> Optional[WorkflowSnapshot]:

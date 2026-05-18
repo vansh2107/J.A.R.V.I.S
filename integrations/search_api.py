@@ -108,7 +108,8 @@ class SearchManager:
                 "Content-Type": "application/json"
             }
             
-            response = requests.post(url, json=payload, headers=headers, timeout=10)
+            from core.http_service import CentralHTTPService
+            response = CentralHTTPService.get_session().post(url, json=payload, headers=headers, timeout=10)
             
             if response.status_code != 200:
                 logging.error(f"Serper API error ({response.status_code}): {response.text}")
@@ -126,7 +127,8 @@ class SearchManager:
         try:
             from bs4 import BeautifulSoup
             
-            response = requests.get(url, timeout=5, headers={
+            from core.http_service import CentralHTTPService
+            response = CentralHTTPService.get_session().get(url, timeout=5, headers={
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
             })
             
@@ -215,7 +217,8 @@ class SearchManager:
                 "pageSize": max_articles
             }
             
-            response = requests.get(url, params=params, timeout=10)
+            from core.http_service import CentralHTTPService
+            response = CentralHTTPService.get_session().get(url, params=params, timeout=10)
             
             if response.status_code != 200:
                 return None
@@ -300,7 +303,8 @@ Do NOT add assumptions. Do NOT say 'Based on the search results...'."""
                 "temperature": 0.7
             }
             
-            response = requests.post(endpoint, headers=headers, json=payload, timeout=20)
+            from core.http_service import CentralHTTPService
+            response = CentralHTTPService.get_session().post(endpoint, headers=headers, json=payload, timeout=20)
             
             if response.status_code == 200:
                 res_json = response.json()

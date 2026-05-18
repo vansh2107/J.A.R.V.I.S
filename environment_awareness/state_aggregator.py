@@ -45,13 +45,21 @@ class StateAggregator:
         }
 
     def start(self):
+        self._dirty = False
+        self._shutdown_evt = threading.Event()
         for topic, handler in self._handlers.items():
             bus.subscribe(topic, handler)
-        self.logger.info("State Aggregator started")
+        self._publish_thread = threading.Thread(target=self._debounce_publish_loop, daemon=True, name="StateAggregatorDebouncer")
+        self._publish_thread.start()
+        self.logger.info("State Aggregator started with debounced aggregator publishing loop (1.5s interval)")
 
     def stop(self):
+        if hasattr(self, "_shutdown_evt"):
+            self._shutdown_evt.set()
         for topic, handler in self._handlers.items():
             bus.unsubscribe(topic, handler)
+        if hasattr(self, "_publish_thread"):
+            self._publish_thread.join(timeout=3)
         self.logger.info("State Aggregator stopped")
 
     def get_state(self) -> EnvironmentState:
@@ -65,10 +73,20 @@ class StateAggregator:
                 if hasattr(self._state, key):
                     setattr(self._state, key, value)
             self._state.last_updated = time.time()
-            state_dict = self._state.to_dict()
-        
-        # Publish the full state for high-level consumers like ContextEngine
-        bus.publish(EnvTopics.STATE_UPDATED, state_dict, priority=EventPriority.BACKGROUND)
+            self._dirty = True
+
+    def _debounce_publish_loop(self):
+        while not self._shutdown_evt.is_set():
+            time.sleep(1.5)
+            with self._lock:
+                if not self._dirty:
+                    continue
+                self._dirty = False
+                state_dict = self._state.to_dict()
+            try:
+                bus.publish(EnvTopics.STATE_UPDATED, state_dict, priority=EventPriority.BACKGROUND)
+            except Exception as e:
+                self.logger.error(f"StateAggregator debouncer publish failed: {e}")
 
     def _handle_app_changed(self, event: Event):
         self._update_state(active_app=event.payload.get("to"))

@@ -99,6 +99,9 @@ class PendingAction:
     execute_fn:  Optional[Callable[["PendingAction"], Tuple[bool, str]]] = field(
         default=None, repr=False
     )
+    cancel_fn:   Optional[Callable[["PendingAction"], Tuple[bool, str]]] = field(
+        default=None, repr=False
+    )
     timestamp:   float                        = field(default_factory=time.time)
     confidence:  float                        = 0.95
 

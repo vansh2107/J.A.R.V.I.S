@@ -169,27 +169,26 @@ class ActionExecutor:
 
         # Native app commands
         app_commands = {
-            "chrome":        "start chrome",
-            "google chrome": "start chrome",
-            "brave":         "start brave",
-            "brave browser": "start brave",
-            "firefox":       "start firefox",
-            "notepad":       "start notepad",
-            "terminal":      "start cmd",
-            "cmd":           "start cmd",
-            "powershell":    "start powershell",
-            "explorer":      "start explorer",
-            "kiro":          "start kiro",
-            "vscode":        "start code",
-            "vs code":       "start code",
-            "spotify":       "start spotify",
-            "calculator":    "start calc",
-            "word":          "start winword",
-            "microsoft word":"start winword",
-            "excel":         "start excel",
-            "powerpoint":    "start powerpnt",
-            "paint":         "start mspaint",
-            "task manager":  "start taskmgr",
+            "chrome":        "chrome.exe",
+            "google chrome": "chrome.exe",
+            "brave":         "brave.exe",
+            "brave browser": "brave.exe",
+            "firefox":       "firefox.exe",
+            "notepad":       "notepad.exe",
+            "terminal":      "cmd.exe",
+            "cmd":           "cmd.exe",
+            "powershell":    "powershell.exe",
+            "explorer":      "explorer.exe",
+            "vscode":        "code",
+            "vs code":       "code",
+            "spotify":       "spotify",
+            "calculator":    "calc.exe",
+            "word":          "winword.exe",
+            "microsoft word":"winword.exe",
+            "excel":         "excel.exe",
+            "powerpoint":    "powerpnt.exe",
+            "paint":         "mspaint.exe",
+            "task manager":  "taskmgr.exe",
         }
 
         # If it's a known website, open it in Brave
@@ -202,11 +201,17 @@ class ActionExecutor:
             return self._launch_url_in_brave(name, name)
 
         # Native app
-        command = app_commands.get(name)
-        if command:
-            subprocess.Popen(command, shell=True)
-            time.sleep(2)
-            return f"Opened {name}"
+        exe = app_commands.get(name)
+        if exe:
+            try:
+                if exe == "code":
+                    subprocess.Popen(["cmd.exe", "/c", "code"], shell=False)
+                else:
+                    os.startfile(exe)
+                time.sleep(2)
+                return f"Opened {name}"
+            except Exception as e:
+                logging.warning(f"Vision open_app native launch failed: {e}")
 
         # Fallback: Windows search
         pyautogui.hotkey("win")
@@ -238,8 +243,9 @@ class ActionExecutor:
         if brave_exe:
             subprocess.Popen([brave_exe, url])
         else:
-            # Brave not found at known paths — try via shell
-            subprocess.Popen(f'start brave "{url}"', shell=True)
+            # Brave not found at known paths — try via native webbrowser
+            import webbrowser
+            webbrowser.open(url)
 
         time.sleep(4)  # Give browser time to load the page
         return f"Opened {label} in Brave"
@@ -250,7 +256,12 @@ class ActionExecutor:
         browser = params.get("browser", "brave").lower()
         if browser == "brave":
             return self._launch_url_in_brave(url, url)
-        subprocess.Popen(f'start {browser} "{url}"', shell=True)
+        # Execute safely using list format and shell=False
+        try:
+            subprocess.Popen([browser, url], shell=False)
+        except Exception:
+            import webbrowser
+            webbrowser.open(url)
         time.sleep(4)
         return f"Opened {url} in {browser}"
 

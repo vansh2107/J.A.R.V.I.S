@@ -1,0 +1,266 @@
+"""
+core/dialogue_continuity.py — J.A.R.V.I.S Dialogue Continuity & Active State Engine
+─────────────────────────────────────────────────────────────────────────────
+Manages conversational state, pending cognitive proposals, follow-up intents,
+short reply interpretations, and multi-turn branch resolution.
+
+Integrates with both J.A.R.V.I.S action_ctx and VERONICA's event bus.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import random
+import threading
+import time
+from dataclasses import dataclass, field
+from enum import Enum, auto
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+log = logging.getLogger("jarvis.continuity")
+
+class DialogueState(Enum):
+    IDLE = auto()
+    PROPOSED = auto()      # Proposal waiting for yes/no confirmation
+    AWAITING_INPUT = auto()# Expecting general follow-up input
+    ACTIVE_TOPIC = auto()  # In a focused multi-turn discussion
+
+@dataclass
+class ConversationProposal:
+    """
+    A specific conversational suggestion/initiative made by JARVIS or VERONICA.
+    """
+    id: str
+    text: str
+    intent: str
+    payload: Dict[str, Any] = field(default_factory=dict)
+    timestamp: float = field(default_factory=time.time)
+    ttl: float = 120.0  # Proposal expires in 2 minutes
+    
+    # Callback executes if accepted
+    on_accept: Optional[Callable[[ConversationProposal], Tuple[bool, str]]] = None
+    # Callback executes if rejected / declined
+    on_reject: Optional[Callable[[ConversationProposal], Tuple[bool, str]]] = None
+
+    def is_expired(self) -> bool:
+        return (time.time() - self.timestamp) > self.ttl
+
+@dataclass
+class ConversationTurn:
+    speaker: str  # "user" or "jarvis"
+    text: str
+    intent: Optional[str] = None
+    timestamp: float = field(default_factory=time.time)
+
+class DialogueContinuityEngine:
+    """
+    State machine that tracks conversational context, short-reply references,
+    and proposal branches.
+    """
+
+    def __init__(self, persistence_path: str = "logs/continuity_state.json"):
+        self.path = persistence_path
+        self.state = DialogueState.IDLE
+        self.current_topic: Optional[str] = None
+        self.active_proposal: Optional[ConversationProposal] = None
+        
+        # Sliding history window
+        self.history: List[ConversationTurn] = []
+        self.max_history = 10
+        self.context_metadata: Dict[str, Any] = {}
+        self.last_interaction_time: float = time.time()
+        self.timeout_threshold: float = 300.0  # Context decays after 5 minutes
+        
+        self._lock = threading.Lock()
+        self._load_state()
+
+    def record_turn(self, speaker: str, text: str, intent: Optional[str] = None) -> None:
+        """
+        Record a conversational turn and update the interaction timestamp.
+        """
+        with self._lock:
+            turn = ConversationTurn(speaker=speaker, text=text, intent=intent)
+            self.history.append(turn)
+            if len(self.history) > self.max_history:
+                self.history.pop(0)
+            self.last_interaction_time = time.time()
+            self._save_state()
+
+    def set_proposal(self, proposal: ConversationProposal) -> None:
+        """
+        Register an active conversational proposal.
+        """
+        with self._lock:
+            self.active_proposal = proposal
+            self.state = DialogueState.PROPOSED
+            self.last_interaction_time = time.time()
+            log.debug(f"DialogueContinuity: Set active proposal -> {proposal.text}")
+            self._save_state()
+
+    def clear_proposal(self) -> None:
+        with self._lock:
+            self.active_proposal = None
+            if self.state == DialogueState.PROPOSED:
+                self.state = DialogueState.IDLE
+            self._save_state()
+
+    def check_context_expiry(self) -> None:
+        """
+        Check if the current context has expired due to silence.
+        """
+        with self._lock:
+            if self.state != DialogueState.IDLE:
+                age = time.time() - self.last_interaction_time
+                if age > self.timeout_threshold:
+                    log.debug(f"DialogueContinuity: Conversational context expired after {age:.0f}s")
+                    self._reset_state()
+
+    def _reset_state(self) -> None:
+        self.state = DialogueState.IDLE
+        self.current_topic = None
+        self.active_proposal = None
+        self.context_metadata = {}
+
+    def interpret_reply(self, text: str) -> Tuple[str, float]:
+        """
+        Interpret brief or single-word replies.
+        Returns:
+            (classification, confidence)
+            classification: "yes" | "no" | "later" | "maybe" | "stop" | "continue" | "none"
+        """
+        clean = text.lower().strip()
+        
+        yes_set = {"yes", "yeah", "yep", "sure", "ok", "okay", "do it", "go ahead", "proceed", "definitely"}
+        no_set = {"no", "nope", "dont", "don't", "nevermind", "never mind", "forget it", "cancel", "decline"}
+        later_set = {"later", "afterwards", "not now", "maybe later", "some other time", "remind me later"}
+        maybe_set = {"maybe", "perhaps", "not sure", "possibly"}
+        stop_set = {"stop", "halt", "quit", "exit", "silence"}
+        continue_set = {"continue", "resume", "go on", "keep going"}
+
+        if clean in yes_set:
+            return "yes", 0.95
+        if clean in no_set:
+            return "no", 0.95
+        if clean in later_set:
+            return "later", 0.90
+        if clean in maybe_set:
+            return "maybe", 0.85
+        if clean in stop_set:
+            return "stop", 0.95
+        if clean in continue_set:
+            return "continue", 0.90
+
+        return "none", 0.0
+
+    def resolve_and_execute(self, user_input: str) -> Optional[Tuple[bool, str]]:
+        """
+        Attempt to resolve a reply against the active proposal or context.
+        Returns:
+            (success, feedback_text) if a proposal context was hit and resolved.
+            None otherwise.
+        """
+        self.check_context_expiry()
+
+        with self._lock:
+            proposal = self.active_proposal
+            if not proposal or proposal.is_expired():
+                if proposal and proposal.is_expired():
+                    self.active_proposal = None
+                    self.state = DialogueState.IDLE
+                return None
+
+            classification, confidence = self.interpret_reply(user_input)
+            if classification == "none" or confidence < 0.8:
+                return None
+
+            # Reset state now that we are resolving the proposal
+            self.active_proposal = None
+            self.state = DialogueState.IDLE
+
+            if classification == "yes":
+                if proposal.on_accept:
+                    try:
+                        success, feedback = proposal.on_accept(proposal)
+                        self._save_state()
+                        return success, feedback
+                    except Exception as e:
+                        log.error(f"DialogueContinuity: Error in proposal on_accept: {e}")
+                        return False, "An error occurred while executing that command."
+                return True, "Understood, Boss."
+
+            elif classification == "no":
+                if proposal.on_reject:
+                    try:
+                        success, feedback = proposal.on_reject(proposal)
+                        self._save_state()
+                        return success, feedback
+                    except Exception as e:
+                        log.error(f"DialogueContinuity: Error in proposal on_reject: {e}")
+                
+                # Standard pleasant rejection responses
+                rejections = [
+                    "Understood, Sir.",
+                    "Very well. Standing by.",
+                    "Alright. I won't reopen the session.",
+                    "Okay, keeping this session suspended."
+                ]
+                self._save_state()
+                return True, random.choice(rejections)
+
+            elif classification == "later":
+                self._save_state()
+                return True, "No problem. Let me know when you're ready to pick it up, Sir."
+
+            elif classification == "maybe":
+                self._save_state()
+                return True, "I'll keep the session context active if you decide to jump back in."
+
+            elif classification == "stop":
+                self._save_state()
+                return True, "Understood. Dialogue closed."
+
+        return None
+
+    # ── Persistence Layer ─────────────────────────────────────────────────────
+
+    def _load_state(self) -> None:
+        try:
+            if os.path.exists(self.path):
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    self.current_topic = data.get("current_topic")
+                    state_val = data.get("state")
+                    if state_val:
+                        self.state = DialogueState[state_val]
+                    self.context_metadata = data.get("context_metadata", {})
+                    self.last_interaction_time = data.get("last_interaction_time", time.time())
+        except Exception as e:
+            log.warning(f"DialogueContinuity: Failed to load state ({e})")
+
+    def _save_state(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            temp = self.path + ".tmp"
+            data = {
+                "state": self.state.name,
+                "current_topic": self.current_topic,
+                "context_metadata": self.context_metadata,
+                "last_interaction_time": self.last_interaction_time,
+            }
+            with open(temp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            
+            # Safe atomic replace on Windows
+            if os.path.exists(self.path):
+                os.replace(temp, self.path)
+            else:
+                os.rename(temp, self.path)
+        except Exception as e:
+            log.error(f"DialogueContinuity: Failed to save state ({e})")
+
+
+# Module-level singleton
+continuity_engine = DialogueContinuityEngine()

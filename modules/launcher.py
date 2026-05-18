@@ -264,13 +264,7 @@ class AppLauncher:
         if local_path:
             logging.debug(f"AppLauncher: LocalAppCache hit {tgt_lower!r} → {local_path}")
             try:
-                subprocess.Popen(
-                    f'start "" "{local_path}"',
-                    shell=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
+                os.startfile(local_path)
                 return True, f"Opened {tgt} locally"
             except Exception as e:
                 logging.warning(f"AppLauncher: LocalAppCache launch failed: {e}")
@@ -280,13 +274,7 @@ class AppLauncher:
             win_cmd = SystemActions.WINDOWS_APPS[tgt_lower]
             logging.debug(f"AppLauncher: WINDOWS_APPS hit {tgt_lower!r} → {win_cmd}")
             try:
-                subprocess.Popen(
-                    f'start "" "{win_cmd}"',
-                    shell=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
+                os.startfile(win_cmd)
                 return True, f"Opened {tgt} via Windows shortcut"
             except Exception as e:
                 logging.warning(f"AppLauncher: WINDOWS_APPS launch failed: {e}")
@@ -304,13 +292,7 @@ class AppLauncher:
         if legacy_path:
             logging.debug(f"AppLauncher: legacy path hit {tgt_lower!r} → {legacy_path}")
             try:
-                subprocess.Popen(
-                    f'start "" "{legacy_path}"',
-                    shell=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
+                os.startfile(legacy_path)
                 return True, f"Opened {tgt} via legacy path"
             except Exception as e:
                 logging.warning(f"AppLauncher: legacy launch failed: {e}")
@@ -372,6 +354,9 @@ class FileResolver:
     def open(path: str) -> Tuple[bool, str]:
         """Open a resolved path."""
         try:
+            from core.sandbox import SecureExecutionSandbox
+            if not SecureExecutionSandbox.is_safe_path(path):
+                return False, "Access denied: Target path violates directory traversal boundaries."
             os.startfile(path)
             return True, f"Opened {os.path.basename(path)}"
         except Exception as e:

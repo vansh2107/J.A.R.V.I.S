@@ -178,3 +178,116 @@ class TaskReminder:
             marker = f"{Colors.ORANGE}[overdue]{Colors.END} " if overdue else ""
             print(f"  {Colors.YELLOW}{i}.{Colors.END} {marker}{task['text']}")
         print()
+
+    @staticmethod
+    def handle_cli_command(command: str, engine) -> bool:
+        """Parse and execute a task-related command.
+        
+        Returns True if the command was task-related and handled, False otherwise.
+        """
+        import re
+        import jarvis
+        from utilities.colors import Colors
+        from utilities.colors import Colors
+        from utilities.logger import JarvisLogger
+        from modules.action_context import action_ctx, ActionType, PendingAction
+
+        cmd_lower = command.lower().strip()
+
+        # "set tasks for tomorrow / today / DD-MM-YYYY"
+        _set_task_triggers = ("set tasks for", "set task for", "add tasks for", "add task for")
+        if any(cmd_lower.startswith(t) for t in _set_task_triggers):
+            # Extract date portion
+            for trigger in _set_task_triggers:
+                if cmd_lower.startswith(trigger):
+                    raw_date = cmd_lower[len(trigger):].strip()
+                    break
+            date_str = TaskReminder.parse_date(raw_date)
+            if not date_str:
+                jarvis.jarvis_say("Invalid date format, Boss. Try: set tasks for tomorrow, today, or DD-MM-YYYY.", Colors.RED)
+                return True
+
+            # Human-readable label for feedback
+            today_str = BehaviorTracker.get_today_date()
+            from datetime import datetime, timedelta
+            tomorrow_str = (datetime.strptime(today_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+            if date_str == today_str:
+                date_label = "today"
+            elif date_str == tomorrow_str:
+                date_label = "tomorrow"
+            else:
+                # Display as DD-MM-YYYY
+                d = datetime.strptime(date_str, "%Y-%m-%d")
+                date_label = d.strftime("%d-%m-%Y")
+
+            jarvis.jarvis_say(f"Alright Boss. Enter tasks one by one. Say \"done\" when finished.", Colors.CYAN)
+
+            tasks_text = []
+            task_num = 1
+            while True:
+                raw = jarvis.live_input(f"  {Colors.YELLOW}Task {task_num} > {Colors.END}").strip()
+                if not raw:
+                    continue
+                if raw.lower() == "done":
+                    break
+                tasks_text.append(raw)
+                print(f"  {Colors.GREEN}✓ Added: {raw}{Colors.END}")
+                task_num += 1
+
+            if tasks_text:
+                count = TaskReminder.add_tasks(engine.memory, tasks_text, date_str)
+                jarvis.jarvis_say(
+                    f"Done Boss. {count} task{'s' if count != 1 else ''} scheduled for {date_label}. "
+                    f"I will remind you {'tomorrow' if date_label == 'tomorrow' else 'on ' + date_label if date_label not in ('today',) else 'today'}.",
+                    Colors.GREEN
+                )
+                JarvisLogger.log_action({"intent": "set_tasks", "date": date_str, "count": count, "success": True})
+            else:
+                jarvis.jarvis_say("No tasks recorded, Boss.", Colors.YELLOW)
+            return True
+
+        # "show tasks" / "list tasks" / "my tasks"
+        if cmd_lower in ("show tasks", "list tasks", "my tasks", "show my tasks",
+                         "pending tasks", "what are my tasks", "tasks"):
+            pending = TaskReminder.get_pending_tasks(engine.memory)
+            if not pending:
+                jarvis.jarvis_say("No pending tasks for today, Boss.", Colors.CYAN)
+            else:
+                TaskReminder.announce_pending_tasks(engine.memory)
+            return True
+
+        # "task N is done" / "task-N is done" / "task N done" / "mark task N done"
+        _task_done_match = re.match(
+            r'(?:mark\s+)?task[\s\-](\d+)(?:\s+is)?\s+done', cmd_lower
+        )
+        if _task_done_match:
+            idx = int(_task_done_match.group(1))
+            pending = TaskReminder.get_pending_tasks(engine.memory)
+            if idx < 1 or idx > len(pending):
+                jarvis.jarvis_say("I couldn't find that task, Boss.", Colors.RED)
+                return True
+            task = pending[idx - 1]
+            # Ask for confirmation before deleting
+            engine._pending_task_delete = {"id": task["id"], "text": task["text"]}
+            confirm_msg = f"So Boss, \"{task['text']}\" is done, right? Should I remove it from task reminders?"
+            jarvis.jarvis_say(confirm_msg, Colors.CYAN)
+            engine._record_turn(command, confirm_msg)
+
+            # Register in action_ctx so "yes" / "confirm" resolves it
+            _task_ref = task  # capture for closure
+            def _task_delete_execute(action: PendingAction) -> tuple:
+                TaskReminder.delete_task_by_id(engine.memory, action.payload["task_id"])
+                return True, f"Task '{action.target}' deleted, Boss."
+            action_ctx.set_pending(PendingAction(
+                type=ActionType.TASK_CONFIRMATION,
+                target=task["text"],
+                payload={"task_id": task["id"]},
+                source="task_reminder",
+                description=f"Delete task: {task['text']}",
+                execute_fn=_task_delete_execute,
+                confidence=0.97,
+            ))
+            return True
+
+        return False
+

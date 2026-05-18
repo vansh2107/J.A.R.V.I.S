@@ -76,9 +76,8 @@ class ChatManager:
             system_content = (
                 "You are JARVIS, a helpful, professional AI assistant. "
                 "Answer every question directly and confidently. "
-                "NEVER say 'I don't know', 'I'm not aware', or mention knowledge cutoffs. "
-                "If you lack exact current data, give your best answer from training knowledge "
-                "and note it may have changed. Always be useful."
+                "If you lack exact current real-time data, state what is missing honestly "
+                "and provide your best factual estimate without hallucinating. Always be useful."
             )
 
             # Inject memory summary if provided
@@ -88,6 +87,29 @@ class ChatManager:
             # Inject recent system events (task deletions, etc.)
             if context and context.get("recent_events"):
                 system_content += f" Recent events: {context['recent_events']}."
+
+            # Inject VERONICA's behavioral personality augment if available
+            try:
+                from veronica.di import container as _v_container
+                from veronica.interfaces import IBehavioralEngine as _v_IBehavioralEngine
+                import asyncio as _asyncio
+                from core.loop_manager import CentralLoopManager
+                _v_behavior = _v_container.resolve(_v_IBehavioralEngine)
+                if _v_behavior:
+                    _v_augment = None
+                    try:
+                        # Thread-safely query event loop of the VERONICA cognitive thread
+                        _v_loop = CentralLoopManager.get_loop()
+                        if _v_loop and _v_loop.is_running():
+                            _v_fut = _asyncio.run_coroutine_threadsafe(_v_behavior.generate_prompt_augment(), _v_loop)
+                            _v_augment = _v_fut.result(timeout=0.6)
+                    except Exception:
+                        pass
+
+                    if _v_augment:
+                        system_content += f" {_v_augment}"
+            except Exception:
+                pass
 
             messages = [{"role": "system", "content": system_content}]
 
@@ -112,7 +134,8 @@ class ChatManager:
                 "temperature": 0.7
             }
             
-            response = requests.post(endpoint, headers=headers, json=payload, timeout=15)
+            from core.http_service import CentralHTTPService
+            response = CentralHTTPService.post(endpoint, headers=headers, json=payload, timeout=15)
             
             if response.status_code == 200:
                 res_json = response.json()

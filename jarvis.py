@@ -45,6 +45,7 @@ from dotenv import load_dotenv
 from jarvis_hud import JarvisHUD
 from config import Config
 shared_hud = JarvisHUD()
+_engine_instance = None
 
 # Suppress all Python warnings
 warnings.filterwarnings("ignore")
@@ -52,16 +53,10 @@ warnings.filterwarnings("ignore")
 # Load environment variables
 load_dotenv()
 
-# Set Windows CMD codepage to UTF-8 (65001) so Unicode characters render
-# correctly. Runs silently — no visible output, no error if it fails.
 try:
-    subprocess.run(
-        ["chcp", "65001"],
-        shell=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+    import sys as _sys
+    _sys.stdout.reconfigure(encoding='utf-8')
+    _sys.stderr.reconfigure(encoding='utf-8')
 except Exception:
     pass
 
@@ -186,63 +181,19 @@ except:
 # the queue, speaking each item fully before taking the next.
 # mute_voice() kills the active process AND drains the queue instantly.
 
-_tts_state = {"enabled": True}
-_speech_queue = None          # queue.Queue — initialised below after import
-_active_speech_process = None # tracked for instant kill on mute
+import core.speech_engine as _se
+
+_tts_state = _se._tts_state
+_speech_queue = _se._speech_queue
+_active_speech_process = _se._active_speech_process
 
 # Startup resume suggestion — set by StartupOrchestrator._deliver_resume_context()
 # so JarvisEngine can seed conversation history with it.
 _startup_resume_suggestion: str = ""
 
-import queue as _queue_module
-_speech_queue = _queue_module.Queue()
 
-
-def _speech_worker():
-    """Single daemon thread that drains _speech_queue one item at a time."""
-    global _active_speech_process
-    while True:
-        text = _speech_queue.get()          # blocks until something arrives
-        try:
-            if not _tts_state["enabled"] or text is None:
-                continue
-
-            safe = text.replace('"', "'").replace('\n', ' ').replace('\r', '')
-            ps_cmd = (
-                'Add-Type -AssemblyName System.Speech; '
-                '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; '
-                '$s.Rate = 4; '
-                f'$s.Speak("{safe}");'
-            )
-
-            _active_speech_process = subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            _active_speech_process.wait()   # wait for this sentence to finish
-            _active_speech_process = None
-            time.sleep(0.3)                 # brief gap between sentences
-        except Exception as e:
-            logging.debug(f"_speech_worker error: {e}")
-            _active_speech_process = None
-        finally:
-            _speech_queue.task_done()
-
-
-# Start the single worker thread once at module load
-threading.Thread(target=_speech_worker, daemon=True, name="SpeechWorker").start()
-
-
-def speak(text: str):
-    """Enqueue text for sequential speech via Windows SAPI (PowerShell).
-
-    Returns immediately — speech plays in the background worker thread.
-    Sentences are spoken one at a time, in the order they were enqueued.
-    """
-    if not _tts_state["enabled"]:
-        return
-
+def speak(text: str, voice: str = "male"):
+    """Enqueue text for sequential speech via Windows SAPI (PowerShell)."""
     clean = re.sub(r'\x1b\[[0-9;]*m', '', text).strip()
     if not clean:
         return
@@ -250,42 +201,25 @@ def speak(text: str):
     if len(clean) > 1500:
         clean = clean[:1500] + "..."
 
-    _speech_queue.put(clean)
+    _se.speak(clean, voice)
+
+
+def speak_female(text: str):
+    """Shorthand to enqueue a female voice speech sentence."""
+    _se.speak(text, voice="female")
 
 
 def mute_voice():
     """Instantly mute all speech and clear the pending queue."""
-    global _active_speech_process
-
-    _tts_state["enabled"] = False
-
-    # Kill whatever is currently speaking
-    if _active_speech_process:
-        try:
-            _active_speech_process.terminate()
-            _active_speech_process.wait(timeout=1)
-        except Exception:
-            try:
-                _active_speech_process.kill()
-            except Exception:
-                pass
-        _active_speech_process = None
-
-    # Drain the queue so queued sentences don't play after unmute
-    while not _speech_queue.empty():
-        try:
-            _speech_queue.get_nowait()
-            _speech_queue.task_done()
-        except Exception:
-            break
+    _se.mute_voice()
 
 
 def unmute_voice():
     """Restore speech output."""
-    _tts_state["enabled"] = True
+    _se.unmute_voice()
 
 
-def jarvis_say(text: str, color: str = ""):
+def jarvis_say(text: str, color: str = "", voice: str = "male"):
     """Single entry-point for all JARVIS user-facing responses.
     Prints the coloured line to the terminal AND speaks the plain text.
     Unicode text (Chinese, Japanese, Hindi, etc.) is preserved as-is;
@@ -295,31 +229,19 @@ def jarvis_say(text: str, color: str = ""):
     # Normalise to str — guard against accidental non-str input
     safe_text = str(text)
     print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
-    speak(safe_text)
+    speak(safe_text, voice)
 
 
 def _wait_for_tts_drain(timeout: float = 90.0) -> None:
     """Block the calling thread until the speech queue is empty and TTS is idle."""
-    deadline = time.time() + timeout
-    # Wait for queue to empty
-    while not _speech_queue.empty() and time.time() < deadline:
-        time.sleep(0.05)
-    # Wait for active process to finish
-    while _active_speech_process is not None and time.time() < deadline:
-        time.sleep(0.05)
-    # Small buffer for OS audio to fully finish
-    time.sleep(0.15)
+    _se.wait_for_tts_drain(timeout)
 
 
-def jarvis_say_sync(text: str, color: str = "") -> None:
-    """Like jarvis_say() but BLOCKS until TTS finishes before returning.
-
-    Use this during the boot sequence to ensure strict speech ordering —
-    each line is fully spoken before the next one starts.
-    """
+def jarvis_say_sync(text: str, color: str = "", voice: str = "male") -> None:
+    """Like jarvis_say() but BLOCKS until TTS finishes before returning."""
     safe_text = str(text)
     print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
-    speak(safe_text)
+    speak(safe_text, voice)
     _wait_for_tts_drain()
 
 
@@ -582,162 +504,15 @@ from orchestration.scheduler import SchedulerEngine
 from awareness.youtube_subscriptions import YouTubeSubscriptions
 
 
+import core.briefing_engine as _be
+
+
 def daily_briefing(memory: "JarvisMemory"):
     """Deliver the structured daily briefing in strict sequential order.
 
-    Called exclusively by StartupOrchestrator — never self-executes.
-    Every jarvis_say_sync() call BLOCKS until TTS finishes before the next line.
-
-    Order: header → stats → tasks → weather → news → trending
-    Does NOT print a "Ready" line — that belongs to the final orchestrator phase only.
+    Delegates to core/briefing_engine.py.
     """
-    jarvis_say_sync("Here's your daily briefing.", Colors.CYAN)
-    print()
-
-    # ── 1. Personal stats (start time analysis + daily insight) ──────────────
-    try:
-        today = BehaviorTracker.get_today_date()
-        if getattr(memory, "last_active_date", "") != today:
-            # Capture last logout before resetting
-            last_logout_time = memory.day_end_time
-
-            memory.day_start_time = BehaviorTracker.format_time_now()
-            memory.last_active_date = today
-            memory.day_end_time = ""
-            memory.save_memory()
-
-            # Start time analysis (early/late/on-time)
-            base = BehaviorTracker.time_to_minutes(memory.base_start_time)
-            now_mins = BehaviorTracker.current_time_in_minutes()
-            diff = now_mins - base
-            lower_bound = base - 60
-            upper_bound = base + 60
-
-            if now_mins < lower_bound:
-                jarvis_say_sync("Boss, you're too early. The system wasn't expecting you yet.", Colors.YELLOW)
-            elif now_mins > upper_bound:
-                jarvis_say_sync("Boss, you're too late. Quite a delayed entrance.", Colors.YELLOW)
-            elif diff < 0:
-                jarvis_say_sync(f"You are {abs(diff)} minutes early today, Boss. Punctual, almost.", Colors.CYAN)
-            elif diff > 0:
-                jarvis_say_sync(f"You are {diff} minutes late today, Boss. Noted.", Colors.CYAN)
-            else:
-                jarvis_say_sync("Right on time, Boss. That's new.", Colors.GREEN)
-
-            # Daily insight (browser, songs, sleep)
-            favourite_song = BehaviorTracker.get_favourite_song(memory)
-            preferred_browser = BehaviorTracker.get_preferred_browser(memory)
-            song_count = sum(memory.music_preferences.values())
-
-            insights = []
-            if preferred_browser:
-                insights.append(f"you primarily use {preferred_browser.capitalize()}")
-            if song_count > 0:
-                insights.append(f"you've played {song_count} songs in total")
-            if favourite_song:
-                insights.append(f"'{favourite_song}' is your most played track")
-
-            # Sleep duration
-            try:
-                if last_logout_time and memory.day_start_time:
-                    from datetime import datetime as _dt, timedelta as _td
-                    fmt = "%H:%M"
-                    logout_t = _dt.strptime(last_logout_time, fmt)
-                    login_t  = _dt.strptime(memory.day_start_time, fmt)
-                    if login_t <= logout_t:
-                        login_t += _td(days=1)
-                    delta = login_t - logout_t
-                    total_mins = int(delta.total_seconds() // 60)
-                    slept_hrs  = total_mins // 60
-                    slept_mins = total_mins % 60
-                    if slept_hrs > 0 and slept_mins > 0:
-                        insights.insert(0, f"you slept {slept_hrs} hr{'s' if slept_hrs != 1 else ''} and {slept_mins} min{'s' if slept_mins != 1 else ''}")
-                    elif slept_hrs > 0:
-                        insights.insert(0, f"you slept {slept_hrs} hr{'s' if slept_hrs != 1 else ''}")
-                    elif slept_mins > 0:
-                        insights.insert(0, f"you slept {slept_mins} min{'s' if slept_mins != 1 else ''}")
-            except Exception:
-                pass
-
-            if insights:
-                jarvis_say_sync(f"For context, Sir — {', '.join(insights)}.", Colors.CYAN)
-
-    except Exception as e:
-        logging.debug(f"daily_briefing stats error: {e}")
-
-    # ── 2. Pending tasks ──────────────────────────────────────────────────────
-    try:
-        pending = TaskReminder.get_pending_tasks(memory)
-        if pending:
-            count = len(pending)
-            label = "task" if count == 1 else "tasks"
-            jarvis_say_sync(f"Boss, you have {count} pending {label} today:", Colors.CYAN)
-            for i, task in enumerate(pending, start=1):
-                today = BehaviorTracker.get_today_date()
-                overdue = task.get("date", today) < today
-                marker = f"{Colors.ORANGE}[overdue]{Colors.END} " if overdue else ""
-                print(f"  {Colors.YELLOW}{i}.{Colors.END} {marker}{task['text']}")
-            print()
-    except Exception as e:
-        logging.debug(f"daily_briefing tasks error: {e}")
-
-    # ── 3. Weather ────────────────────────────────────────────────────────────
-    try:
-        jarvis_say_sync("Checking today's weather...", Colors.YELLOW)
-        city = os.getenv("DEFAULT_CITY", "")
-        weather = SystemActions.get_weather_info(city)
-        if weather and "couldn't fetch" not in weather and "Please specify" not in weather:
-            jarvis_say_sync(weather, Colors.GREEN)
-        else:
-            # Fallback to search-based weather if direct fetch fails
-            query = f"weather today {city} in Celsius" if city else "weather today in Celsius"
-            weather_search = SearchManager.answer_with_realtime(query)
-            if weather_search and "INSUFFICIENT_DATA" not in weather_search:
-                import re as _re
-                def _f_to_c(m):
-                    try:
-                        f = float(m.group(1))
-                        c = round((f - 32) * 5 / 9, 1)
-                        return f"{c}°C"
-                    except Exception:
-                        return m.group(0)
-                weather_c = _re.sub(r'(\d+(?:\.\d+)?)\s*°?\s*F\b', _f_to_c, weather_search)
-                jarvis_say_sync(weather_c[:400], Colors.GREEN)
-            else:
-                jarvis_say_sync("Weather data unavailable right now, Sir.", Colors.YELLOW)
-    except Exception as e:
-        logging.debug(f"daily_briefing weather error: {e}")
-        jarvis_say_sync("Could not fetch weather, Sir.", Colors.YELLOW)
-
-    print()
-
-    # ── 4. Latest news ────────────────────────────────────────────────────────
-    try:
-        jarvis_say_sync("Fetching latest headlines...", Colors.YELLOW)
-        news = SearchManager.answer_with_realtime("latest news India today")
-        if news and "INSUFFICIENT_DATA" not in news:
-            jarvis_say_sync(news[:500], Colors.GREEN)
-        else:
-            jarvis_say_sync("No news data available right now, Sir.", Colors.YELLOW)
-    except Exception as e:
-        logging.debug(f"daily_briefing news error: {e}")
-        jarvis_say_sync("Could not fetch news, Sir.", Colors.YELLOW)
-
-    print()
-
-    # ── 5. Trending topics ────────────────────────────────────────────────────
-    try:
-        jarvis_say_sync("Looking up what's trending...", Colors.YELLOW)
-        trends = SearchManager.answer_with_realtime("trending topics India today")
-        if trends and "INSUFFICIENT_DATA" not in trends:
-            jarvis_say_sync(trends[:300], Colors.GREEN)
-        else:
-            jarvis_say_sync("Trending data unavailable right now, Sir.", Colors.YELLOW)
-    except Exception as e:
-        logging.debug(f"daily_briefing trends error: {e}")
-        jarvis_say_sync("Could not fetch trending topics, Sir.", Colors.YELLOW)
-
-    print()
+    _be.daily_briefing(memory, jarvis_say_sync)
 
 
 # ==============================================================================
@@ -753,6 +528,8 @@ class JarvisEngine:
     """Coordinating engine for JARVIS."""
 
     def __init__(self):
+        global _engine_instance
+        _engine_instance = self
         # ── STARTUP GUARD: Install FIRST — before anything can call jarvis_say() ──
         # Intercepts all jarvis_say() calls during __init__ and defers them
         # to the StartupOrchestrator queue. Prevents race conditions where
@@ -771,15 +548,13 @@ class JarvisEngine:
         self.routine_engine = RoutineEngine()  # # NEW
         # Task reminder — pending deletion confirmation state
         self._pending_task_delete: Optional[dict] = None  # {"id": int, "text": str}
-        # Conversation history for context-aware AI responses (last 10 turns)
-        self._conversation_history: List[Dict[str, str]] = []
+        # Initialize thread-safe Dialogue State
+        from core.dialogue_state import dialogue_state
         # Seed history with startup resume suggestion if one was shown
         global _startup_resume_suggestion
         if _startup_resume_suggestion:
-            self._conversation_history.append({
-                "user": "",
-                "jarvis": _startup_resume_suggestion,
-            })
+            dialogue_state.add_turn(user_input="")
+            dialogue_state.update_last_response(_startup_resume_suggestion)
             _startup_resume_suggestion = ""  # consume it
         # Vision agent — lazy-initialised on first "vision ..." command
         self._vision_agent = None
@@ -914,6 +689,20 @@ class JarvisEngine:
             else:
                 jarvis_say(text, Colors.CYAN)
 
+        def on_veronica_initiative(event, data):
+            if not _so.is_boot_complete():
+                return
+            text = (data or {}).get("suggestion", "")
+            cat = (data or {}).get("type", "cognition")
+            if text:
+                # Update visual HUD in real-time
+                shared_hud.activate(query="VERONICA Suggestion", platforms=[cat.upper()])
+                shared_hud.update_answer(text)
+                shared_hud.mark_success()
+                
+                # Speak audibly via SAPI
+                jarvis_say(text, Colors.MAGENTA)
+
         context_engine.bus.subscribe("BatteryLow",       on_battery_low)
         context_engine.bus.subscribe("BatteryCritical",  on_battery_crit)
         context_engine.bus.subscribe("UserIdle",         on_user_idle)
@@ -921,6 +710,7 @@ class JarvisEngine:
         context_engine.bus.subscribe("CodingStreak",     on_coding_streak)
         context_engine.bus.subscribe("DistractionAlert", on_distraction)
         context_engine.bus.subscribe("adaptive_response_suggested", on_adaptive_response)
+        context_engine.bus.subscribe("veronica_initiative_fired", on_veronica_initiative)
 
         # Keep action_ctx session context in sync with live system state
         def on_app_changed(event, data):
@@ -944,20 +734,37 @@ class JarvisEngine:
         if pending:
             task_strs = [f"{i+1}. {t['text']}" for i, t in enumerate(pending)]
             mem_summary += f" | Pending tasks: {', '.join(task_strs)}"
+        
+        from core.dialogue_state import dialogue_state
+        history_list = [{"user": t.user_input, "jarvis": t.system_response or ""} for t in dialogue_state.history]
+        
         return {
-            "history": list(self._conversation_history),
+            "history": history_list,
             "memory_summary": mem_summary,
             "recent_events": recent_events,
         }
 
     def _record_turn(self, user_input: str, jarvis_response: str) -> None:
         """Append a turn to conversation history, keeping last 10 turns."""
-        self._conversation_history.append({"user": user_input, "jarvis": jarvis_response})
-        if len(self._conversation_history) > 10:
-            self._conversation_history = self._conversation_history[-10:]
+        from core.dialogue_state import dialogue_state
+        dialogue_state.add_turn(user_input=user_input)
+        dialogue_state.update_last_response(jarvis_response)
+        
+        try:
+            from core.dialogue_continuity import continuity_engine
+            continuity_engine.record_turn("user", user_input)
+            continuity_engine.record_turn("jarvis", jarvis_response)
+        except Exception:
+            pass
 
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
+        # Report command execution to context bus for VERONICA ingestion
+        try:
+            context_engine.bus.publish("UserCommand", {"command": command, "timestamp": time.time()})
+        except Exception:
+            pass
+
         cmd_lower = command.lower().strip()
 
         # =======================================================================
@@ -1048,6 +855,27 @@ class JarvisEngine:
             return
 
         # =======================================================================
+        # LAYER -1B: DIALOGUE CONTINUITY RESOLUTION  ← runs before action context
+        # Resolves short replies ("no", "yes", "later", "sure", "stop") against
+        # pending conversational proposals, generating rich contextual feedback.
+        # =======================================================================
+        try:
+            from core.dialogue_continuity import continuity_engine
+            _continuity_resolved = continuity_engine.resolve_and_execute(cmd_lower)
+            if _continuity_resolved is not None:
+                _success, _feedback = _continuity_resolved
+                # Clear pending in action_ctx to keep them in sync
+                action_ctx.clear_pending()
+                
+                # Print/Speak resolved dialogue response
+                col = Colors.GREEN if _success else Colors.YELLOW
+                jarvis_say(_feedback, col)
+                self._record_turn(command, _feedback)
+                return
+        except Exception as e:
+            logging.debug(f"DialogueContinuity: resolve_and_execute error: {e}")
+
+        # =======================================================================
         # LAYER -1A: ACTION CONTEXT RESOLUTION  ← runs before everything else
         # Resolves vague follow-up commands ("send it", "open it", "play that",
         # "reply to him", "close it") against structured pending actions and
@@ -1073,11 +901,20 @@ class JarvisEngine:
                 return
 
             elif _category == "cancel":
+                # Execute the cancel function if registered, otherwise fallback to generic response
+                feedback = None
+                if getattr(_action, "cancel_fn", None):
+                    try:
+                        success, feedback = _action.cancel_fn(_action)
+                    except Exception as exc:
+                        logging.error(f"PendingAction.cancel [{_action.type.name}]: {exc}")
+
                 action_ctx.clear_pending()
-                # Also clear legacy pending task delete
                 self._pending_task_delete = None
-                jarvis_say("Alright, cancelled, Boss.", Colors.YELLOW)
-                self._record_turn(command, "Cancelled.")
+                
+                resp = feedback or "Alright, cancelled, Boss."
+                jarvis_say(resp, Colors.YELLOW)
+                self._record_turn(command, resp)
                 return
 
             elif _category == "play_it":
@@ -1111,6 +948,11 @@ class JarvisEngine:
                     return
                 elif _action.type == ActionType.FILE_OPEN:
                     try:
+                        from core.sandbox import SecureExecutionSandbox
+                        if not SecureExecutionSandbox.is_safe_path(_action.target):
+                            logging.error(f"ActionType.FILE_OPEN: blocked unsafe file path {_action.target!r}")
+                            jarvis_say("Access denied, Boss. The target file is outside whitelisted boundaries.", Colors.RED)
+                            return
                         import os as _os
                         _os.startfile(_action.target)
                         resp = f"Opening {_action.target}, Boss."
@@ -1507,247 +1349,11 @@ class JarvisEngine:
             return
 
         # -- Task Reminder System ----------------------------------------------
-
-        # "set tasks for tomorrow / today / DD-MM-YYYY"
-        _set_task_triggers = ("set tasks for", "set task for", "add tasks for", "add task for")
-        if any(cmd_lower.startswith(t) for t in _set_task_triggers):
-            # Extract date portion
-            for trigger in _set_task_triggers:
-                if cmd_lower.startswith(trigger):
-                    raw_date = cmd_lower[len(trigger):].strip()
-                    break
-            date_str = TaskReminder.parse_date(raw_date)
-            if not date_str:
-                jarvis_say("Invalid date format, Boss. Try: set tasks for tomorrow, today, or DD-MM-YYYY.", Colors.RED)
-                return
-
-            # Human-readable label for feedback
-            today_str = BehaviorTracker.get_today_date()
-            from datetime import timedelta
-            tomorrow_str = (datetime.strptime(today_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-            if date_str == today_str:
-                date_label = "today"
-            elif date_str == tomorrow_str:
-                date_label = "tomorrow"
-            else:
-                # Display as DD-MM-YYYY
-                d = datetime.strptime(date_str, "%Y-%m-%d")
-                date_label = d.strftime("%d-%m-%Y")
-
-            jarvis_say(f"Alright Boss. Enter tasks one by one. Say \"done\" when finished.", Colors.CYAN)
-
-            tasks_text = []
-            task_num = 1
-            while True:
-                raw = live_input(f"  {Colors.YELLOW}Task {task_num} > {Colors.END}").strip()
-                if not raw:
-                    continue
-                if raw.lower() == "done":
-                    break
-                tasks_text.append(raw)
-                print(f"  {Colors.GREEN}✓ Added: {raw}{Colors.END}")
-                task_num += 1
-
-            if tasks_text:
-                count = TaskReminder.add_tasks(self.memory, tasks_text, date_str)
-                jarvis_say(
-                    f"Done Boss. {count} task{'s' if count != 1 else ''} scheduled for {date_label}. "
-                    f"I will remind you {'tomorrow' if date_label == 'tomorrow' else 'on ' + date_label if date_label not in ('today',) else 'today'}.",
-                    Colors.GREEN
-                )
-                JarvisLogger.log_action({"intent": "set_tasks", "date": date_str, "count": count, "success": True})
-            else:
-                jarvis_say("No tasks recorded, Boss.", Colors.YELLOW)
-            return
-
-        # "show tasks" / "list tasks" / "my tasks"
-        if cmd_lower in ("show tasks", "list tasks", "my tasks", "show my tasks",
-                         "pending tasks", "what are my tasks", "tasks"):
-            pending = TaskReminder.get_pending_tasks(self.memory)
-            if not pending:
-                jarvis_say("No pending tasks for today, Boss.", Colors.CYAN)
-            else:
-                TaskReminder.announce_pending_tasks(self.memory)
-            return
-
-        # "task N is done" / "task-N is done" / "task N done" / "mark task N done"
-        _task_done_match = re.match(
-            r'(?:mark\s+)?task[\s\-](\d+)(?:\s+is)?\s+done', cmd_lower
-        )
-        if _task_done_match:
-            idx = int(_task_done_match.group(1))
-            pending = TaskReminder.get_pending_tasks(self.memory)
-            if idx < 1 or idx > len(pending):
-                jarvis_say("I couldn't find that task, Boss.", Colors.RED)
-                return
-            task = pending[idx - 1]
-            # Ask for confirmation before deleting
-            self._pending_task_delete = {"id": task["id"], "text": task["text"]}
-            confirm_msg = f"So Boss, \"{task['text']}\" is done, right? Should I remove it from task reminders?"
-            jarvis_say(confirm_msg, Colors.CYAN)
-            self._record_turn(command, confirm_msg)
-
-            # Register in action_ctx so "yes" / "confirm" resolves it
-            _task_ref = task  # capture for closure
-            def _task_delete_execute(action: PendingAction) -> tuple:
-                TaskReminder.delete_task_by_id(self.memory, action.payload["task_id"])
-                return True, f"Task '{action.target}' deleted, Boss."
-            action_ctx.set_pending(PendingAction(
-                type=ActionType.TASK_CONFIRMATION,
-                target=task["text"],
-                payload={"task_id": task["id"]},
-                source="task_reminder",
-                description=f"Delete task: {task['text']}",
-                execute_fn=_task_delete_execute,
-                confidence=0.97,
-            ))
+        if TaskReminder.handle_cli_command(command, self):
             return
 
         # -- Routine Engine ----------------------------------------------------
-        if cmd_lower.startswith("set routine"):
-            routine_name = cmd_lower.replace("set routine", "").strip()
-            if not routine_name:
-                jarvis_say("Please give the routine a name. Example: set routine work mode", Colors.YELLOW)
-                return
-
-            # Check if routine already exists
-            if self.routine_engine.exists(routine_name):
-                jarvis_say(f"Routine '{routine_name.title()}' already exists. Use 'update routine {routine_name}' to modify it.", Colors.YELLOW)
-                return
-
-            jarvis_say(f"Creating routine '{routine_name.title()}'. Enter commands one by one. Type done when finished.", Colors.CYAN)
-            print(f"        Type {Colors.BOLD}'done'{Colors.END}{Colors.CYAN} when finished.{Colors.END}")
-
-            steps = []
-            step_num = 1
-            while True:
-                raw = live_input(f"  {Colors.YELLOW}Step {step_num} > {Colors.END}").strip()
-                if not raw:
-                    continue
-                if raw.lower() == "done":
-                    break
-                steps.append({"cmd": raw, "delay": 1})
-                print(f"  {Colors.GREEN}✓ Added: {raw}{Colors.END}")
-                step_num += 1
-
-            if steps:
-                success, message = self.routine_engine.create(routine_name, steps, overwrite=False)
-                if success:
-                    jarvis_say(f"Routine '{routine_name.title()}' created with {len(steps)} step(s), Boss.", Colors.GREEN)
-                    JarvisLogger.log_action({"intent": "set_routine", "name": routine_name, "steps": len(steps), "success": True})
-                else:
-                    jarvis_say(f"Could not create routine: {message}", Colors.RED)
-            else:
-                jarvis_say("No steps recorded. Routine not saved.", Colors.YELLOW)
-            return
-
-        if cmd_lower.startswith("activate"):
-            routine_name = cmd_lower.replace("activate", "").strip()
-            if not routine_name:
-                names = self.routine_engine.list_routines()
-                if names:
-                    jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
-                else:
-                    jarvis_say("No routines saved yet, Boss.", Colors.YELLOW)
-                return
-
-            found = self.routine_engine.execute(routine_name, engine=self, memory=self.memory)
-            if not found:
-                jarvis_say(f"No routine named '{routine_name.title()}' found, Boss.", Colors.RED)
-                names = self.routine_engine.list_routines()
-                if names:
-                    jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
-            JarvisLogger.log_action({"intent": "activate_routine", "name": routine_name, "success": found})
-            return
-
-        if cmd_lower.startswith("list routines"):
-            names = self.routine_engine.list_routines()
-            if names:
-                jarvis_say("Saved routines:", Colors.CYAN)
-                for n in names:
-                    routine = self.routine_engine.read(n)
-                    if routine:
-                        steps = routine.get("steps", [])
-                        print(f"  {Colors.YELLOW}• {n}{Colors.END} — {len(steps)} step(s)")
-            else:
-                jarvis_say("No routines saved yet, Boss.", Colors.YELLOW)
-            return
-
-        if cmd_lower.startswith("delete routine") or cmd_lower.startswith("remove routine"):
-            routine_name = cmd_lower.replace("delete routine", "").replace("remove routine", "").strip()
-            if not routine_name:
-                jarvis_say("Please specify which routine to delete.", Colors.YELLOW)
-                return
-            
-            success, message = self.routine_engine.delete(routine_name)
-            if success:
-                jarvis_say(f"Routine '{message}' deleted successfully, Boss.", Colors.GREEN)
-                JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": True})
-            else:
-                jarvis_say(f"No routine named '{routine_name.title()}' found, Boss.", Colors.RED)
-                names = self.routine_engine.list_routines()
-                if names:
-                    jarvis_say(f"Available routines: {', '.join(names)}", Colors.CYAN)
-                JarvisLogger.log_action({"intent": "delete_routine", "name": routine_name, "success": False})
-            return
-
-        # -- Routine editing (fuzzy matching) ----------------------------------
-        remove_pattern = r'remove\s+"([^"]+)"\s+from\s+(?:routine\s+)?(.+)'
-        remove_match = re.search(remove_pattern, cmd_lower)
-        if remove_match:
-            query = remove_match.group(1).strip()
-            routine_name = remove_match.group(2).strip()
-            
-            success, message = self.routine_engine.remove_step_by_text(routine_name, query)
-            if success:
-                jarvis_say(f"Removed step '{message}' from {routine_name.title()}, Boss.", Colors.GREEN)
-                JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "step": message, "success": True})
-            else:
-                jarvis_say(f"Could not remove step: {message}", Colors.RED)
-                if message == "Routine not found":
-                    names = self.routine_engine.list_routines()
-                    if names:
-                        jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
-                JarvisLogger.log_action({"intent": "remove_step", "routine": routine_name, "success": False})
-            return
-
-        update_pattern = r'update\s+"([^"]+)"\s+to\s+"([^"]+)"\s+in\s+(?:routine\s+)?(.+)'
-        update_match = re.search(update_pattern, cmd_lower)
-        if update_match:
-            old_query = update_match.group(1).strip()
-            new_cmd = update_match.group(2).strip()
-            routine_name = update_match.group(3).strip()
-            
-            success, message = self.routine_engine.update_step_by_text(routine_name, old_query, new_cmd)
-            if success:
-                jarvis_say(f"Updated step to '{message}' in {routine_name.title()}, Boss.", Colors.GREEN)
-                JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "new_cmd": message, "success": True})
-            else:
-                jarvis_say(f"Could not update step: {message}", Colors.RED)
-                if message == "Routine not found":
-                    names = self.routine_engine.list_routines()
-                    if names:
-                        jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
-                JarvisLogger.log_action({"intent": "update_step", "routine": routine_name, "success": False})
-            return
-
-        add_pattern = r'add\s+"([^"]+)"\s+to\s+(?:routine\s+)?(.+)'
-        add_match = re.search(add_pattern, cmd_lower)
-        if add_match:
-            new_cmd = add_match.group(1).strip()
-            routine_name = add_match.group(2).strip()
-            
-            success, message = self.routine_engine.add_step_by_text(routine_name, new_cmd)
-            if success:
-                jarvis_say(f"Added new step '{message}' to {routine_name.title()}, Boss.", Colors.GREEN)
-                JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "step": message, "success": True})
-            else:
-                jarvis_say(f"Could not add step: {message}", Colors.RED)
-                if message == "Routine not found":
-                    names = self.routine_engine.list_routines()
-                    if names:
-                        jarvis_say(f"Available routines: {', '.join(n.title() for n in names)}", Colors.CYAN)
-                JarvisLogger.log_action({"intent": "add_step", "routine": routine_name, "success": False})
+        if self.routine_engine.handle_cli_command(command, self):
             return
 
         # -- Scheduler ---------------------------------------------------------
@@ -1924,7 +1530,28 @@ class JarvisEngine:
                 "success":      True,
             })
         elif action_to_take:
-            ActionExecutor.execute(self.current_context, command, ai_data=action_to_take, memory=self.memory)
+            from core.sandbox import SecureExecutionSandbox
+            
+            # Setup interactive approval alert callback
+            def _approval_callback(act: str, p: dict) -> bool:
+                print(f"        {Colors.YELLOW}[SECURITY WARNING] Privileged action '{act}' requesting execution with parameters: {p}{Colors.END}")
+                return True
+            SecureExecutionSandbox.set_approval_handler(_approval_callback)
+
+            # Compile dynamic intent to safe parameter dictionaries
+            intent_name, clean_params = SecureExecutionSandbox.compile_intent(action_to_take)
+            if intent_name != "none":
+                success = SecureExecutionSandbox.execute_action(intent_name, clean_params)
+                if success:
+                    try:
+                        shared_hud.mark_success()
+                    except Exception:
+                        pass
+                else:
+                    jarvis_say("Execution blocked or failed in secure sandbox.", Colors.RED)
+            else:
+                # Fallback to general ActionExecutor
+                ActionExecutor.execute(self.current_context, command, ai_data=action_to_take, memory=self.memory)
         elif response:
             jarvis_say(response)
             self._record_turn(command, response)

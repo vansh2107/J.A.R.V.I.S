@@ -122,7 +122,9 @@ class TranslationEngine:
                 "dt": "t",
                 "q": text,
             }
-            response = requests.get(url, params=params, timeout=5)
+            from core.http_service import CentralHTTPService
+            session = CentralHTTPService.get_session()
+            response = session.get(url, params=params, timeout=5)
 
             if response.status_code != 200:
                 return "Translation failed, Boss.", None

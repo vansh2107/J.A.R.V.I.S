@@ -60,7 +60,8 @@ def generate_reply(sender: str, message: str) -> str:
             f"No quotes, no explanation, just the reply text."
         )
         try:
-            resp = requests.post(
+            from core.http_service import CentralHTTPService
+            resp = CentralHTTPService.post(
                 endpoint,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json={

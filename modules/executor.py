@@ -49,11 +49,11 @@ class ActionExecutor:
         cmd_lower = command.lower().strip()
         
         # Voice Control
-        if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet"):
+        if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet", "mute jarvis", "mute yourself"):
             if say_fn: say_fn("Voice muted, Boss.", "YELLOW")
             return {"action": "mute"}
         
-        if cmd_lower in ("unmute", "unmute voice", "speak", "talk", "voice on"):
+        if cmd_lower in ("unmute", "unmute voice", "speak", "talk", "voice on", "unmute jarvis", "unmute yourself"):
             if say_fn: say_fn("Voice restored, Boss.", "GREEN")
             return {"action": "unmute"}
 

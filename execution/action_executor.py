@@ -103,13 +103,13 @@ class ActionExecutor:
             return
 
         # # NEW: Voice Control — Mute/Unmute JARVIS voice
-        if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet"):
+        if cmd_lower in ("mute", "mute voice", "silence", "shut up", "be quiet", "mute jarvis", "mute yourself"):
             mute_voice()
             print(f"JARVIS: {Colors.YELLOW}Voice muted, Boss.{Colors.END}")
             logging.debug("Voice output muted")
             return
         
-        if cmd_lower in ("unmute", "unmute voice", "speak", "talk", "voice on"):
+        if cmd_lower in ("unmute", "unmute voice", "speak", "talk", "voice on", "unmute jarvis", "unmute yourself"):
             unmute_voice()
             jarvis_say("Voice restored, Boss.", Colors.GREEN)
             logging.debug("Voice output unmuted")
@@ -710,6 +710,15 @@ class ActionExecutor:
                     JarvisLogger.log_action({"command": command, "intent": "analyze_data",
                                              "file": file, "success": False,
                                              "error": "file not found"})
+                    return
+
+                # Security check: Path Traversal Whitelisting
+                from core.sandbox import SecureExecutionSandbox
+                if not SecureExecutionSandbox.is_safe_path(resolved):
+                    jarvis_say("Access denied, Boss. The target file is outside whitelisted workspace/user boundaries.", Colors.RED)
+                    JarvisLogger.log_action({"command": command, "intent": "analyze_data",
+                                             "file": file, "success": False,
+                                             "error": "path traversal violation"})
                     return
 
                 file = resolved
