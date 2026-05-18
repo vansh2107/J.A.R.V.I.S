@@ -40,9 +40,10 @@ class WorkflowSnapshot:
         return cls(**d)
     def age_hours(self):
         try:
-            from datetime import datetime
-            ts = datetime.fromisoformat(self.timestamp)
-            return (datetime.now() - ts).total_seconds() / 3600
+            from utilities.day_boundary import DayBoundaryManager
+            ts = DayBoundaryManager.parse_to_aware_datetime(self.timestamp)
+            now = DayBoundaryManager.get_now_aware()
+            return (now - ts).total_seconds() / 3600
         except Exception:
             return 9999.0
     def is_recent(self, hours=20.0):
@@ -552,7 +553,8 @@ class PersistentMemoryEngine:
 
     def get_current_time_bucket(self) -> str:
         """Return current time bucket: morning/afternoon/evening/night."""
-        h = datetime.now().hour
+        from utilities.day_boundary import DayBoundaryManager
+        h = DayBoundaryManager.get_now_aware().hour
         if 6 <= h < 12:    return "morning"
         elif 12 <= h < 18: return "afternoon"
         elif 18 <= h < 22: return "evening"

@@ -34,7 +34,8 @@ class JarvisMemory:
         # Usage tracking for Rate Limiting
         self.daily_requests = 0
         self.daily_tokens = 0
-        self.last_reset_date = datetime.now().strftime("%Y-%m-%d")
+        from utilities.day_boundary import DayBoundaryManager
+        self.last_reset_date = DayBoundaryManager.get_current_productivity_day()
         # Behavior tracking
         self.day_start_time = ""
         self.day_end_time = ""
@@ -78,7 +79,8 @@ class JarvisMemory:
                 self.last_browser = data.get("last_browser", "chrome")
                 self.daily_requests = data.get("daily_requests", 0)
                 self.daily_tokens = data.get("daily_tokens", 0)
-                self.last_reset_date = data.get("last_reset_date", datetime.now().strftime("%Y-%m-%d"))
+                from utilities.day_boundary import DayBoundaryManager
+                self.last_reset_date = data.get("last_reset_date", DayBoundaryManager.get_current_productivity_day())
                 self.is_playing = True # Track intended playback state
                 self.day_start_time = data.get("day_start_time", "")
                 self.day_end_time = data.get("day_end_time", "")

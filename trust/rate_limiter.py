@@ -31,7 +31,8 @@ class RateLimiter:
         
     def check_limit(self, estimated_tokens: int = 500) -> Tuple[bool, str]:
         now = time.time()
-        today = datetime.now().strftime("%Y-%m-%d")
+        from utilities.day_boundary import DayBoundaryManager
+        today = DayBoundaryManager.get_current_productivity_day()
         
         # Reset daily counts if it's a new day
         if self.memory.last_reset_date != today:

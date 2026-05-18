@@ -43,16 +43,11 @@ class BehaviorTracker:
     def get_today_date() -> str:
         """Get the logical date in YYYY-MM-DD format.
         
-        Days are counted from DAY_START_HOUR (08:00) onward.
+        Days are counted from DayBoundaryManager.DAY_START_HOUR (08:00) onward.
         Running JARVIS at 00:07 still belongs to the previous calendar day.
         """
-        now = datetime.now()
-        if now.hour < BehaviorTracker.DAY_START_HOUR:
-            # Before 08:00 — still the previous logical day
-            from datetime import timedelta
-            logical_day = (now - timedelta(days=1)).date()
-            return logical_day.strftime("%Y-%m-%d")
-        return now.strftime("%Y-%m-%d")
+        from utilities.day_boundary import DayBoundaryManager
+        return DayBoundaryManager.get_current_productivity_day()
     
     @staticmethod
     def format_time_now() -> str:
