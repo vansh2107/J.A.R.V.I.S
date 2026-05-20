@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 from veronica.interfaces import ICognitiveEngine, IDatabase, IBehavioralEngine, IMemoryEngine
 from veronica.di import container
@@ -294,4 +295,3 @@ class VeronicaCognitiveEngine(ICognitiveEngine, IInternalThoughtEngine):
 
             # Run reflection check every 60 seconds (production interval)
             await asyncio.sleep(VeronicaConfig.COGNITIVE_THOUGHT_INTERVAL_SEC)
-import uuid

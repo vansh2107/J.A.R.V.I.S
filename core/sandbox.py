@@ -29,35 +29,293 @@ class SecureExecutionSandbox:
     by enforcing strict whitelisting, parameter validation, and user approval loops.
     """
 
+    # Execution Policies
+    OPEN_APP_POLICY = "OPEN_APP_POLICY"
+    FILE_READ_POLICY = "FILE_READ_POLICY"
+    SCRIPT_EXECUTION_POLICY = "SCRIPT_EXECUTION_POLICY"
+    SYSTEM_COMMAND_POLICY = "SYSTEM_COMMAND_POLICY"
+    FOLDER_OPEN_POLICY = "FOLDER_OPEN_POLICY"
+
+    # Policies & Whitelisted Zones mapping
+    POLICY_ALLOWED_ZONES = {
+        "OPEN_APP_POLICY": [
+            "WORKSPACE_ROOT",
+            "SYSTEM_PROGRAM_FILES",
+            "SYSTEM_PROGRAM_FILES_X86",
+            "USER_APPDATA_LOCAL",
+            "USER_APPDATA_ROAMING",
+            "USER_APPDATA_PROGRAMS",
+            "START_MENU_SYSTEM",
+            "START_MENU_USER",
+            "USER_DESKTOP",
+            "PUBLIC_DESKTOP",
+            "SYSTEM_WINDOWS",
+        ],
+        "FOLDER_OPEN_POLICY": [
+            "WORKSPACE_ROOT",
+            "SYSTEM_PROGRAM_FILES",
+            "SYSTEM_PROGRAM_FILES_X86",
+            "USER_APPDATA_LOCAL",
+            "USER_APPDATA_ROAMING",
+            "USER_APPDATA_PROGRAMS",
+            "USER_DESKTOP",
+            "PUBLIC_DESKTOP",
+            "USER_DOCUMENTS",
+            "USER_DOWNLOADS",
+        ],
+        "FILE_READ_POLICY": [
+            "WORKSPACE_ROOT",
+            "USER_DESKTOP",
+            "PUBLIC_DESKTOP",
+            "USER_DOCUMENTS",
+            "USER_DOWNLOADS",
+        ],
+        "SCRIPT_EXECUTION_POLICY": [
+            "WORKSPACE_ROOT",
+        ],
+        "SYSTEM_COMMAND_POLICY": [
+            "SYSTEM_WINDOWS",
+        ]
+    }
+
+    # Safe System commands whitelisted in Windows directory
+    SYSTEM_COMMAND_WHITELIST = {
+        "rundll32.exe",
+        "taskkill.exe",
+        "calc.exe",
+        "notepad.exe",
+        "mspaint.exe",
+        "explorer.exe",
+        "taskmgr.exe",
+        "control.exe",
+    }
+
     @classmethod
-    def is_safe_path(cls, target_path: str) -> bool:
+    def _resolve_trust_zones(cls) -> Dict[str, str]:
+        user_profile = os.environ.get("USERPROFILE", "")
+        app_data = os.environ.get("AppData", "")
+        local_app_data = os.environ.get("LocalAppData", "")
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        program_data = os.environ.get("ProgramData", r"C:\ProgramData")
+        public_profile = os.environ.get("Public", r"C:\Users\Public")
+
+        workspace_root = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
+
+        zones = {
+            "WORKSPACE_ROOT": workspace_root,
+            "SYSTEM_PROGRAM_FILES": program_files,
+            "SYSTEM_PROGRAM_FILES_X86": program_files_x86,
+            "USER_APPDATA_LOCAL": local_app_data,
+            "USER_APPDATA_ROAMING": app_data,
+            "USER_APPDATA_PROGRAMS": os.path.join(local_app_data, "Programs") if local_app_data else "",
+            "START_MENU_SYSTEM": os.path.join(program_data, r"Microsoft\Windows\Start Menu\Programs") if program_data else "",
+            "START_MENU_USER": os.path.join(app_data, r"Microsoft\Windows\Start Menu\Programs") if app_data else "",
+            "USER_DESKTOP": os.path.join(user_profile, "Desktop") if user_profile else "",
+            "PUBLIC_DESKTOP": os.path.join(public_profile, "Desktop") if public_profile else "",
+            "USER_DOCUMENTS": os.path.join(user_profile, "Documents") if user_profile else "",
+            "USER_DOWNLOADS": os.path.join(user_profile, "Downloads") if user_profile else "",
+        }
+
+        resolved_zones = {}
+        for name, path in zones.items():
+            if path:
+                resolved_zones[name] = os.path.realpath(os.path.abspath(path))
+        return resolved_zones
+
+    @classmethod
+    def _resolve_shortcut_target(cls, lnk_path: str) -> Optional[str]:
+        """Resolves target of a Windows .lnk shortcut file."""
+        try:
+            import win32com.client
+            shell = win32com.client.Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortCut(lnk_path)
+            return shortcut.TargetPath
+        except Exception as e:
+            log.warning(f"Sandbox: Shortcut resolver error for {lnk_path}: {e}")
+            return None
+
+    @classmethod
+    def _log_sandbox_result(
+        cls,
+        policy: str,
+        resolved_path: str,
+        trust_zone: str,
+        classification: str,
+        validation: str,
+        reason: Optional[str] = None
+    ) -> None:
+        """Structured debug logging matching output requirements."""
+        zone_display_names = {
+            "USER_APPDATA_LOCAL": "USER_APPDATA",
+            "USER_APPDATA_ROAMING": "USER_APPDATA",
+            "USER_APPDATA_PROGRAMS": "USER_APPDATA",
+            "START_MENU_SYSTEM": "START_MENU",
+            "START_MENU_USER": "START_MENU",
+            "USER_DESKTOP": "USER_DESKTOP",
+            "PUBLIC_DESKTOP": "USER_DESKTOP",
+            "SYSTEM_PROGRAM_FILES": "PROGRAM_FILES",
+            "SYSTEM_PROGRAM_FILES_X86": "PROGRAM_FILES",
+        }
+        display_zone = zone_display_names.get(trust_zone, trust_zone)
+
+        log_msg = (
+            f"\n[Sandbox]\n"
+            f"Policy: {policy}\n"
+            f"Resolved Path: {resolved_path}\n"
+            f"Trust Zone: {display_zone}\n"
+            f"Classification: {classification}\n"
+            f"Validation: {validation}"
+        )
+        if reason:
+            log_msg += f"\nRejection Reason: {reason}"
+        
+        log.info(log_msg)
+        print(log_msg)
+
+    @classmethod
+    def is_safe_path(cls, target_path: str, policy: Optional[str] = None) -> bool:
         """
-        Directory Sandboxing Boundary: Validates that all file targets resolve safely
-        within whitelisted folders (workspace root, User Desktop, Documents, Downloads).
+        Context-Aware Path Validation: Validates that all file targets resolve safely
+        using trust zones and execution policy rules.
         """
         try:
+            # Check for Windows URI / Shell apps that are not file paths
+            if target_path.lower().startswith(("shell:", "ms-", "microsoft.")):
+                if not policy:
+                    policy = cls.OPEN_APP_POLICY
+                if policy == cls.OPEN_APP_POLICY:
+                    cls._log_sandbox_result(
+                        policy=policy,
+                        resolved_path=target_path,
+                        trust_zone="SYSTEM_URI",
+                        classification="UWP_URI",
+                        validation="PASSED"
+                    )
+                    return True
+
+            # Normalize target path canonicalization
             abs_target = os.path.abspath(target_path)
             real_target = os.path.realpath(abs_target)
 
-            # Whitelisted root folders
-            workspace_root = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
-            user_profile = os.environ.get("USERPROFILE", "")
-            
-            whitelisted_roots = [
-                os.path.realpath(workspace_root),
-            ]
-            if user_profile:
-                whitelisted_roots.extend([
-                    os.path.realpath(os.path.join(user_profile, "Desktop")),
-                    os.path.realpath(os.path.join(user_profile, "Documents")),
-                    os.path.realpath(os.path.join(user_profile, "Downloads")),
-                ])
+            # Auto-detect policy if not provided
+            if not policy:
+                if os.path.isdir(real_target):
+                    policy = cls.FOLDER_OPEN_POLICY
+                elif real_target.lower().endswith(('.exe', '.com', '.bat', '.cmd', '.msi', '.lnk')):
+                    policy = cls.OPEN_APP_POLICY
+                elif real_target.lower().endswith(('.py', '.js', '.ps1', '.sh', '.vbs')):
+                    policy = cls.SCRIPT_EXECUTION_POLICY
+                else:
+                    policy = cls.FILE_READ_POLICY
 
-            for base in whitelisted_roots:
-                if os.path.exists(base):
-                    if os.path.commonpath([base, real_target]) == base:
-                        return True
-            return False
+            # Shortcut target resolution (.lnk files)
+            check_target = real_target
+            is_shortcut = real_target.lower().endswith('.lnk')
+            if is_shortcut and os.path.exists(real_target):
+                resolved = cls._resolve_shortcut_target(real_target)
+                if resolved:
+                    check_target = os.path.realpath(os.path.abspath(resolved))
+
+            # Classify the target
+            if os.path.isdir(check_target):
+                classification = "DIRECTORY"
+            elif check_target.lower().endswith(('.exe', '.com', '.msi')):
+                classification = "EXECUTABLE"
+            elif check_target.lower().endswith(('.py', '.js', '.bat', '.cmd', '.ps1', '.sh', '.vbs')):
+                classification = "SCRIPT"
+            elif is_shortcut:
+                classification = "SHORTCUT"
+            elif check_target.lower().endswith(('.txt', '.csv', '.json', '.md', '.docx', '.xlsx', '.pdf')):
+                classification = "DOCUMENT"
+            else:
+                classification = "UNKNOWN"
+
+            # Security Rule: Block PowerShell/CMD injections or dangerous shell characters
+            dangerous_chars = ["&", "|", ";", "$", "`", "<", ">", "\n", "\r"]
+            if any(char in target_path for char in dangerous_chars):
+                cls._log_sandbox_result(
+                    policy=policy,
+                    resolved_path=check_target,
+                    trust_zone="NONE",
+                    classification=classification,
+                    validation="FAILED",
+                    reason="Path contains dangerous shell metacharacters."
+                )
+                return False
+
+            # Security Rule: Windows/System32 protection
+            system_root = os.path.realpath(os.path.abspath(os.environ.get("SystemRoot", r"C:\Windows")))
+            is_in_windows_dir = False
+            try:
+                if os.path.commonpath([system_root, check_target]) == system_root:
+                    is_in_windows_dir = True
+            except ValueError:
+                pass
+
+            filename = os.path.basename(check_target).lower()
+            if is_in_windows_dir:
+                if filename not in cls.SYSTEM_COMMAND_WHITELIST:
+                    cls._log_sandbox_result(
+                        policy=policy,
+                        resolved_path=check_target,
+                        trust_zone="SYSTEM_WINDOWS",
+                        classification=classification,
+                        validation="FAILED",
+                        reason=f"Access to Windows system binary '{filename}' is restricted."
+                    )
+                    return False
+                else:
+                    # Whitelisted system command: allow it under SYSTEM_WINDOWS zone
+                    cls._log_sandbox_result(
+                        policy=policy,
+                        resolved_path=check_target,
+                        trust_zone="SYSTEM_WINDOWS",
+                        classification=classification,
+                        validation="PASSED"
+                    )
+                    return True
+
+            # Resolve trust zones
+            zones = cls._resolve_trust_zones()
+            matched_zone = "NONE"
+
+            # Find matching zone
+            matching_zones = []
+            for zone_name, zone_path in zones.items():
+                if os.path.exists(zone_path):
+                    try:
+                        if os.path.commonpath([zone_path, check_target]) == zone_path:
+                            matching_zones.append((zone_name, zone_path))
+                    except ValueError:
+                        continue
+
+            if matching_zones:
+                matching_zones.sort(key=lambda x: len(x[1]), reverse=True)
+                matched_zone = matching_zones[0][0]
+
+            # Validate against policy allowed zones
+            allowed_zones = cls.POLICY_ALLOWED_ZONES.get(policy, [])
+            if matched_zone in allowed_zones:
+                cls._log_sandbox_result(
+                    policy=policy,
+                    resolved_path=check_target,
+                    trust_zone=matched_zone,
+                    classification=classification,
+                    validation="PASSED"
+                )
+                return True
+            else:
+                cls._log_sandbox_result(
+                    policy=policy,
+                    resolved_path=check_target,
+                    trust_zone=matched_zone,
+                    classification=classification,
+                    validation="FAILED",
+                    reason=f"Path not within whitelisted zones for policy {policy}."
+                )
+                return False
+
         except Exception as e:
             log.error(f"Sandbox security check failed for target: {target_path}. Error: {e}")
             return False

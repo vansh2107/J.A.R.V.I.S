@@ -99,6 +99,30 @@ class VeronicaMemoryEngine(IMemoryEngine, IMemoryManager):
         except Exception as e:
             return f"Memory indices active. [{e}]"
 
+    async def add_long_term_memory(self, category: str, summary: str, details: Optional[str] = None, importance: float = 0.5) -> str:
+        """Write a consolidated long-term memory node directly."""
+        try:
+            details_payload = json.loads(details) if details else {}
+        except json.JSONDecodeError:
+            details_payload = {"raw_details": details} if details else {}
+
+        node = UnifiedMemoryNode(
+            memory_type=category,
+            summary=summary,
+            details=details_payload,
+            importance=importance
+        )
+        await self._write_memory_node(node)
+        return node.id
+
+    async def query_relevant_memories(self, context_query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """Query memory database for long-term items relevant to the contextual query."""
+        return await self.retrieve_relevant_context(context_query, {}, limit)
+
+    async def consolidate_observations(self) -> int:
+        """Background worker function: consolidate short-term observations into long-term memories."""
+        return await self.trigger_consolidation_cycle()
+
     # --- IMemoryManager concrete methods ---
     async def record_episodic_memory(self, event_summary: str, details: str, emotional_tone: str, importance: float) -> str:
         """Store a structured Episodic event node."""

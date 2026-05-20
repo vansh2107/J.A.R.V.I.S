@@ -6,8 +6,9 @@ This prevents high-frequency events from blocking the core execution threads.
 
 from __future__ import annotations
 import asyncio
+import inspect
 from typing import Any, Callable, Dict, List, Optional, Union
-from veronica.interfaces import IEventBus, IEvent
+from veronica.interfaces import IEventBus, IEvent, ILifecycle
 from veronica.logging import VeronicaLogger
 
 # Lazy load JARVIS event bus to prevent top-level import locks
@@ -20,7 +21,7 @@ def _get_jarvis_bus() -> Any:
         return None
 
 
-class VeronicaEventBusBridge(IEventBus):
+class VeronicaEventBusBridge(IEventBus, ILifecycle):
     """Bridges J.A.R.V.I.S event bus with VERONICA's async queue."""
 
     def __init__(self) -> None:
@@ -29,6 +30,14 @@ class VeronicaEventBusBridge(IEventBus):
         self._worker_task: Optional[asyncio.Task] = None
         self._running = False
         self._lock = asyncio.Lock()
+
+    async def initialize(self) -> None:
+        """Initialize the event bus bridge (ILifecycle implementation)."""
+        await self.start()
+
+    async def shutdown(self) -> None:
+        """Shutdown the event bus bridge (ILifecycle implementation)."""
+        await self.stop()
 
     async def start(self) -> None:
         """Start the async queue worker and hook into JARVIS event bus."""
@@ -151,7 +160,7 @@ class VeronicaEventBusBridge(IEventBus):
 
         return event_id
 
-    def _on_jarvis_event(self, event_or_name: Any, payload: Optional[Dict[str, Any]] = None) -> None:
+    def _on_jarvis_event(self, event_or_name: Any) -> None:
         """Handler triggered by the central J.A.R.V.I.S event bus."""
         if not self._running or self._queue is None:
             return
@@ -168,7 +177,7 @@ class VeronicaEventBusBridge(IEventBus):
             event_id = event_or_name.event_id
         else:
             event_type = str(event_or_name)
-            ev_payload = payload or {}
+            ev_payload = {}
             source = "jarvis_bus"
             correlation_id = None
             session_id = None
@@ -215,14 +224,34 @@ class VeronicaEventBusBridge(IEventBus):
                 if handlers:
                     tasks = []
                     for handler in handlers:
+                        # Determine how to call this handler based on its signature
+                        try:
+                            sig = inspect.signature(handler)
+                            params = [
+                                p
+                                for p in sig.parameters.values()
+                                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                            ]
+                            num_params = len(params)
+                        except Exception:
+                            num_params = 1
+
+                        if num_params >= 2:
+                            args = (event.get("payload", {}), event.get("source_agent", "unknown"))
+                        else:
+                            args = (event,)
+
                         if asyncio.iscoroutinefunction(handler):
-                            tasks.append(handler(event))
+                            tasks.append(handler(*args))
                         else:
                             # Run synchronous callbacks in executor to avoid blocking queue
-                            tasks.append(asyncio.to_thread(handler, event))
+                            tasks.append(asyncio.to_thread(handler, *args))
                     
                     if tasks:
-                        await asyncio.gather(*tasks, return_exceptions=True)
+                        results = await asyncio.gather(*tasks, return_exceptions=True)
+                        for res, h in zip(results, handlers):
+                            if isinstance(res, Exception):
+                                VeronicaLogger.error(f"EventBus Bridge: Exception in handler {h}: {res}", exc_info=res)
 
                 self._queue.task_done()
             except asyncio.CancelledError:

@@ -154,3 +154,25 @@ class EmotionalMemoryNode(UnifiedMemoryNode):
     @property
     def average_stress_level(self) -> float:
         return self.details.get("average_stress", 0.0)
+
+
+@dataclass
+class InitiativeRecord:
+    """Represents a logged initiative suggestion record in the database."""
+    initiative_type: str
+    suggestion: str
+    context_snapshot: Dict[str, Any]
+    user_response: str = "no_response"
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    timestamp: float = field(default_factory=time.time)
+
+    def to_row(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "timestamp": self.timestamp,
+            "initiative_type": self.initiative_type,
+            "suggestion": self.suggestion,
+            "user_response": self.user_response,
+            "context_snapshot": json.dumps(self.context_snapshot)
+        }
+

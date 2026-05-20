@@ -25,6 +25,7 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
         self._behavior: Optional[IBehavioralEngine] = None
         self._event_bus: Optional[IEventBus] = None
         self._last_initiative_time: float = 0.0
+        self._silenced_until: float = 0.0
         self._running = False
         self._lock = asyncio.Lock()
         
@@ -77,6 +78,12 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
         except Exception:
             pass
 
+        observation = context.get("event_type", "unknown")
+        score = 0.0
+        focus = active_user_state.get("focus_level", 0.5)
+        threshold = VeronicaConfig.INITIATIVE_THRESHOLD + (focus * 0.20)
+        cooldown_active = self._is_cooldown_active()
+
         # 1. Rules assessment
         raw_ctx = dict(context)
         
@@ -90,11 +97,27 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
 
         candidate = VeronicaBehavioralTriggerEngine.evaluate_rules(active_user_state, raw_ctx)
         if not candidate:
+            self._log_initiative_decision(
+                observation=observation,
+                score=0.0,
+                threshold=0.0,
+                cooldown_active=cooldown_active,
+                decision="SILENT",
+                reason="no_matching_rules"
+            )
             return None
 
         # 2. Interruption boundaries validation
         if not self.allows_interruption(candidate.priority, active_user_state):
             # Silence Intelligence: log thought silently to memory instead of speaking!
+            self._log_initiative_decision(
+                observation=observation,
+                score=candidate.confidence,
+                threshold=0.0,
+                cooldown_active=cooldown_active,
+                decision="SILENT",
+                reason="interruption_blocked"
+            )
             VeronicaLogger.debug(f"Silence Intelligence: Suppressed voice trigger for '{candidate.suggestion[:40]}...'. Logged silently.")
             return None
 
@@ -104,13 +127,26 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
 
         score, passed = self.calculate_trigger_score(candidate.category, proactivity, active_user_state)
         if not passed:
+            self._log_initiative_decision(
+                observation=observation,
+                score=score,
+                threshold=threshold,
+                cooldown_active=cooldown_active,
+                decision="SILENT",
+                reason="low_context_value"
+            )
             return None
 
         # 4. Global pacing & anti-spam cooldown lock
-        now = time.time()
-        elapsed = now - self._last_initiative_time
-        if elapsed < self._global_cooldown_interval:
-            # Silence Intelligence: log suggestion silently
+        if cooldown_active:
+            self._log_initiative_decision(
+                observation=observation,
+                score=score,
+                threshold=threshold,
+                cooldown_active=True,
+                decision="SILENT",
+                reason="cooldown_active"
+            )
             return None
 
         # 5. Opportunity pacing check
@@ -121,6 +157,14 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
         # Non-critical items require a natural window opportunity
         if candidate.priority != InterruptionPriority.CRITICAL:
             if not self.is_natural_opportunity(active_user_state, idle_time):
+                self._log_initiative_decision(
+                    observation=observation,
+                    score=score,
+                    threshold=threshold,
+                    cooldown_active=False,
+                    decision="SILENT",
+                    reason="no_natural_opportunity"
+                )
                 return None
 
         # 6. Execute Proactive suggestion!
@@ -136,6 +180,7 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
         """
         await self._db.execute(insert_query, record.to_row())
 
+        now = time.time()
         self._last_initiative_time = now
 
         # Fire voice notification to central event bus
@@ -150,6 +195,13 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
             source="veronica"
         )
 
+        self._log_initiative_decision(
+            observation=observation,
+            score=score,
+            threshold=threshold,
+            cooldown_active=False,
+            decision="INITIATE"
+        )
         VeronicaLogger.log_initiative(f"[{candidate.category.upper()}] {candidate.suggestion}")
         return candidate.to_dict()
 
@@ -247,8 +299,41 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
     async def raise_cooldown_threshold(self, duration_sec: int) -> None:
         """Temporarily raise the cooldown time block to suppress proactive interruptions."""
         async with self._lock:
-            self._last_initiative_time = time.time() + duration_sec
-            VeronicaLogger.debug(f"Initiative Engine: Cooldown locked. Silenced for {duration_sec} seconds.")
+            now = time.time()
+            self._silenced_until = max(self._silenced_until, now + duration_sec)
+            self._silenced_until = min(self._silenced_until, now + 900.0)
+            VeronicaLogger.debug(f"Initiative Engine: Cooldown locked. Silenced until {self._silenced_until - now:.1f} seconds from now.")
+
+    def _is_cooldown_active(self) -> bool:
+        now = time.time()
+        if now < getattr(self, "_silenced_until", 0.0):
+            return True
+        elapsed = now - self._last_initiative_time
+        if elapsed < self._global_cooldown_interval:
+            return True
+        return False
+
+    def _log_initiative_decision(
+        self,
+        observation: str,
+        score: float,
+        threshold: float,
+        cooldown_active: bool,
+        decision: str,
+        reason: Optional[str] = None
+    ) -> None:
+        """Create structured initiative debug log."""
+        log_msg = (
+            f"\n[VERONICA]\n"
+            f"Observation: {observation}\n"
+            f"Initiative Score: {score:.2f}\n"
+            f"Threshold: {threshold:.2f}\n"
+            f"Cooldown Active: {cooldown_active}\n"
+            f"Decision: {decision}"
+        )
+        if decision == "SILENT" and reason:
+            log_msg += f"\nReason: {reason}"
+        VeronicaLogger.info(log_msg)
 
     # --- Persistence Helpers ---
     async def _load_last_initiative_time(self) -> None:

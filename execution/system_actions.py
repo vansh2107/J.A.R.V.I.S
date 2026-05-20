@@ -518,6 +518,11 @@ class SystemActions:
         # ── helpers ───────────────────────────────────────────────────────────
         def _launch_exe(path: str) -> bool:
             try:
+                from core.sandbox import SecureExecutionSandbox
+                if not SecureExecutionSandbox.is_safe_path(path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                    logging.error(f"open_app: blocked unsafe executable launch {path!r}")
+                    jarvis_say("Access denied, Boss. The target executable is outside whitelisted boundaries.", Colors.RED)
+                    return False
                 os.startfile(path)
                 return True
             except Exception as e:

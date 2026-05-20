@@ -714,7 +714,7 @@ class ActionExecutor:
 
                 # Security check: Path Traversal Whitelisting
                 from core.sandbox import SecureExecutionSandbox
-                if not SecureExecutionSandbox.is_safe_path(resolved):
+                if not SecureExecutionSandbox.is_safe_path(resolved, policy=SecureExecutionSandbox.FILE_READ_POLICY):
                     jarvis_say("Access denied, Boss. The target file is outside whitelisted workspace/user boundaries.", Colors.RED)
                     JarvisLogger.log_action({"command": command, "intent": "analyze_data",
                                              "file": file, "success": False,

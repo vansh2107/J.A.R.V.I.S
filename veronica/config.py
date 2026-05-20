@@ -33,6 +33,7 @@ class VeronicaConfig:
     # Cognitive Settings
     MIN_OBSERVATION_IMPORTANCE = float(os.getenv("VERONICA_MIN_OBSERVATION_IMPORTANCE", "0.2"))
     THOUGHT_INTERVAL_SEC = int(os.getenv("VERONICA_THOUGHT_INTERVAL", "15"))  # evaluate active state
+    COGNITIVE_THOUGHT_INTERVAL_SEC = int(os.getenv("VERONICA_COGNITIVE_THOUGHT_INTERVAL", "60"))
 
     # Initiative & Proactivity settings
     INITIATIVE_EVAL_INTERVAL_SEC = int(os.getenv("VERONICA_INITIATIVE_INTERVAL", "30"))

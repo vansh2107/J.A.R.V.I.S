@@ -22,3 +22,7 @@ fastapi
 uvicorn
 mss
 Pillow
+websockets>=14.0
+wsproto>=1.2.0
+pydantic>=2.0.0
+comtypes>=1.4.0
