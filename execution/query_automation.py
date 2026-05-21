@@ -204,8 +204,14 @@ class QueryAutomation:
         search_text = query_text
         if location:
             # For local queries, append location if not already in text
-            if location.lower() not in query_text.lower():
-                search_text = f"{query_text} {location}"
+            if isinstance(location, list):
+                missing_locations = [str(loc) for loc in location if str(loc).lower() not in query_text.lower()]
+                if missing_locations:
+                    search_text = f"{query_text} {' '.join(missing_locations)}"
+            else:
+                loc_str = str(location)
+                if loc_str.lower() not in query_text.lower():
+                    search_text = f"{query_text} {loc_str}"
         encoded = _encode_query(search_text)
 
         # ── 8. Open platforms (if allowed) ────────────────────────────────────

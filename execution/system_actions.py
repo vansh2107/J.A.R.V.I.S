@@ -193,23 +193,29 @@ class SystemActions:
             return f"It is currently {now.strftime('%I:%M %p')} on {now.strftime('%A, %B %d, %Y')}."
 
     @staticmethod
-    def get_weather_info(location: str = "") -> str:
+    def get_weather_info(location: Any = "") -> str:
         """# NEW: Fetches live weather info for a location."""
         if not location:
             location = os.getenv("DEFAULT_CITY", "")
         if not location:
             return "Please specify a location, Boss. Example: weather in Mumbai."
+        
+        if isinstance(location, list):
+            location_str = " ".join(str(loc) for loc in location)
+        else:
+            location_str = str(location)
+
         try:
             # Using wttr.in (Free, no-key weather service)
             # format=%C+%t -> Condition + Temperature
             from core.http_service import CentralHTTPService
-            response = CentralHTTPService.get_session().get(f"https://wttr.in/{location}?format=%C+%t", timeout=5)
+            response = CentralHTTPService.get_session().get(f"https://wttr.in/{location_str}?format=%C+%t", timeout=5)
             if response.status_code == 200:
                 weather_data = response.text
-                return f"The current weather in {location.capitalize()} is {weather_data}."
+                return f"The current weather in {location_str.capitalize()} is {weather_data}."
         except Exception as e:
             logging.debug(f"Weather fetch failed: {e}")
-        return f"I'm sorry, Boss. I couldn't fetch the weather for {location} right now."
+        return f"I'm sorry, Boss. I couldn't fetch the weather for {location_str} right now."
 
     @staticmethod
     def _get_volume_control():
