@@ -170,7 +170,8 @@ class EventBus:
                 self._invoke_handler(cb, ev)
 
     def _invoke_handler(self, callback: Callable[[Event], None], event: Event) -> None:
-        if inspect.iscoroutinefunction(callback):
+        original = getattr(callback, "__wrapped__", callback)
+        if inspect.iscoroutinefunction(original):
             loop: Optional[asyncio.AbstractEventLoop]
             with self._async_loop_lock:
                 loop = self._async_loop
@@ -201,21 +202,24 @@ class EventBus:
 
         if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()):
 
-            def wrapped_star(ev: Event) -> None:
-                callback(ev)
+            def wrapped_star(ev: Event) -> Any:
+                return callback(ev)
 
+            wrapped_star.__wrapped__ = callback
             return wrapped_star
 
         if len(params) >= 2:
 
-            def wrapped_legacy(ev: Event) -> None:
-                callback(ev.event_type, ev.payload)
+            def wrapped_legacy(ev: Event) -> Any:
+                return callback(ev.event_type, ev.payload)
 
+            wrapped_legacy.__wrapped__ = callback
             return wrapped_legacy
 
-        def wrapped_one(ev: Event) -> None:
-            callback(ev)
+        def wrapped_one(ev: Event) -> Any:
+            return callback(ev)
 
+        wrapped_one.__wrapped__ = callback
         return wrapped_one
 
     def _safe_dispatch(self, callback: Callable[[Event], None], event: Event) -> None:

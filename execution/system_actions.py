@@ -82,9 +82,23 @@ class SystemActions:
     @staticmethod
     def open_url(url: str, browser_name: str = None, force_new: bool = False):
         """# UPDATED: Opens URL with optional new tab enforcement."""
+        from core.sandbox import SecureExecutionSandbox
+        from jarvis import jarvis_say, Colors
+        
+        # 1. Validate the URL under URL_EXECUTION_POLICY
+        if not SecureExecutionSandbox.is_safe_path(url, SecureExecutionSandbox.URL_EXECUTION_POLICY):
+            logging.error(f"open_url: blocked unsafe URL navigation {url!r}")
+            jarvis_say("Access denied, Boss. The target URL is classified as unsafe or contains command injection patterns.", Colors.RED)
+            return
+
         if browser_name and browser_name in SystemActions.BROWSERS:
             path = SystemActions._find_local_path(SystemActions.BROWSERS[browser_name])
             if path:
+                # 2. Validate browser path under OPEN_APP_POLICY
+                if not SecureExecutionSandbox.is_safe_path(path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                    logging.error(f"open_url: blocked unsafe browser path {path!r}")
+                    jarvis_say("Access denied, Boss. The browser path is outside whitelisted boundaries.", Colors.RED)
+                    return
                 # Chromium based browsers usually open in new tab by default if already running.
                 cmd = [path, "--autoplay-policy=no-user-gesture-required", url]
                 subprocess.Popen(

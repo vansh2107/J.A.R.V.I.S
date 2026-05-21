@@ -57,7 +57,12 @@ class JarvisMemory:
 
     def _get_connection(self):
         os.makedirs(os.path.dirname(self.DB_PATH) or ".", exist_ok=True)
-        conn = sqlite3.connect(self.DB_PATH, timeout=15.0)
+        conn = sqlite3.connect(self.DB_PATH, timeout=30.0)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+        except sqlite3.Error as e:
+            logging.debug(f"SQLite PRAGMA setup warning: {e}")
         conn.execute("CREATE TABLE IF NOT EXISTS veronica_personality (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL);")
         return conn
 

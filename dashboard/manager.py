@@ -55,6 +55,26 @@ class DashboardManager:
         """Called during system boot to start background streams and the server."""
         self.bridge.start_broadcasting(interval_seconds=1.0)
         
+        # Check port availability synchronously before launching the thread
+        import socket
+        port_available = False
+        for p in range(self.port, self.port + 10):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                # Set SO_REUSEADDR to avoid lingering socket bind failures
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("0.0.0.0", p))
+                s.close()
+                self.port = p
+                port_available = True
+                break
+            except OSError:
+                continue
+
+        if not port_available:
+            logger.warning(f"Unified Intelligence Dashboard Engine could not bind to any port in range {self.port}-{self.port + 9}. Dashboard server disabled.")
+            return
+
         def run_server():
             import asyncio
             loop = asyncio.new_event_loop()

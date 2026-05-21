@@ -22,6 +22,60 @@ class SecurityPolicyError(Exception):
     pass
 
 
+class BrowserLaunchValidator:
+    """
+    Validates web URLs and browser targets to prevent protocol abuse,
+    command injection, and arbitrary shell execution.
+    """
+    @staticmethod
+    def validate_url(url: str) -> Tuple[bool, Optional[str]]:
+        """
+        Parses and validates a URL for safety.
+        Returns (is_safe, error_reason).
+        """
+        # Prevent shell metacharacters
+        dangerous_chars = ["&", "|", ";", "$", "`", "<", ">", "\n", "\r"]
+        if any(char in url for char in dangerous_chars):
+            return False, "URL contains dangerous shell metacharacters."
+
+        # Parse using urllib.parse
+        from urllib.parse import urlparse
+        import urllib.parse
+        try:
+            parsed = urlparse(url)
+        except Exception as e:
+            return False, f"Malformed URL: {e}"
+
+        # Check scheme
+        scheme = parsed.scheme.lower()
+        if not scheme:
+            return False, "Missing URL scheme."
+        
+        allowed_schemes = {"http", "https", "mailto"}
+        if scheme not in allowed_schemes:
+            return False, f"Blocked protocol scheme '{scheme}:'."
+
+        # Check hostname format
+        hostname = parsed.hostname
+        if hostname:
+            # Check for invalid characters in hostname
+            if not re.match(r"^[a-zA-Z0-9\-\._]+$", hostname):
+                return False, f"Invalid hostname format: '{hostname}'."
+        else:
+            if scheme != "mailto":
+                return False, "URL is missing a hostname."
+
+        # Check for command injection in decoded URL string
+        try:
+            decoded_url = urllib.parse.unquote(url)
+            if any(char in decoded_url for char in dangerous_chars):
+                return False, "URL contains encoded shell metacharacters."
+        except Exception:
+            pass
+
+        return True, None
+
+
 class SecureExecutionSandbox:
     """
     Secure Execution Sandbox.
@@ -35,6 +89,8 @@ class SecureExecutionSandbox:
     SCRIPT_EXECUTION_POLICY = "SCRIPT_EXECUTION_POLICY"
     SYSTEM_COMMAND_POLICY = "SYSTEM_COMMAND_POLICY"
     FOLDER_OPEN_POLICY = "FOLDER_OPEN_POLICY"
+    URL_EXECUTION_POLICY = "URL_EXECUTION_POLICY"
+    FILE_EXECUTION_POLICY = "FILE_EXECUTION_POLICY"
 
     # Policies & Whitelisted Zones mapping
     POLICY_ALLOWED_ZONES = {
@@ -69,6 +125,16 @@ class SecureExecutionSandbox:
             "PUBLIC_DESKTOP",
             "USER_DOCUMENTS",
             "USER_DOWNLOADS",
+        ],
+        "FILE_EXECUTION_POLICY": [
+            "WORKSPACE_ROOT",
+            "USER_DESKTOP",
+            "PUBLIC_DESKTOP",
+            "USER_DOCUMENTS",
+            "USER_DOWNLOADS",
+        ],
+        "URL_EXECUTION_POLICY": [
+            "SYSTEM_URI",
         ],
         "SCRIPT_EXECUTION_POLICY": [
             "WORKSPACE_ROOT",
@@ -180,6 +246,32 @@ class SecureExecutionSandbox:
         using trust zones and execution policy rules.
         """
         try:
+            # Check for URLs
+            if target_path.lower().startswith(("http://", "https://", "mailto:")):
+                if not policy:
+                    policy = cls.URL_EXECUTION_POLICY
+                if policy == cls.URL_EXECUTION_POLICY:
+                    is_safe, reason = BrowserLaunchValidator.validate_url(target_path)
+                    if is_safe:
+                        cls._log_sandbox_result(
+                            policy=policy,
+                            resolved_path=target_path,
+                            trust_zone="SYSTEM_URI",
+                            classification="URL",
+                            validation="PASSED"
+                        )
+                        return True
+                    else:
+                        cls._log_sandbox_result(
+                            policy=policy,
+                            resolved_path=target_path,
+                            trust_zone="NONE",
+                            classification="URL",
+                            validation="FAILED",
+                            reason=reason
+                        )
+                        return False
+
             # Check for Windows URI / Shell apps that are not file paths
             if target_path.lower().startswith(("shell:", "ms-", "microsoft.")):
                 if not policy:
@@ -334,6 +426,10 @@ class SecureExecutionSandbox:
             "privileged": False,
             "validation_keys": ["app"],
         },
+        "open_url": {
+            "privileged": False,
+            "validation_keys": ["url", "browser"],
+        },
         "close_app": {
             "privileged": True,
             "validation_keys": ["app"],
@@ -368,6 +464,27 @@ class SecureExecutionSandbox:
         raw_intent = intent_data.get("intent", "none")
         raw_entities = intent_data.get("entities", {})
 
+        # Route open_app for URL or known web apps to open_url
+        if raw_intent == "open_app":
+            app_val = str(raw_entities.get("app", "")).strip().lower()
+            try:
+                from execution.system_actions import SystemActions
+                is_url_target = app_val.startswith(("http://", "https://", "mailto:")) or "." in app_val
+                is_web_app = app_val in SystemActions.WEB_APPS
+                if is_url_target or is_web_app:
+                    raw_intent = "open_url"
+                    url = app_val
+                    if url in SystemActions.WEB_APPS:
+                        url = SystemActions.WEB_APPS[url]
+                    elif not url.startswith(("http://", "https://", "mailto:")):
+                        url = "https://" + url
+                    raw_entities = {
+                        "url": url,
+                        "browser": raw_entities.get("browser", "")
+                    }
+            except Exception as e:
+                log.warning(f"Sandbox Compiler: Error checking web app mapping: {e}")
+
         if raw_intent not in cls.OS_ACTION_REGISTRY:
             log.warning(f"Sandbox Compiler: Unregistered command intent ignored: {raw_intent}")
             return "none", {}
@@ -379,7 +496,13 @@ class SecureExecutionSandbox:
         for key in registry_meta["validation_keys"]:
             val = str(raw_entities.get(key, "")).strip()
             # Strict parameter sanitization
-            if key == "app" or key == "browser" or key == "platform":
+            if key == "url":
+                is_safe, _ = BrowserLaunchValidator.validate_url(val)
+                if is_safe:
+                    compiled_params[key] = val
+                else:
+                    compiled_params[key] = ""
+            elif key == "app" or key == "browser" or key == "platform":
                 if val and cls.APP_NAME_REGEX.match(val):
                     compiled_params[key] = val.lower()
                 else:
@@ -408,6 +531,14 @@ class SecureExecutionSandbox:
         if app and not cls.APP_NAME_REGEX.match(app):
             log.error(f"Sandbox Security Violation: App name '{app}' violates safety constraints.")
             return False
+
+        # Validate URLs
+        url = params.get("url")
+        if url:
+            is_safe, reason = BrowserLaunchValidator.validate_url(url)
+            if not is_safe:
+                log.error(f"Sandbox Security Violation: URL '{url}' is unsafe: {reason}")
+                return False
 
         # Validate dynamic command injections
         for k, v in params.items():
@@ -442,10 +573,57 @@ class SecureExecutionSandbox:
 
         # 3. Secure Execution Registry Dispatcher
         try:
-            if action_type == "open_app":
+            if action_type == "open_url":
+                url = params.get("url", "")
+                browser = params.get("browser", "")
+                if not url:
+                    return False
+                
+                is_safe, reason = BrowserLaunchValidator.validate_url(url)
+                if not is_safe:
+                    cls._log_sandbox_result(
+                        policy=cls.URL_EXECUTION_POLICY,
+                        resolved_path=url,
+                        trust_zone="NONE",
+                        classification="URL",
+                        validation="FAILED",
+                        reason=reason
+                    )
+                    return False
+
+                log.info(f"Sandbox: Executing safe open URL dispatcher for: {url}")
+                try:
+                    from execution.system_actions import SystemActions
+                    SystemActions.open_url(url, browser if browser else None)
+                    cls._log_sandbox_result(
+                        policy=cls.URL_EXECUTION_POLICY,
+                        resolved_path=url,
+                        trust_zone="SYSTEM_URI",
+                        classification="URL",
+                        validation="PASSED"
+                    )
+                    print(f"[Sandbox]\nPolicy: {cls.URL_EXECUTION_POLICY}\nResolved URL: {url}\nValidation: PASSED\nBrowser Launch: SUCCESS")
+                    return True
+                except Exception as e:
+                    cls._log_sandbox_result(
+                        policy=cls.URL_EXECUTION_POLICY,
+                        resolved_path=url,
+                        trust_zone="SYSTEM_URI",
+                        classification="URL",
+                        validation="FAILED",
+                        reason=f"Browser launch failed: {e}"
+                    )
+                    print(f"[Sandbox]\nPolicy: {cls.URL_EXECUTION_POLICY}\nResolved URL: {url}\nValidation: PASSED\nBrowser Launch: FAILED")
+                    return False
+
+            elif action_type == "open_app":
                 app_name = params.get("app", "")
                 if not app_name:
                     return False
+                
+                # Enforce context-aware path sandboxing before launching local executables!
+                if not cls.is_safe_path(app_name, policy=cls.OPEN_APP_POLICY):
+                    raise SecurityPolicyError(f"Application path or name '{app_name}' violates sandbox constraints.")
                 
                 # Safe execution strictly using parameter lists: no shell generation!
                 log.info(f"Sandbox: Executing safe open app dispatcher for: {app_name}")

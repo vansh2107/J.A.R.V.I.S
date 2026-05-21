@@ -762,21 +762,8 @@ class SelfHealingEngine:
                 return t
 
             def _context_health() -> bool:
-                snap = _ce.get_context()
-                if snap is None:
-                    return False
-                # Healthy if last snapshot is less than 10s old
-                try:
-                    from datetime import datetime as _dt
-                    ts = snap.timestamp
-                    if ts:
-                        age = (
-                            _dt.now() - _dt.fromisoformat(ts)
-                        ).total_seconds()
-                        return age < 10.0
-                except Exception:
-                    pass
-                return True
+                t = _ce._engine._thread
+                return t is not None and t.is_alive()
 
             # Find the running ContextEngine thread
             ce_thread = _ce._engine._thread

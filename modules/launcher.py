@@ -382,8 +382,10 @@ class BrowserLauncher:
             from jarvis import SystemActions
             SystemActions.open_url(url, browser_name)
         except Exception:
-            import webbrowser
-            webbrowser.open(url, new=2)
+            from core.sandbox import SecureExecutionSandbox
+            if SecureExecutionSandbox.is_safe_path(url, SecureExecutionSandbox.URL_EXECUTION_POLICY):
+                import webbrowser
+                webbrowser.open(url, new=2)
 
     @classmethod
     def open_web_app(cls, name: str, browser_name: Optional[str] = None) -> Tuple[bool, str]:

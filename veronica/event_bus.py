@@ -30,6 +30,7 @@ class VeronicaEventBusBridge(IEventBus, ILifecycle):
         self._worker_task: Optional[asyncio.Task] = None
         self._running = False
         self._lock = asyncio.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     async def initialize(self) -> None:
         """Initialize the event bus bridge (ILifecycle implementation)."""
@@ -48,6 +49,7 @@ class VeronicaEventBusBridge(IEventBus, ILifecycle):
             VeronicaLogger.debug("Starting VERONICA Event Bus Bridge...")
             self._queue = asyncio.Queue()
             self._running = True
+            self._loop = asyncio.get_running_loop()
             self._worker_task = asyncio.create_task(self._queue_worker())
 
             # Register standard bridge subscription to central JARVIS bus
@@ -56,8 +58,7 @@ class VeronicaEventBusBridge(IEventBus, ILifecycle):
                 # Subscriptions route everything to bridge callback
                 jarvis_bus.subscribe("*", self._on_jarvis_event)
                 # Register the current loop to ensure thread-safety
-                loop = asyncio.get_running_loop()
-                jarvis_bus.set_async_loop(loop)
+                jarvis_bus.set_async_loop(self._loop)
 
             VeronicaLogger.debug("VERONICA Event Bus Bridge is online.")
 
@@ -199,12 +200,18 @@ class VeronicaEventBusBridge(IEventBus, ILifecycle):
         }
 
         # Put event into the queue in a thread-safe manner
-        try:
-            loop = asyncio.get_running_loop()
-            loop.call_soon_threadsafe(self._queue.put_nowait, local_event)
-        except RuntimeError:
-            # Catch event loops that aren't running yet during early bootstrap
-            pass
+        if self._loop is not None and self._loop.is_running():
+            try:
+                self._loop.call_soon_threadsafe(self._queue.put_nowait, local_event)
+            except Exception as e:
+                VeronicaLogger.error(f"EventBus Bridge: Failed to queue event thread-safely: {e}")
+        else:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.call_soon_threadsafe(self._queue.put_nowait, local_event)
+            except RuntimeError:
+                # Catch event loops that aren't running yet during early bootstrap
+                pass
 
     async def _queue_worker(self) -> None:
         """Continuous async worker that pulls events from queue and dispatches them."""

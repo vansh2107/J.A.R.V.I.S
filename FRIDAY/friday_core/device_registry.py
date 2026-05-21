@@ -16,6 +16,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine
+from friday_core.config import Config
 
 log = logging.getLogger("friday.registry")
 
@@ -39,7 +40,6 @@ class DeviceRecord:
     @property
     def is_alive(self) -> bool:
         """True if the device sent a pong within the heartbeat timeout window."""
-        from friday_core.config import Config
         return (time.time() - self.last_seen) < Config.HEARTBEAT_TIMEOUT
 
     def touch(self) -> None:

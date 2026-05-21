@@ -46,6 +46,7 @@ from jarvis_hud import JarvisHUD
 from config import Config
 shared_hud = JarvisHUD()
 _engine_instance = None
+rate_limiter = None
 
 # Suppress all Python warnings
 warnings.filterwarnings("ignore")
@@ -335,6 +336,13 @@ from cognition.data_analyzer import DataAnalyzer
 
 # # NEW: Rate Limiting System
 from trust.rate_limiter import RateLimiter
+
+# Add FRIDAY/ to sys.path so friday_core package resolves correctly
+import sys as _sys, os as _os
+_friday_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "FRIDAY")
+if _friday_dir not in _sys.path:
+    _sys.path.insert(0, _friday_dir)
+from friday_core.agent import FridayAgent  # type: ignore
 
 # # NEW: Grok AI Intent Router
 from cognition.intent_router import IntentRouter
@@ -835,13 +843,6 @@ class JarvisEngine:
                 jarvis_say("FRIDAY online. What should I do on your phone, Boss?", Colors.CYAN)
                 return
             try:
-                # Add FRIDAY/ to sys.path so friday_core package resolves correctly
-                # when running jarvis.py from the project root.
-                import sys as _sys, os as _os
-                _friday_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "FRIDAY")
-                if _friday_dir not in _sys.path:
-                    _sys.path.insert(0, _friday_dir)
-                from friday_core.agent import FridayAgent
                 if self._friday_agent is None:
                     self._friday_agent = FridayAgent()
                     self._friday_agent.start_sync()
@@ -1034,6 +1035,19 @@ class JarvisEngine:
             persistent_memory.on_shutdown(self.memory)
             jarvis_say("System going offline, good night Boss.", Colors.GREEN)
             self.running = False
+            return
+
+        # Voice muting / unmuting control
+        if cmd_lower in ("mute yourself", "mute voice", "mute"):
+            mute_voice()
+            jarvis_say("Voice output muted, Boss.", Colors.GREEN)
+            self._record_turn(command, "Voice output muted, Boss.")
+            return
+
+        if cmd_lower in ("unmute yourself", "unmute voice", "unmute"):
+            unmute_voice()
+            jarvis_say("Voice output restored, Boss.", Colors.GREEN)
+            self._record_turn(command, "Voice output restored, Boss.")
             return
         
         # # NEW: Track command frequency (behavior tracking)
@@ -1601,6 +1615,17 @@ class JarvisEngine:
 
 def live_input(prompt):
     """# UPDATED: Custom Windows input with live syntax highlighting and Voice Support."""
+    import sys
+    if not sys.stdin.isatty():
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        line = sys.stdin.readline()
+        if not line:
+            import time
+            time.sleep(0.1)
+            return ""
+        return line.strip()
+
     input_str = ""
     
     def redraw():
