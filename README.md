@@ -323,7 +323,7 @@ Being specific about the gaps:
 - **The test suite is partial.** 83 tests cover the event bus, topic
   vocabulary, URL validation, dialogue state, and the prompt registry. The
   perception, automation, and FRIDAY subsystems are not covered.
-- **The legacy codebase is large and uneven.** Around 215 Python files span
+- **The legacy codebase is large and uneven.** Around 205 Python files span
   many subsystems, and the lint job deliberately covers only the modules that
   carry tests. Bringing the rest up to standard is real work that has not
   been done.
