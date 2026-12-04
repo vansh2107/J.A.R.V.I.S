@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-cognitive-ecosystem"
+version = "16.0.0"
+description = "Hybrid AI cognitive ecosystem for Windows — local execution with cloud and local model fallback"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    {name = "Vansh Gandhi", email = "gandhivansh479@gmail.com"}
+]
+keywords = ["ai", "assistant", "automation", "llm", "windows", "voice"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0", "pytest-cov>=4.0"]
+
+[project.urls]
+Homepage = "https://github.com/vansh2107/J.A.R.V.I.S"
+Repository = "https://github.com/vansh2107/J.A.R.V.I.S"
+Issues = "https://github.com/vansh2107/J.A.R.V.I.S/issues"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = ["--strict-markers", "--strict-config", "--tb=short", "-q"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+extend-exclude = [".venv", "build", "dist", "FRIDAY", "Logs"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4"]
+# The codebase predates these rules; relaxing them keeps the lint job
+# meaningful for the files that are actively maintained.
+ignore = [
+    "E501", "E402", "E701", "E702",
+    "UP006", "UP007", "UP015", "UP031", "UP032", "UP035", "UP045",
+    "B008", "B904", "B905",
+    "W293",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use plain asserts and import the project's flat top-level modules.
+"tests/*" = ["F401", "F811"]
+
+[tool.coverage.run]
+source = ["event_bus", "config", "core"]
+omit = ["tests/*", "FRIDAY/*"]
+branch = true

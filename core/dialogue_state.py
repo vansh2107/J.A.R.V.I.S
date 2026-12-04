@@ -1,7 +1,8 @@
-import time
 import threading
-from typing import Any, Dict, List, Optional
+import time
 from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
 
 @dataclass
 class DialogueTurn:
@@ -109,7 +110,7 @@ class DialogueStateManager:
         with self._lock:
             self.history = []
             self.active_tasks = []
-            self.resolved_entities = {k: None for k in self.resolved_entities}
+            self.resolved_entities = dict.fromkeys(self.resolved_entities)
 
 # Global instance
 dialogue_state = DialogueStateManager()

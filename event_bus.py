@@ -107,7 +107,11 @@ class EventBus:
         with self._lock:
             if key not in self._subs:
                 return
-            self._subs[key] = [t for t in self._subs[key] if t[3] is not callback]
+            # Compare by equality, not identity: a bound method such as
+            # `handler.on_event` is a fresh object on every attribute access,
+            # so an identity check would never match and the subscriber would
+            # stay registered after unsubscribing.
+            self._subs[key] = [t for t in self._subs[key] if t[3] != callback]
 
     def publish(
         self,

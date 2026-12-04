@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-cov python-dotenv
+
+      - name: Run pytest
+        run: pytest -v --tb=short
+
+      - name: Run pytest with coverage
+        if: matrix.os == 'ubuntu-latest'
+        run: pytest --cov --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-jarvis
+          path: coverage.xml
+          retention-days: 7
+
+  compile-check:
+    name: Compile Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The project is a large multi-subsystem codebase with Windows-specific
+      # modules that cannot be imported on Linux. Compiling every file still
+      # catches a syntax error anywhere in the tree.
+      - name: Compile every Python file
+        run: python -m compileall -q .
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff
+
+      # The lint job covers the modules that carry the automated test suite
+      # plus the tests themselves. The rest of the tree is a large legacy
+      # codebase that has not been brought up to these rules yet; widening
+      # the scope is a separate piece of work, not something to smuggle in
+      # alongside a test-suite addition.
+      - name: Run Ruff (lint)
+        run: |
+          ruff check \
+            event_bus.py \
+            config.py \
+            core/sandbox.py \
+            core/prompt_registry.py \
+            core/dialogue_state.py \
+            core/ecosystem_events.py \
+            tests/
+
+      - name: Run Ruff (format check)
+        run: ruff format --check tests/

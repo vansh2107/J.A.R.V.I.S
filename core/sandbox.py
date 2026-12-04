@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import subprocess
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 log = logging.getLogger("jarvis.sandbox")
 
@@ -27,20 +27,23 @@ class BrowserLaunchValidator:
     Validates web URLs and browser targets to prevent protocol abuse,
     command injection, and arbitrary shell execution.
     """
+
+    # Characters that let a URL break out of a command and run something
+    # else. `&` is deliberately absent: it is the query separator in a
+    # perfectly ordinary URL, and blocking it rejected every multi-parameter
+    # link (Google searches, YouTube watch URLs, and so on).
+    _DANGEROUS_CHARS = ("|", ";", "$", "`", "<", ">", "\n", "\r")
+
     @staticmethod
     def validate_url(url: str) -> Tuple[bool, Optional[str]]:
         """
         Parses and validates a URL for safety.
         Returns (is_safe, error_reason).
         """
-        # Prevent shell metacharacters
-        dangerous_chars = ["&", "|", ";", "$", "`", "<", ">", "\n", "\r"]
-        if any(char in url for char in dangerous_chars):
-            return False, "URL contains dangerous shell metacharacters."
-
-        # Parse using urllib.parse
-        from urllib.parse import urlparse
+        # Parse first, so the checks below apply to the URL's parts rather
+        # than to its raw text.
         import urllib.parse
+        from urllib.parse import urlparse
         try:
             parsed = urlparse(url)
         except Exception as e:
@@ -50,10 +53,20 @@ class BrowserLaunchValidator:
         scheme = parsed.scheme.lower()
         if not scheme:
             return False, "Missing URL scheme."
-        
+
         allowed_schemes = {"http", "https", "mailto"}
         if scheme not in allowed_schemes:
             return False, f"Blocked protocol scheme '{scheme}:'."
+
+        # The scheme, host, and path must not carry shell metacharacters.
+        # The query string is exempt from the `&` check (it is a separator)
+        # but is still checked for the characters that would start a command.
+        structural = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        if any(char in structural for char in BrowserLaunchValidator._DANGEROUS_CHARS):
+            return False, "URL contains dangerous shell metacharacters."
+
+        if any(char in (parsed.query or "") for char in BrowserLaunchValidator._DANGEROUS_CHARS):
+            return False, "URL contains dangerous shell metacharacters."
 
         # Check hostname format
         hostname = parsed.hostname
@@ -68,7 +81,7 @@ class BrowserLaunchValidator:
         # Check for command injection in decoded URL string
         try:
             decoded_url = urllib.parse.unquote(url)
-            if any(char in decoded_url for char in dangerous_chars):
+            if any(char in decoded_url for char in BrowserLaunchValidator._DANGEROUS_CHARS):
                 return False, "URL contains encoded shell metacharacters."
         except Exception:
             pass
@@ -643,8 +656,10 @@ class SecureExecutionSandbox:
             elif action_type == "play_song":
                 song = params.get("song", "")
                 browser = params.get("browser", "chrome")
-                platform = params.get("platform", "youtube")
-                
+                # NOTE: the "platform" parameter is accepted but not yet acted
+                # on — every request resolves against YouTube. Supporting
+                # Spotify here is future work, not a silent behaviour change.
+
                 # Sanitize search queries and construct whitelisted browser URL
                 search_query = f"{song} official audio"
                 encoded_query = search_query.replace(" ", "+")
