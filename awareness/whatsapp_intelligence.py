@@ -191,6 +191,9 @@ class WhatsAppIntelligence:
 
         Returns True if the command was consumed, False otherwise.
         """
+        from utilities.confirm_phrases import normalize as _norm, is_send, is_negative
+        c = _norm(cmd_lower)
+
         SEND_PHRASES   = {"send it", "send reply", "yes send", "confirm send", "send now"}
         CANCEL_PHRASES = {"cancel", "don't send", "discard", "no don't send", "cancel reply"}
 
@@ -205,7 +208,8 @@ class WhatsAppIntelligence:
                         Colors.YELLOW
                     )
 
-        if cmd_lower in SEND_PHRASES:
+        # Canonical send vocabulary: "Send it!", "yes ,  send", "send this", ...
+        if c in SEND_PHRASES or is_send(c):
             with cls._lock:
                 reply = cls._pending_reply
                 cls._pending_reply = None
@@ -222,7 +226,7 @@ class WhatsAppIntelligence:
                 # No pending reply — don't consume the command, let it fall through
                 return False
 
-        if cmd_lower in CANCEL_PHRASES:
+        if c in CANCEL_PHRASES or is_negative(c):
             with cls._lock:
                 had_reply = cls._pending_reply is not None
                 cls._pending_reply = None

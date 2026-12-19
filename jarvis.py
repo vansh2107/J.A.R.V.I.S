@@ -221,6 +221,14 @@ def unmute_voice():
     _se.unmute_voice()
 
 
+def _norm_phrase(text: str) -> str:
+    """Canonical form of a short command/reply for confirmation-phrase matching
+    (lowercase, punctuation collapsed, whitespace squeezed). Shared vocabulary
+    lives in utilities.confirm_phrases so every confirmation channel agrees."""
+    from utilities.confirm_phrases import normalize
+    return normalize(text)
+
+
 def jarvis_say(text: str, color: str = "", voice: str = "male"):
     """Single entry-point for all JARVIS user-facing responses.
     Prints the coloured line to the terminal AND speaks the plain text.
@@ -723,6 +731,17 @@ class JarvisEngine:
         context_engine.bus.subscribe("adaptive_response_suggested", on_adaptive_response)
         context_engine.bus.subscribe("veronica_initiative_fired", on_veronica_initiative)
 
+        # Automation workflow halted at the confirmation gate — speak it so the
+        # user hears the prompt (the manager also prints it, but speech is what
+        # gets noticed). "yes"/"no" resolves it (see LAYER -1d in handle_command).
+        def on_automation_confirmation(event, data):
+            if not _so.is_boot_complete():
+                return
+            name = (data or {}).get("name", "A workflow")
+            jarvis_say(f"'{name}' wants to run, Boss. Say yes to run it or no to skip.", Colors.CYAN)
+
+        context_engine.bus.subscribe("automation_confirmation_requested", on_automation_confirmation)
+
         # Keep action_ctx session context in sync with live system state
         def on_app_changed(event, data):
             new_app = (data or {}).get("to", "")
@@ -1086,7 +1105,9 @@ class JarvisEngine:
         # LAYER -1c: TASK DELETION CONFIRMATION
         # =======================================================================
         if self._pending_task_delete is not None:
-            if cmd_lower in ("yes", "yeah", "yep", "confirm", "do it", "sure"):
+            from utilities.confirm_phrases import is_affirmative, is_negative
+            _norm_cmd = _norm_phrase(cmd_lower)
+            if _norm_cmd in ("yes", "yeah", "yep", "confirm", "do it", "sure") or is_affirmative(_norm_cmd):
                 task = self._pending_task_delete
                 TaskReminder.delete_task_by_id(self.memory, task["id"])
                 self._pending_task_delete = None
@@ -1096,7 +1117,7 @@ class JarvisEngine:
                 self._record_turn(command, resp)
                 JarvisLogger.log_action({"intent": "delete_task", "task_id": task["id"], "success": True})
                 return
-            elif cmd_lower in ("no", "nope", "cancel", "keep it", "don't", "dont"):
+            elif _norm_cmd in ("no", "nope", "cancel", "keep it", "don't", "dont") or is_negative(_norm_cmd):
                 self._pending_task_delete = None
                 action_ctx.clear_pending()
                 resp = "Alright, task kept, Boss."
@@ -1106,6 +1127,42 @@ class JarvisEngine:
             # Any other input — fall through and clear the pending state
             self._pending_task_delete = None
             action_ctx.clear_pending()
+
+        # =======================================================================
+        # LAYER -1d: AUTOMATION WORKFLOW CONFIRMATION
+        # =======================================================================
+        # Workflows with requires_confirmation halt at the gate and queue in
+        # AutomationManager.pending_confirmations. "yes"/"no" resolves the most
+        # recent pending one; "automation status" lists them.
+        _am = getattr(self, "automation_engine", None)
+        if _am is not None:
+            from utilities.confirm_phrases import is_affirmative, is_negative
+            _norm_cmd = _norm_phrase(cmd_lower)
+            _pending = _am.list_pending()
+            if cmd_lower in ("automation status", "pending automations", "what's pending"):
+                if not _pending:
+                    resp = "No automations are waiting on you, Boss."
+                else:
+                    resp = "Waiting on you: " + "; ".join(
+                        f"'{p['name']}' — say yes or no" for p in _pending
+                    )
+                jarvis_say(resp, Colors.CYAN)
+                self._record_turn(command, resp)
+                return
+            if _pending and (_norm_cmd in ("yes", "yeah", "yep", "confirm", "do it", "sure", "run it")
+                             or is_affirmative(_norm_cmd)):
+                target = _pending[-1]  # most recently queued
+                ok, resp = _am.confirm_workflow(target["id"])
+                jarvis_say(resp, Colors.GREEN if ok else Colors.YELLOW)
+                self._record_turn(command, resp)
+                return
+            if _pending and (_norm_cmd in ("no", "nope", "cancel", "skip it", "don't", "dont")
+                             or is_negative(_norm_cmd)):
+                target = _pending[-1]
+                ok, resp = _am.dismiss_workflow(target["id"])
+                jarvis_say(resp, Colors.YELLOW)
+                self._record_turn(command, resp)
+                return
 
         # =======================================================================
         # LAYER -1b: YOUTUBE "PLAY IT" (intercept before everything)

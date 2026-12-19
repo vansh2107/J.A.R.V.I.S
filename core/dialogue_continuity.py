@@ -130,8 +130,9 @@ class DialogueContinuityEngine:
             (classification, confidence)
             classification: "yes" | "no" | "later" | "maybe" | "stop" | "continue" | "none"
         """
-        clean = text.lower().strip()
-        
+        from utilities.confirm_phrases import normalize as _norm, is_affirmative, is_negative
+        clean = _norm(text)
+
         yes_set = {"yes", "yeah", "yep", "sure", "ok", "okay", "do it", "go ahead", "proceed", "definitely"}
         no_set = {"no", "nope", "dont", "don't", "nevermind", "never mind", "forget it", "cancel", "decline"}
         later_set = {"later", "afterwards", "not now", "maybe later", "some other time", "remind me later"}
@@ -139,9 +140,9 @@ class DialogueContinuityEngine:
         stop_set = {"stop", "halt", "quit", "exit", "silence"}
         continue_set = {"continue", "resume", "go on", "keep going"}
 
-        if clean in yes_set:
+        if clean in yes_set or is_affirmative(clean):
             return "yes", 0.95
-        if clean in no_set:
+        if clean in no_set or is_negative(clean):
             return "no", 0.95
         if clean in later_set:
             return "later", 0.90

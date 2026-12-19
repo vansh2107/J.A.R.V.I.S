@@ -234,7 +234,8 @@ class ReferenceResolver:
           category: "confirm" | "cancel" | "play_it" | "open_it" |
                     "close_it" | "reply_it" | "none"
         """
-        c = cmd.lower().strip()
+        from utilities.confirm_phrases import normalize as _norm
+        c = _norm(cmd)
 
         # ── Confirm / cancel pending action ───────────────────────────────────
         if pending and not pending.is_expired():
@@ -250,6 +251,14 @@ class ReferenceResolver:
                 return "confirm", 0.92
             if c in cls.CANCEL_WITH_PENDING:
                 return "cancel", 0.92
+            # Canonical affirmative/negative vocabulary (utilities.confirm_phrases)
+            # — covers punctuation/spacing variants and synonyms the local sets
+            # above don't list ('yup', 'alright', 'for sure', 'Yes.', ...).
+            from utilities.confirm_phrases import is_affirmative, is_negative
+            if is_affirmative(c):
+                return "confirm", 0.95
+            if is_negative(c):
+                return "cancel", 0.95
 
         # ── Play it ───────────────────────────────────────────────────────────
         if c in cls.PLAY_IT_PHRASES:

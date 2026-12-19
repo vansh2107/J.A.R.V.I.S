@@ -23,7 +23,12 @@ class AutomationManager:
         
         # We process executions in a separate thread so we never block the event bus
         self._execution_lock = threading.Lock()
-        
+
+        # Workflows halted at the confirmation gate, awaiting a human "yes"/"no".
+        # Keyed by workflow id; value is the Workflow object. Populated in
+        # _orchestrate_workflow and consumed by confirm_workflow / dismiss_workflow.
+        self.pending_confirmations: Dict[str, Any] = {}
+
         self._subscribe_events()
 
     def _subscribe_events(self):
@@ -75,6 +80,9 @@ class AutomationManager:
                 # this, a workflow that always halts here never records a
                 # timestamp and re-prompts on every matching event forever.
                 self.planner.mark_triggered(workflow)
+                # Queue it so a human "yes"/"no" can resolve it (see
+                # confirm_workflow / dismiss_workflow).
+                self.pending_confirmations[workflow.id] = workflow
                 bus.publish(Event(
                     event_type="automation_confirmation_requested",
                     payload={"workflow_id": workflow.id, "name": workflow.name, "description": workflow.description},
@@ -101,6 +109,55 @@ class AutomationManager:
 
             # 3. Execution Phase
             success, trace = self.executor.execute_workflow(workflow)
-            
+
             # 4. Finalization
             self.planner.mark_completed(workflow, success, trace)
+
+    # ── Human confirmation channel ────────────────────────────────────────────
+    # The confirmation gate halts workflows that require a human "yes". These
+    # methods let jarvis.py resolve a pending confirmation on the user's behalf.
+
+    def list_pending(self) -> list:
+        """Workflows currently awaiting confirmation (name + description)."""
+        return [
+            {"id": w.id, "name": w.name, "description": w.description}
+            for w in self.pending_confirmations.values()
+        ]
+
+    def confirm_workflow(self, workflow_id: str) -> tuple:
+        """Execute a workflow the user just confirmed.
+
+        Returns (ok, message). Unknown/expired ids return (False, reason) so the
+        caller can speak an honest error instead of pretending it ran.
+        """
+        workflow = self.pending_confirmations.pop(workflow_id, None)
+        if workflow is None:
+            return False, f"I have no pending confirmation for '{workflow_id}'."
+
+        # Re-check eligibility: the cooldown may have elapsed or the workflow
+        # may no longer be appropriate since it was queued.
+        is_eligible, reason = self.planner.plan_execution(workflow)
+        if not is_eligible:
+            return False, f"'{workflow.name}' can't run right now ({reason})."
+
+        with self._execution_lock:
+            self.planner.mark_started(workflow)
+            bus.publish(Event(
+                event_type="automation_triggered",
+                payload={"workflow_id": workflow.id, "name": workflow.name},
+                priority=EventPriority.HIGH,
+                source_agent="automation_engine"
+            ))
+            success, trace = self.executor.execute_workflow(workflow)
+            self.planner.mark_completed(workflow, success, trace)
+
+        if success:
+            return True, f"Running '{workflow.name}', Boss."
+        return False, f"'{workflow.name}' was confirmed but failed to complete."
+
+    def dismiss_workflow(self, workflow_id: str) -> tuple:
+        """Drop a pending confirmation without running. Returns (ok, message)."""
+        workflow = self.pending_confirmations.pop(workflow_id, None)
+        if workflow is None:
+            return False, f"I have no pending confirmation for '{workflow_id}'."
+        return True, f"Alright, skipping '{workflow.name}'."
