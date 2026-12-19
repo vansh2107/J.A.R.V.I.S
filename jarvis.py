@@ -1059,6 +1059,34 @@ class JarvisEngine:
             jarvis_say("Voice output restored, Boss.", Colors.GREEN)
             self._record_turn(command, "Voice output restored, Boss.")
             return
+
+        # ── Proactive companion control ("stop pro" / "start pro") ─────────
+        # "stop pro" silences the talking-buddy chatter; only necessary alerts
+        # (breaks, battery, system risk) keep firing. "start pro" resumes it.
+        _STOP_PRO = ("stop pro", "stop proactive", "proactive off", "stop pro mode", "be quiet pro")
+        _START_PRO = ("start pro", "resume pro", "proactive on", "start proactive", "be proactive", "start pro mode")
+        if cmd_lower in _STOP_PRO:
+            proactive_intelligence.set_quiet()
+            msg = "Understood, Boss. Going quiet — I'll only speak up when something needs you."
+            jarvis_say(msg, Colors.CYAN)
+            self._record_turn(command, msg)
+            return
+        if cmd_lower in _START_PRO:
+            proactive_intelligence.set_proactive()
+            msg = "Back to full proactive mode, Boss. I'll keep you company."
+            jarvis_say(msg, Colors.GREEN)
+            self._record_turn(command, msg)
+            return
+        if cmd_lower in ("pro status", "proactive status"):
+            _st = proactive_intelligence.get_status()
+            _mode = _st.get("mode", proactive_intelligence.get_mode())
+            if _mode == "quiet":
+                msg = "Proactive mode is currently OFF, Boss — only essential alerts will speak."
+            else:
+                msg = "Proactive mode is ON, Boss — I'll check in periodically."
+            jarvis_say(msg, Colors.CYAN)
+            self._record_turn(command, msg)
+            return
         
         # # NEW: Track command frequency (behavior tracking)
         BehaviorTracker.track_command(self.memory, command)
