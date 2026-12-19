@@ -119,7 +119,7 @@ copy .env.example .env
 # Add your Groq or xAI API key, and a FRIDAY_SECRET_TOKEN for the mobile bridge.
 
 # 5. Launch
-run_jarvis.bat
+start_jarvis.bat
 ```
 
 For a local fallback model, install [Ollama](https://ollama.com) and pull a
@@ -135,9 +135,8 @@ ollama pull tinyllama
 
 | Command | What it does |
 |---|---|
-| `run_jarvis.bat` | Start the full ecosystem with the terminal HUD |
-| `run_terminal_dashboard.bat` | Start only the dashboard |
-| `python jarvis.py` | Run the core loop without the batch wrappers |
+| `start_jarvis.bat` | One click: starts the full ecosystem in the terminal and opens the web dashboard |
+| `python jarvis.py` | Run the core loop directly (no dashboard auto-open) |
 
 Example commands:
 
