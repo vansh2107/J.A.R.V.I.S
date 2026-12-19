@@ -229,21 +229,43 @@ def _norm_phrase(text: str) -> str:
     return normalize(text)
 
 
+# ── Terminal vs. dashboard split ─────────────────────────────────────────────
+# By default the terminal is for LOGS only: the conversation (what the user and
+# JARVIS say) lives on the web dashboard. Set JARVIS_TERMINAL_ECHO=1 to restore
+# printing the conversation to the terminal too (useful for headless runs).
+_TERMINAL_ECHO = os.getenv("JARVIS_TERMINAL_ECHO", "").strip().lower() in ("1", "true", "yes")
+
+
+def _print_conversation(prefix: str, text: str, color: str = "") -> None:
+    """Emit one conversation line. Always mirrors to the dashboard bus; prints
+    to the terminal only when JARVIS_TERMINAL_ECHO is enabled."""
+    try:
+        from core.conversation_bus import conversation_bus as _conv_bus
+        if prefix == "JARVIS":
+            _conv_bus.publish_jarvis(text)
+        else:
+            _conv_bus.publish_user(text)
+    except Exception:
+        pass
+    if _TERMINAL_ECHO:
+        print(f"{prefix}: {color}{text}{Colors.END if color else ''}")
+
+
 def jarvis_say(text: str, color: str = "", voice: str = "male"):
     """Single entry-point for all JARVIS user-facing responses.
-    Prints the coloured line to the terminal AND speaks the plain text.
+    Sends the reply to the web dashboard's conversation channel and speaks it.
+    The terminal shows only logs by default (see JARVIS_TERMINAL_ECHO).
     Unicode text (Chinese, Japanese, Hindi, etc.) is preserved as-is;
     any character the terminal truly cannot render is replaced with '?'
     rather than raising an exception.
     """
     # Normalise to str — guard against accidental non-str input
     safe_text = str(text)
-    print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
-    # Mirror the reply to the web dashboard's conversation channel (best-effort:
-    # a dashboard hiccup must never break the CLI assistant).
+    _print_conversation("JARVIS", safe_text, color)
+    # The reply is out, so the "typing" indicator can be cleared.
     try:
         from core.conversation_bus import conversation_bus as _conv_bus
-        _conv_bus.publish_jarvis(safe_text)
+        _conv_bus.publish_typing(False)
     except Exception:
         pass
     speak(safe_text, voice)
@@ -257,7 +279,7 @@ def _wait_for_tts_drain(timeout: float = 90.0) -> None:
 def jarvis_say_sync(text: str, color: str = "", voice: str = "male") -> None:
     """Like jarvis_say() but BLOCKS until TTS finishes before returning."""
     safe_text = str(text)
-    print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
+    _print_conversation("JARVIS", safe_text, color)
     speak(safe_text, voice)
     _wait_for_tts_drain()
 
@@ -1340,6 +1362,45 @@ class JarvisEngine:
             self._record_turn(command, "Message sent." if _wa_ok else f"Send failed: {_wa_fb}")
             return
 
+        # -- Play intercept ---------------------------------------------------
+        # "play <song/artist/genre>" goes straight to the media layer. Without
+        # this it depended on the AI returning intent=play_song; when the AI was
+        # degraded it returned system_action and the sandbox rejected a no-op
+        # privileged action instead of playing anything.
+        # Excludes playback-control words ("play", "pause", "next"...) which the
+        # media-control intercept below handles.
+        if cmd_lower.startswith("play ") and len(cmd_lower.split()) > 1:
+            _play_parsed = CommandParser.parse_play(command)
+            _play_query  = _play_parsed.get("query", "").strip()
+            # Only bare context references fall through: "play it/that/this"
+            # are resolved earlier by the action-context layer, and with no
+            # pending action there is nothing sensible to play for them.
+            _play_ctrl   = {"it", "that", "this"}
+            if _play_query and _play_query not in _play_ctrl:
+                _platform = (_play_parsed.get("platform")
+                             or (self.memory.last_platform if self.memory else None)
+                             or "youtube")
+                _browser  = (_play_parsed.get("browser")
+                             or (self.memory.last_browser if self.memory else None)
+                             or "brave")
+                resp = f"Playing {_play_query}, Boss."
+                jarvis_say(resp, Colors.CYAN)
+                try:
+                    MediaSearcher.play_song(_play_query, platform=_platform, browser_exec=_browser)
+                    if self.memory:
+                        self.memory.last_platform = _platform
+                        self.memory.last_browser  = _browser
+                        self.memory.save_memory()
+                except Exception as _e:
+                    logging.warning(f"play intercept failed: {_e}")
+                    jarvis_say("I couldn't start playback, Boss.", Colors.RED)
+                JarvisLogger.log_action({
+                    "command": command, "intent": "play_song",
+                    "success": True, "query": _play_query, "platform": _platform,
+                })
+                self._record_turn(command, resp)
+                return
+
         # -- Open / Launch / Start intercept ----------------------------------
         # Catches all "open X", "open X in browser", "launch X", "start X"
         # before the AI router — zero latency, no API call needed.
@@ -2002,10 +2063,12 @@ if __name__ == "__main__":
                 time.sleep(4)
                 break
             if user_input:
-                # Mirror the user's input to the web dashboard conversation channel.
+                # Mirror the user's input to the web dashboard conversation channel
+                # and show "JARVIS typing" while the command is processed.
                 try:
                     from core.conversation_bus import conversation_bus as _conv_bus
                     _conv_bus.publish_user(user_input)
+                    _conv_bus.publish_typing(True)
                 except Exception:
                     pass
                 try:
@@ -2018,6 +2081,13 @@ if __name__ == "__main__":
                     except Exception:
                         pass
                     continue
+                finally:
+                    # Clear the typing indicator even if the command was silent.
+                    try:
+                        from core.conversation_bus import conversation_bus as _conv_bus
+                        _conv_bus.publish_typing(False)
+                    except Exception:
+                        pass
                 # Check if logout command was issued (e.g., "goodnight jarvis")
                 if not jarvis.running:
                     # Logout command already displayed its message, just exit

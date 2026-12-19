@@ -96,6 +96,18 @@
     padding: 14px 20px;
     background: linear-gradient(0deg, rgba(25,227,227,0.05), transparent);
   }
+  .typing {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 22px; font-size: 12px; color: var(--cyan); letter-spacing: 1px;
+  }
+  .typing[hidden] { display: none; }
+  .tdot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--cyan);
+    animation: blink 1.2s infinite ease-in-out;
+  }
+  .tdot:nth-child(2) { animation-delay: .2s; }
+  .tdot:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%,80%,100% { opacity: .2; } 40% { opacity: 1; } }
   .input-row { display: flex; gap: 10px; align-items: center; }
   #msg {
     flex: 1;
@@ -134,6 +146,7 @@
   </header>
 
   <div id="log"></div>
+  <div id="typing" class="typing" hidden><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span> JARVIS is typing…</div>
 
   <footer>
     <div class="input-row">
@@ -220,7 +233,17 @@
     ws.onmessage = (ev) => {
       try {
         const t = JSON.parse(ev.data);
-        if (t.role && t.text) addTurn(t.role, t.text);
+        if (t.role === "typing") {
+          document.getElementById("typing").hidden = !t.on;
+          if (t.on) log.scrollTop = log.scrollHeight;
+        } else if (t.role === "status") {
+          const on = /online/i.test(t.text) && !/offline/i.test(t.text);
+          statusEl.classList.toggle("online", on);
+          statusEl.lastChild.textContent = on ? "ONLINE" : "OFFLINE";
+        } else if (t.role && t.text) {
+          document.getElementById("typing").hidden = true;
+          addTurn(t.role, t.text);
+        }
       } catch (e) { /* ignore malformed */ }
     };
     ws.onclose = () => {

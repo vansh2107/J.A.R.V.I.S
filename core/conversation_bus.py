@@ -43,6 +43,32 @@ class ConversationBus:
     def publish_jarvis(self, text: str) -> None:
         self._publish({"role": "jarvis", "text": str(text), "ts": time.time()})
 
+    def publish_typing(self, on: bool) -> None:
+        """Signal that JARVIS is (or has finished) composing a reply.
+
+        Rendered by the dashboard as a 'JARVIS is typing…' indicator. Not
+        stored in the replay history (it is transient state, not a turn)."""
+        turn = {"role": "typing", "on": bool(on), "ts": time.time()}
+        with self._lock:
+            subscribers = list(self._subscribers)
+        for cb in subscribers:
+            try:
+                cb(turn)
+            except Exception:
+                pass
+
+    def publish_status(self, text: str) -> None:
+        """Broadcast a system status line ('online', 'offline'), not stored as
+        a conversation turn."""
+        turn = {"role": "status", "text": str(text), "ts": time.time()}
+        with self._lock:
+            subscribers = list(self._subscribers)
+        for cb in subscribers:
+            try:
+                cb(turn)
+            except Exception:
+                pass
+
     def _publish(self, turn: Dict) -> None:
         with self._lock:
             self._history.append(turn)

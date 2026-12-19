@@ -663,7 +663,12 @@ class ProactiveScheduler:
     }
 
     def _pull_due(self, key: str) -> bool:
-        """True if `key`'s source may be queried now, and mark it pulled."""
+        """True if `key`'s source may be queried now, and mark it pulled.
+
+        The timestamp is recorded on every allowed pull, so a source that
+        returned nothing still throttles to its interval instead of being
+        re-queried on the very next tick.
+        """
         now = time.time()
         last = self._last_fired.get(f"pull_{key}", 0.0)
         if now - last < self._PULL_INTERVALS.get(key, 600.0):

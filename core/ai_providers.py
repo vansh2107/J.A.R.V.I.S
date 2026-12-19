@@ -191,6 +191,22 @@ def chat_completion(
             last_error = f"{provider}: HTTP {response.status_code}"
             continue
 
+        # A 400 whose body says the function/model is DEGRADED or unavailable is
+        # a provider-side outage, not a config error: cool it down so we stop
+        # retrying it on every command, and move on to the next provider.
+        _body = (response.text or "").lower()
+        if response.status_code == 400 and any(
+            marker in _body
+            for marker in ("degraded", "unavailable", "overloaded", "cannot be invoked")
+        ):
+            log.warning(
+                "AI provider %s returned 400 (%s) — treating as outage, failing over",
+                provider, response.text[:120],
+            )
+            _mark_cooldown(provider)
+            last_error = f"{provider}: HTTP 400 degraded"
+            continue
+
         # Non-failover error (bad key, bad request): still try other providers,
         # but do not put this one on cooldown (config issue, not load).
         log.error("AI provider %s error %s: %s", provider, response.status_code, response.text[:200])

@@ -427,6 +427,13 @@ class SecureExecutionSandbox:
 
     # Alphanumeric limits for safe app names
     APP_NAME_REGEX = re.compile(r"^[a-zA-Z0-9_\-\s\.]{1,50}$")
+
+    # The only system_action verbs the sandbox will ever execute. Shared by
+    # compile_intent (to sanitize) and validate_action (to reject poisoned
+    # payloads), so the two can never drift apart.
+    _ALLOWED_SYSTEM_VERBS = frozenset({
+        "mute", "unmute", "volume_up", "volume_down", "lock", "shutdown", "sleep",
+    })
     
     # Safe URL schema matching
     SAFE_URL_REGEX = re.compile(
@@ -525,11 +532,14 @@ class SecureExecutionSandbox:
                 compiled_params[key] = re.sub(r"[^\w\s\-\']", "", val)
             elif key == "action":
                 # Allowed core OS control verbs
-                if val in ["mute", "unmute", "volume_up", "volume_down", "lock", "shutdown", "sleep"]:
+                if val in cls._ALLOWED_SYSTEM_VERBS:
                     compiled_params[key] = val
                 else:
+                    # Refuse the whole intent: a system_action with no valid
+                    # verb is not executable, and emitting a poisoned payload
+                    # would only trigger a bogus privileged-approval prompt.
                     log.warning(f"Sandbox Compiler: Rejected system action parameter: {val}")
-                    compiled_params[key] = "none"
+                    return "none", {}
 
         return raw_intent, compiled_params
 
@@ -538,6 +548,16 @@ class SecureExecutionSandbox:
         """Strict Whitelist Validator: returns True if parameters satisfy security policies."""
         if action_type not in cls.OS_ACTION_REGISTRY:
             return False
+
+        # A system_action whose verb was rejected at compile time is stored as
+        # "none". That is not a real action: refuse it here so a privileged
+        # approval can never be requested for a no-op (this is what produced the
+        # "[SECURITY WARNING] ... {'action': 'none'}" spam).
+        if action_type == "system_action":
+            action = params.get("action", "")
+            if action not in cls._ALLOWED_SYSTEM_VERBS:
+                log.error(f"Sandbox Security Violation: invalid system_action verb '{action}'.")
+                return False
 
         # Validate app names
         app = params.get("app")

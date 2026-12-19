@@ -140,6 +140,13 @@ class DashboardManager:
 
         _bus.subscribe(_on_turn)
 
+        # Announce that the system is online so a freshly-opened dashboard shows
+        # it without waiting for the next turn.
+        try:
+            _bus.publish_status("JARVIS online")
+        except Exception:
+            pass
+
     async def _broadcast_turn(self, turn: dict):
         """Send one turn to every connected chat client, dropping dead ones."""
         dead = []
