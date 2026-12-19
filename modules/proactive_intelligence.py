@@ -618,7 +618,14 @@ class ProactiveScheduler:
         line = self._compose_chat_line(snap)
         if not line:
             return
-        self._fire("companion_chat", line, Priority.LOW, suggestion_key="companion_chat")
+        # Companion chatter carries its own attention gating above (it already
+        # excludes FOCUSED/GAMING/MEETING) and is intentionally low-volume, so it
+        # must not be additionally suppressed by the WORKING priority threshold —
+        # otherwise the buddy stays silent during all productive work, which is
+        # exactly when a talking buddy should be present. bypass_attention lets it
+        # through while still honoring the cooldown/ignore-tracker in _fire.
+        self._fire("companion_chat", line, Priority.LOW,
+                   suggestion_key="companion_chat", bypass_attention=True)
 
     def _compose_chat_line(self, snap) -> Optional[str]:
         """Build a contextual one-liner. Tries the AI router first, then falls
@@ -712,16 +719,17 @@ class ProactiveScheduler:
         return (now - self._last_fired.get(key, 0.0)) >= cooldown
 
     def _fire(self, key: str, message: str, priority: int,
-              suggestion_key: Optional[str] = None) -> None:
+              suggestion_key: Optional[str] = None,
+              bypass_attention: bool = False) -> None:
         """
         Fire a proactive alert if:
         1. Cooldown has passed
-        2. Attention state allows this priority
+        2. Attention state allows this priority (unless bypass_attention)
         3. Not suppressed by ignore tracker
         """
         if not self._can_fire(key):
             return
-        if not self._attention.allows(priority):
+        if not bypass_attention and not self._attention.allows(priority):
             logging.debug(f"ProactiveIntelligence: suppressed [{key}] — attention={self._attention.get_state()}")
             return
 

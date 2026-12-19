@@ -65,9 +65,12 @@ class VeronicaLogger:
 
                 return f"{ts} | {color}VERONICA: {msg}{cls.COLOR_RESET}"
 
-        # Console Handler
+        # Console Handler — capped at INFO so per-event chatter (which is logged
+        # at DEBUG) never floods the terminal. Fine-grained detail still goes to
+        # the file handler below, which runs at DEBUG.
         console = logging.StreamHandler(sys.stdout)
         console.setFormatter(VeronicaConsoleFormatter())
+        console.setLevel(logging.INFO)
         cls._logger.addHandler(console)
 
         # File Handler (Production Debugging)
