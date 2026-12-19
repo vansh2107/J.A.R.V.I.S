@@ -598,12 +598,20 @@ class ProactiveScheduler:
 
     # Offline fallback templates — used when the AI router is unavailable.
     # {app} / {wf} are filled from context; a random one is chosen.
+    #
+    # DESIGN RULE: these are social check-ins, NOT action promises. Companion
+    # chatter fires as a bare spoken line with no executable proposal behind
+    # it, so a line that asks "should I X?" invites a "yes" that has nothing to
+    # resolve — which previously fell through to the AI router and produced a
+    # hallucinated action. Keep these as open-ended conversation starters; any
+    # genuinely actionable prompt must go through DialogueContinuityEngine
+    # .propose_action() so a "yes" resolves to a real callback.
     _FALLBACK_LINES: List[str] = [
         "Still here, Boss. What are we tackling next?",
-        "You've been on {app} for a bit — need a hand with anything?",
-        "Quiet on my end. Want me to line something up?",
+        "You've been on {app} for a bit — everything running smoothly?",
+        "Quiet on my end. How's the {wf} going?",
         "All systems green, Boss. Just checking in.",
-        "Ready when you are — should I queue up the next {wf} task?",
+        "Ready when you are, Boss — what's the plan?",
     ]
 
     def _maybe_companion_chat(self, snap) -> None:
@@ -656,7 +664,10 @@ class ProactiveScheduler:
             "You are JARVIS, a witty, loyal British butler AI speaking to your "
             "boss. In ONE short sentence (max 18 words), say something natural, "
             "helpful or lightly charming appropriate to the situation. No quotes, "
-            "no preamble, no emoji. Address the user as 'Boss'."
+            "no preamble, no emoji. Address the user as 'Boss'. "
+            "Do NOT promise or offer to perform any specific action (no 'should "
+            "I...', 'want me to...', 'shall I...') — this is a casual check-in, "
+            "and any offer you make cannot be carried out. Keep it social."
         )
         situ = []
         if app:

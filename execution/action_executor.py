@@ -591,6 +591,35 @@ class ActionExecutor:
                 jarvis_say(response)
                 return
 
+            if intent == "send_message":
+                # AI-routed WhatsApp/messaging intent (fallback when the command
+                # didn't match the deterministic intercept in jarvis.py). The
+                # contact may be empty — resolve to the last sender/chat.
+                from execution.whatsapp_messenger import WhatsAppMessenger
+                from modules.action_context import action_ctx as _actx
+                _contact = str(entities.get("contact", "") or "").strip()
+                _msg     = str(entities.get("message", "") or "").strip()
+                if not _contact:
+                    _c = _actx.get_ctx()
+                    _contact = _c.last_sender or _c.active_chat
+                if not _contact or not _msg:
+                    jarvis_say(
+                        "Who should I send it to, Boss? Name the contact and the message.",
+                        Colors.YELLOW
+                    )
+                    return
+                jarvis_say(f"Sending to {_contact}, Boss...", Colors.CYAN)
+                _ok, _fb = WhatsAppMessenger.send(_contact, _msg)
+                if _ok:
+                    jarvis_say("Message sent, Boss.", Colors.GREEN)
+                else:
+                    jarvis_say(f"I couldn't send that — {_fb}", Colors.RED)
+                JarvisLogger.log_action({
+                    "command": command, "intent": "whatsapp_send",
+                    "success": _ok, "target": _contact, "source": "ai_router",
+                })
+                return
+
             if intent == "translate":
                 text   = entities.get("text", "").strip()
                 target = (entities.get("target_language", "") or "").strip()

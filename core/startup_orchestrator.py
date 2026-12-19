@@ -649,6 +649,9 @@ class StartupOrchestrator:
                 if not hasattr(engine, "dashboard_manager") or engine.dashboard_manager is None:
                     if engine:
                         engine.dashboard_manager = DashboardManager(port=8080)
+                        # Give the dashboard a reference to the engine so the
+                        # web chat UI can route typed messages into handle_command.
+                        engine.dashboard_manager._jarvis_engine = engine
                         engine.dashboard_manager.start()
                         logging.debug("BootOrchestrator: Operational Dashboard UI started on port 8080.")
             except ImportError as exc:

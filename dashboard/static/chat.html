@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>J.A.R.V.I.S // CONSOLE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #050a0f;
+    --panel: #0a141c;
+    --cyan: #19e3e3;
+    --cyan-dim: #0e8a8a;
+    --gold: #f0b429;
+    --text: #cfeef0;
+    --muted: #5a7a80;
+    --user: #7ee787;
+    --border: #103a40;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 50% -10%, #0a2228 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: "Fira Code", "Share Tech Mono", monospace;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  /* Subtle scanline overlay */
+  body::after {
+    content: "";
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(0deg, rgba(25,227,227,0.03) 0px, rgba(25,227,227,0.03) 1px, transparent 1px, transparent 3px);
+    pointer-events: none;
+    z-index: 999;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, rgba(25,227,227,0.06), transparent);
+  }
+  .arc {
+    width: 26px; height: 26px; border-radius: 50%;
+    border: 2px solid var(--cyan);
+    box-shadow: 0 0 12px var(--cyan), inset 0 0 8px var(--cyan);
+    animation: pulse 2.4s ease-in-out infinite;
+    flex: none;
+  }
+  @keyframes pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+  .title { font-family: "Share Tech Mono", monospace; letter-spacing: 2px; font-size: 15px; }
+  .title .cyan { color: var(--cyan); }
+  .status { margin-left: auto; font-size: 11px; color: var(--muted); letter-spacing: 1px; }
+  .status .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
+  .status.online .dot { background: var(--user); box-shadow: 0 0 8px var(--user); }
+
+  #log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 22px 20px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    scroll-behavior: smooth;
+  }
+  .turn { max-width: 78%; line-height: 1.5; font-size: 14px; animation: rise .25s ease; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .turn .who { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 4px; opacity: .7; }
+  .turn .bubble {
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .turn.jarvis { align-self: flex-start; }
+  .turn.jarvis .who { color: var(--cyan); }
+  .turn.jarvis .bubble { border-color: var(--cyan-dim); box-shadow: 0 0 18px rgba(25,227,227,0.06); }
+  .turn.user { align-self: flex-end; text-align: right; }
+  .turn.user .who { color: var(--user); }
+  .turn.user .bubble { border-color: #2f6b3a; background: #0c1a10; }
+  .turn .speak-btn {
+    margin-top: 6px; font-size: 10px; letter-spacing: 1px;
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    border-radius: 6px; padding: 3px 8px; cursor: pointer; font-family: inherit;
+  }
+  .turn .speak-btn:hover { color: var(--cyan); border-color: var(--cyan-dim); }
+
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 14px 20px;
+    background: linear-gradient(0deg, rgba(25,227,227,0.05), transparent);
+  }
+  .input-row { display: flex; gap: 10px; align-items: center; }
+  #msg {
+    flex: 1;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 14px;
+    padding: 12px 14px;
+    outline: none;
+  }
+  #msg:focus { border-color: var(--cyan-dim); box-shadow: 0 0 12px rgba(25,227,227,0.12); }
+  button.action {
+    background: none; border: 1px solid var(--cyan-dim); color: var(--cyan);
+    border-radius: 8px; padding: 12px 16px; cursor: pointer;
+    font-family: inherit; font-size: 13px; letter-spacing: 1px;
+    transition: all .15s;
+  }
+  button.action:hover { background: rgba(25,227,227,0.1); box-shadow: 0 0 14px rgba(25,227,227,0.2); }
+  button.action.send { border-color: var(--gold); color: var(--gold); }
+  button.action.send:hover { background: rgba(240,180,41,0.1); }
+  .toggles { display: flex; gap: 16px; margin-top: 10px; font-size: 11px; color: var(--muted); }
+  .toggles label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .toggles input { accent-color: var(--cyan); }
+  .hint { font-size: 10px; color: var(--muted); margin-top: 8px; letter-spacing: .5px; }
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="arc"></div>
+    <div class="title"><span class="cyan">J.A.R.V.I.S</span> // CONSOLE</div>
+    <div class="status" id="status"><span class="dot"></span>OFFLINE</div>
+  </header>
+
+  <div id="log"></div>
+
+  <footer>
+    <div class="input-row">
+      <input id="msg" type="text" placeholder="Talk to JARVIS, Boss..." autocomplete="off" autofocus>
+      <button class="action send" id="sendBtn">SEND</button>
+    </div>
+    <div class="toggles">
+      <label><input type="checkbox" id="speakJarvis" checked> Speak JARVIS replies</label>
+      <label><input type="checkbox" id="muteAll"> Mute dashboard audio</label>
+    </div>
+    <div class="hint">Voice replies use your browser's speech synthesis. CLI keeps all system logs.</div>
+  </footer>
+
+<script>
+(function () {
+  const log = document.getElementById("log");
+  const msg = document.getElementById("msg");
+  const sendBtn = document.getElementById("sendBtn");
+  const statusEl = document.getElementById("status");
+  const speakJarvis = document.getElementById("speakJarvis");
+  const muteAll = document.getElementById("muteAll");
+
+  // ── Render a turn ─────────────────────────────────────────────────────────
+  function addTurn(role, text) {
+    const turn = document.createElement("div");
+    turn.className = "turn " + role;
+    const who = document.createElement("div");
+    who.className = "who";
+    who.textContent = role === "user" ? "You" : "JARVIS";
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = text;
+    turn.appendChild(who);
+    turn.appendChild(bubble);
+
+    if (role === "jarvis") {
+      const spk = document.createElement("button");
+      spk.className = "speak-btn";
+      spk.textContent = "🔊 speak";
+      spk.onclick = () => speak(text);
+      turn.appendChild(spk);
+    }
+    log.appendChild(turn);
+    log.scrollTop = log.scrollHeight;
+
+    if (role === "jarvis" && speakJarvis.checked && !muteAll.checked) {
+      speak(text);
+    }
+  }
+
+  // ── Browser text-to-speech ────────────────────────────────────────────────
+  let voices = [];
+  function loadVoices() { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; }
+  if (window.speechSynthesis) {
+    loadVoices();
+    speechSynthesis.onvoiceschanged = loadVoices;
+  }
+  function pickVoice() {
+    // Prefer a British male-ish voice for the JARVIS feel, else any en-GB, else default.
+    return voices.find(v => /en-GB/i.test(v.lang) && /male|daniel|george/i.test(v.name))
+        || voices.find(v => /en-GB/i.test(v.lang))
+        || voices.find(v => /^en/i.test(v.lang))
+        || null;
+  }
+  function speak(text) {
+    if (!window.speechSynthesis || muteAll.checked) return;
+    try {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      const v = pickVoice();
+      if (v) u.voice = v;
+      u.rate = 1.0; u.pitch = 1.0;
+      speechSynthesis.speak(u);
+    } catch (e) { /* TTS unavailable — ignore */ }
+  }
+
+  // ── WebSocket connection (auto-reconnect) ─────────────────────────────────
+  let ws = null;
+  let retry = 0;
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/dashboard/chat/ws`);
+    ws.onopen = () => { retry = 0; statusEl.classList.add("online"); statusEl.lastChild.textContent = "ONLINE"; };
+    ws.onmessage = (ev) => {
+      try {
+        const t = JSON.parse(ev.data);
+        if (t.role && t.text) addTurn(t.role, t.text);
+      } catch (e) { /* ignore malformed */ }
+    };
+    ws.onclose = () => {
+      statusEl.classList.remove("online"); statusEl.lastChild.textContent = "RECONNECTING…";
+      setTimeout(connect, Math.min(1000 * Math.pow(2, retry++), 15000));
+    };
+    ws.onerror = () => ws.close();
+  }
+  connect();
+
+  // ── Send a message ────────────────────────────────────────────────────────
+  async function send() {
+    const text = msg.value.trim();
+    if (!text) return;
+    msg.value = "";
+    // Optimistically show the user's own message; the server will also echo it
+    // back through the bus, and we de-dupe below by ignoring our own echo.
+    try {
+      const r = await fetch("/dashboard/chat/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      const data = await r.json();
+      if (!data.ok) addTurn("jarvis", "⚠ I couldn't process that — " + (data.error || "engine not ready") + ".");
+    } catch (e) {
+      addTurn("jarvis", "⚠ Connection to JARVIS lost.");
+    }
+  }
+  sendBtn.onclick = send;
+  msg.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+})();
+</script>
+</body>
+</html>

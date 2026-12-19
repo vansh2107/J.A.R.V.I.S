@@ -106,6 +106,36 @@ class DialogueContinuityEngine:
                 self.state = DialogueState.IDLE
             self._save_state()
 
+    def propose_action(
+        self,
+        text: str,
+        intent: str,
+        on_accept: Callable[[ConversationProposal], Tuple[bool, str]],
+        payload: Optional[Dict[str, Any]] = None,
+        ttl: float = 120.0,
+        proposal_id: Optional[str] = None,
+    ) -> ConversationProposal:
+        """Register an ad-hoc action proposal so a bare "yes"/"no" resolves to a
+        real action instead of falling through to the AI router (which would
+        otherwise improvise an answer).
+
+        `on_accept` is called with the proposal when the user confirms; it must
+        return (success, feedback). `on_reject` is left None — a "no" simply
+        clears the proposal with a pleasant acknowledgement.
+
+        Returns the created proposal so callers can inspect/track it.
+        """
+        proposal = ConversationProposal(
+            id=proposal_id or f"adhoc_{int(time.time()*1000)}",
+            text=text,
+            intent=intent,
+            payload=payload or {},
+            ttl=ttl,
+            on_accept=on_accept,
+        )
+        self.set_proposal(proposal)
+        return proposal
+
     def check_context_expiry(self) -> None:
         """
         Check if the current context has expired due to silence.

@@ -1,14 +1,21 @@
 import logging
 import threading
+import asyncio
 import uvicorn
 from fastapi import FastAPI, APIRouter, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
 import os
 
 from .aggregator import LiveStateAggregator
 from .bridge import RealtimeUpdateBridge
 
 logger = logging.getLogger("DashboardManager")
+
+
+class ChatMessage(BaseModel):
+    """Body for POST /dashboard/chat/send — a message typed in the web UI."""
+    text: str
 
 class DashboardManager:
     """
@@ -22,10 +29,14 @@ class DashboardManager:
         self.port = port
         self.aggregator = LiveStateAggregator()
         self.bridge = RealtimeUpdateBridge(self.aggregator)
-        
+        # Conversation channel: bridges the CLI dialogue (core.conversation_bus)
+        # to the web chat UI. Set by _wire_conversation(); None until start().
+        self._chat_clients = set()
+        self._chat_loop = None
+
         self.app = FastAPI(title="J.A.R.V.I.S. Dashboard")
         self.router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
-        
+
         self._setup_routes()
         self.app.include_router(self.router)
         self._server_thread = None
@@ -53,6 +64,92 @@ class DashboardManager:
                     return HTMLResponse(content=f.read())
             except FileNotFoundError:
                 return HTMLResponse(content="<h1>Dashboard UI not found.</h1>", status_code=404)
+
+        # ── Conversation chat (user inputs + JARVIS replies only) ────────────
+        # Live-streams the CLI dialogue over WebSocket. Internal logs / VERONICA
+        # / env events never reach this channel — only core.conversation_bus.
+        @self.router.websocket("/chat/ws")
+        async def chat_websocket(websocket: WebSocket):
+            await websocket.accept()
+            self._chat_clients.add(websocket)
+            # Replay recent history so a newly-opened tab isn't empty.
+            try:
+                from core.conversation_bus import conversation_bus as _bus
+                for turn in _bus.recent(50):
+                    await websocket.send_json(turn)
+            except Exception as e:
+                logger.debug(f"chat replay failed: {e}")
+            try:
+                while True:
+                    # Client→server messages are ignored here; input arrives via
+                    # POST /chat/send (cleaner than multiplexing on the socket).
+                    await websocket.receive_text()
+            except WebSocketDisconnect:
+                self._chat_clients.discard(websocket)
+
+        @self.router.post("/chat/send")
+        async def chat_send(msg: ChatMessage):
+            """Accept a message typed in the web UI and route it into JARVIS.
+
+            Runs handle_command on a worker thread so the event loop is never
+            blocked by the (potentially slow, AI-backed) command processing.
+            The user's input is echoed to the conversation channel by the CLI
+            main loop's publisher, so the dashboard sees it on the round-trip.
+            """
+            text = (msg.text or "").strip()
+            if not text:
+                return {"ok": False, "error": "empty"}
+            engine = getattr(self, "_jarvis_engine", None)
+            if engine is None:
+                return {"ok": False, "error": "engine not ready"}
+
+            def _run():
+                try:
+                    engine.handle_command(text)
+                except Exception as e:
+                    logger.debug(f"chat handle_command error: {e}")
+
+            threading.Thread(target=_run, daemon=True, name="ChatCommand").start()
+            return {"ok": True}
+
+        # Serve the chat UI
+        @self.router.get("/chat", response_class=HTMLResponse)
+        async def get_chat_html():
+            html_path = os.path.join(os.path.dirname(__file__), "static", "chat.html")
+            try:
+                with open(html_path, "r", encoding="utf-8") as f:
+                    return HTMLResponse(content=f.read())
+            except FileNotFoundError:
+                return HTMLResponse(content="<h1>Chat UI not found.</h1>", status_code=404)
+
+    def _wire_conversation(self):
+        """Subscribe to the conversation bus and fan every turn out to all
+        connected chat WebSockets. Runs on the dashboard's asyncio loop so the
+        (synchronous, CLI-thread) publisher can hand off safely via
+        call_soon_threadsafe."""
+        from core.conversation_bus import conversation_bus as _bus
+
+        def _on_turn(turn: dict):
+            loop = self._chat_loop
+            if loop is None:
+                return
+            try:
+                asyncio.run_coroutine_threadsafe(self._broadcast_turn(turn), loop)
+            except Exception as e:
+                logger.debug(f"chat fan-out failed: {e}")
+
+        _bus.subscribe(_on_turn)
+
+    async def _broadcast_turn(self, turn: dict):
+        """Send one turn to every connected chat client, dropping dead ones."""
+        dead = []
+        for ws in list(self._chat_clients):
+            try:
+                await ws.send_json(turn)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._chat_clients.discard(ws)
 
     def start(self):
         """Called during system boot to start background streams and the server."""
@@ -82,13 +179,21 @@ class DashboardManager:
             import asyncio
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
+            # Capture the running loop so _wire_conversation can hand turns to
+            # it from the CLI thread via run_coroutine_threadsafe.
+            self._chat_loop = loop
             config = uvicorn.Config(app=self.app, host=self.host, port=self.port, log_level="warning")
             server = uvicorn.Server(config)
             try:
                 loop.run_until_complete(server.serve())
             except Exception as e:
                 logger.debug(f"Dashboard server could not bind to port {self.port}: {e}")
-            
+
+        # Wire the conversation bus to the chat WebSocket clients now that the
+        # server thread exists (the loop is captured inside run_server, but the
+        # subscription itself is loop-independent).
+        self._wire_conversation()
+
         self._server_thread = threading.Thread(target=run_server, daemon=True, name="DashboardServer")
         self._server_thread.start()
         if self.host not in ("127.0.0.1", "localhost"):

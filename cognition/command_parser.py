@@ -214,4 +214,38 @@ class CommandParser:
                 message = cmd[msg_start:msg_start + len(message)]
             return {"target": target, "message": message, "valid": bool(target and message)}
 
+        # ── Pattern 4: "send <msg> on whatsapp" (targetless — recipient comes
+        #    from the last sender/chat). Also "send <msg> to whatsapp".
+        #    Only matches when NO contact name is given between the verb and
+        #    "whatsapp", so "send message to mom on whatsapp that ..." stays
+        #    with Pattern 1.
+        m = re.search(r'^send\s+(.+?)\s+(?:on|to|via)\s+whatsapp$', cmd_lower)
+        if m:
+            message = m.group(1).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": "", "message": message, "valid": bool(message)}
+
+        # ── Pattern 5: "reply <name> <msg>"  (no "to", no "that" — e.g.
+        #    "reply vansh hi"). Must contain a contact token and a message.
+        m = re.search(r'^reply\s+([a-z0-9_]+)\s+(.+)$', cmd_lower)
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
+        # ── Pattern 6: "whatsapp <name> <msg>"  (no "that")
+        m = re.search(r'^whatsapp\s+([a-z0-9_]+)\s+(.+)$', cmd_lower)
+        if m:
+            target  = m.group(1).strip()
+            message = m.group(2).strip()
+            msg_start = cmd_lower.find(message)
+            if msg_start != -1:
+                message = cmd[msg_start:msg_start + len(message)]
+            return {"target": target, "message": message, "valid": bool(target and message)}
+
         return {"target": "", "message": "", "valid": False}

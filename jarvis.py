@@ -239,6 +239,13 @@ def jarvis_say(text: str, color: str = "", voice: str = "male"):
     # Normalise to str — guard against accidental non-str input
     safe_text = str(text)
     print(f"JARVIS: {color}{safe_text}{Colors.END if color else ''}")
+    # Mirror the reply to the web dashboard's conversation channel (best-effort:
+    # a dashboard hiccup must never break the CLI assistant).
+    try:
+        from core.conversation_bus import conversation_bus as _conv_bus
+        _conv_bus.publish_jarvis(safe_text)
+    except Exception:
+        pass
     speak(safe_text, voice)
 
 
@@ -1295,6 +1302,44 @@ class JarvisEngine:
                 command   = _resolved
                 cmd_lower = _resolved.lower().strip()
 
+        # -- WhatsApp Messaging Intercept --------------------------------------
+        # Catches natural send/reply phrasings BEFORE the AI router, so they
+        # never get misrouted to system_action (which the sandbox would then
+        # reject with a scary security warning). Zero latency, no API call.
+        #   "send hi on whatsapp"  → targetless: message="hi", recipient=last sender
+        #   "reply vansh hi"       → target="vansh", message="hi"
+        #   "send message to mom on whatsapp that reached home" (legacy forms)
+        # "open whatsapp" must NOT match — that's an open command.
+        _wa_parsed = CommandParser.parse_whatsapp(command)
+        if _wa_parsed["valid"]:
+            _wa_target  = _wa_parsed["target"]
+            _wa_message = _wa_parsed["message"]
+            if not _wa_target:
+                # Targetless send ("send hi on whatsapp"): use the last person
+                # who messaged, else the last active chat.
+                _snap_ctx = action_ctx.get_ctx()
+                _wa_target = _snap_ctx.last_sender or _snap_ctx.active_chat
+            if not _wa_target:
+                jarvis_say(
+                    "Who should I send it to, Boss? Name the contact, "
+                    "or message me after they message you first.",
+                    Colors.YELLOW
+                )
+                self._record_turn(command, "Asked for WhatsApp recipient.")
+                return
+            jarvis_say(f"Sending to {_wa_target}, Boss...", Colors.CYAN)
+            _wa_ok, _wa_fb = WhatsAppMessenger.send(_wa_target, _wa_message)
+            if _wa_ok:
+                jarvis_say("Message sent, Boss.", Colors.GREEN)
+            else:
+                jarvis_say(f"I couldn't send that — {_wa_fb}", Colors.RED)
+            JarvisLogger.log_action({
+                "command": command, "intent": "whatsapp_send",
+                "success": _wa_ok, "target": _wa_target,
+            })
+            self._record_turn(command, "Message sent." if _wa_ok else f"Send failed: {_wa_fb}")
+            return
+
         # -- Open / Launch / Start intercept ----------------------------------
         # Catches all "open X", "open X in browser", "launch X", "start X"
         # before the AI router — zero latency, no API call needed.
@@ -1658,14 +1703,35 @@ class JarvisEngine:
                 return
 
         # =======================================================================
+        # LAYER 1.5: UNRESOLVED AFFIRMATIVE / NEGATIVE GUARD  ← anti-hallucination
+        # =======================================================================
+        # If we reach here, every deterministic channel has already had its
+        # chance to resolve the command (dialogue continuity, action context,
+        # WhatsApp, task deletion, automation confirmation). A bare "yes"/"no"/
+        # "do it"/"send it" that survives all of that has NOTHING pending — so
+        # there is nothing to confirm or deny. Sending it to the AI router would
+        # let the LLM improvise an action (e.g. invent a YouTube link and a plan
+        # when the user just said "yes" to a question JARVIS couldn't actually
+        # fulfil). Instead, ask for clarification honestly.
+        from utilities.confirm_phrases import is_affirmative, is_negative
+        _norm_cmd = _norm_phrase(cmd_lower)
+        if is_affirmative(_norm_cmd) or is_negative(_norm_cmd):
+            _verb = "do" if is_affirmative(_norm_cmd) else "skip"
+            msg = (f"I'm not sure what to {_verb} right now, Boss — "
+                   "nothing is pending. What would you like me to do?")
+            jarvis_say(msg, Colors.YELLOW)
+            self._record_turn(command, msg)
+            return
+
+        # =======================================================================
         # LAYER 2: AI ROUTING (ONLY IF NOT A MANUAL COMMAND)
         # =======================================================================
-        
+
         # For everything else: AI Intent Router
         response = None
         action_to_take = None
         query_to_automate = None
-        
+
         with LoadingAnimation():
             ai_data = IntentRouter.route(command)
             
@@ -1935,7 +2001,13 @@ if __name__ == "__main__":
                 # Wait for farewell to finish speaking before exit
                 time.sleep(4)
                 break
-            if user_input: 
+            if user_input:
+                # Mirror the user's input to the web dashboard conversation channel.
+                try:
+                    from core.conversation_bus import conversation_bus as _conv_bus
+                    _conv_bus.publish_user(user_input)
+                except Exception:
+                    pass
                 try:
                     jarvis.handle_command(user_input)
                 except Exception as e:
