@@ -19,4 +19,10 @@ if not exist "%VENV_PYTHON%" (
 
 echo [JARVIS] Using Python: %VENV_PYTHON%
 "%VENV_PYTHON%" "%PROJECT_DIR%jarvis.py" %*
+
+:: Pause only when launched interactively (double-click). web_bridge.py sets
+:: JARVIS_NO_PAUSE=1 because a hidden window would block on pause forever,
+:: leaving a zombie cmd.exe behind after JARVIS exits.
+if not "%JARVIS_NO_PAUSE%"=="" goto :eof
 pause
+

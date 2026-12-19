@@ -47,6 +47,18 @@ class Priority:
 
 
 # ---------------------------------------------------------------------------
+# PROACTIVE MODE  (toggled by the "stop pro" / "start pro" commands)
+# ---------------------------------------------------------------------------
+# "proactive" → the talking-buddy companion may speak ~every minute.
+# "quiet"     → the companion is silent; only *necessary* alerts (breaks,
+#               battery, system risk) still fire. This is the state "stop pro"
+#               puts the scheduler into.
+class Mode:
+    PROACTIVE = "proactive"
+    QUIET     = "quiet"
+
+
+# ---------------------------------------------------------------------------
 # ATTENTION STATE
 # ---------------------------------------------------------------------------
 
@@ -379,6 +391,7 @@ class ProactiveScheduler:
         "late_night":           3600.0,   # 1h between late-night warnings
         "predicted_workflow":   86400.0,  # 24h between time-based predictions
         "companion_app":        1800.0,   # 30min between companion hints
+        "companion_chat":       60.0,     # >=60s between talking-buddy lines
     }
 
     def __init__(self, jarvis_say_fn: Callable, memory=None):
@@ -392,6 +405,11 @@ class ProactiveScheduler:
         self._stop_evt    = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._wired       = False
+        # Talking-buddy mode + companion chatter state
+        self._mode        = Mode.PROACTIVE
+        self._mode_lock   = threading.Lock()
+        self._last_chat_context: str = ""   # avoids repeating the same prompt
+        self._chat_recent: deque = deque(maxlen=8)  # recent companion lines
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -414,6 +432,18 @@ class ProactiveScheduler:
     def notify_command(self, command: str) -> None:
         """Call after every user command for ignore tracking."""
         self._ignore.record_command(command)
+
+    # ── Mode control (talking-buddy on/off) ────────────────────────────────
+
+    def set_mode(self, mode: str) -> str:
+        """Set proactive/quiet mode. Returns the new mode."""
+        with self._mode_lock:
+            self._mode = mode if mode in (Mode.PROACTIVE, Mode.QUIET) else Mode.PROACTIVE
+        return self._mode
+
+    def get_mode(self) -> str:
+        with self._mode_lock:
+            return self._mode
 
     # ── Event wiring ──────────────────────────────────────────────────────
 
@@ -552,6 +582,124 @@ class ProactiveScheduler:
                 Priority.MEDIUM
             )
 
+        # 5. Talking-buddy companion chatter — only when in proactive mode,
+        #    nothing more urgent fired this tick, and the user is free to chat.
+        fired_this_tick = (
+            (time.time() - self._last_fired.get("break_reminder", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("system_cpu", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("system_ram", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("late_night", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("music_suggestion", 0.0)) < 2.0
+        )
+        if self.get_mode() == Mode.PROACTIVE and not fired_this_tick:
+            self._maybe_companion_chat(snap)
+
+    # ── Talking-buddy companion ───────────────────────────────────────────
+
+    # Offline fallback templates — used when the AI router is unavailable.
+    # {app} / {wf} are filled from context; a random one is chosen.
+    _FALLBACK_LINES: List[str] = [
+        "Still here, Boss. What are we tackling next?",
+        "You've been on {app} for a bit — need a hand with anything?",
+        "Quiet on my end. Want me to line something up?",
+        "All systems green, Boss. Just checking in.",
+        "Ready when you are — should I queue up the next {wf} task?",
+    ]
+
+    def _maybe_companion_chat(self, snap) -> None:
+        """Fire a short conversational line, at most once per companion_chat
+        cooldown, only when the user is in a chat-friendly attention state."""
+        # Don't interrupt deep focus / gaming / meetings with small talk.
+        state = self._attention.get_state()
+        if state in (AttentionState.FOCUSED, AttentionState.GAMING, AttentionState.MEETING):
+            return
+        if not self._can_fire("companion_chat"):
+            return
+        line = self._compose_chat_line(snap)
+        if not line:
+            return
+        self._fire("companion_chat", line, Priority.LOW, suggestion_key="companion_chat")
+
+    def _compose_chat_line(self, snap) -> Optional[str]:
+        """Build a contextual one-liner. Tries the AI router first, then falls
+        back to a rotating template so the buddy never goes silent offline."""
+        app = (getattr(snap, "active_app", "") or "").strip()
+        wf = (getattr(snap, "workflow", "") or "idle").strip()
+
+        # Avoid generating the exact same context prompt twice in a row.
+        context_key = f"{app}|{wf}"
+
+        line = self._ai_chat_line(app, wf)
+        if not line:
+            line = self._template_line(app, wf)
+        if line:
+            self._chat_recent.append(line)
+            self._last_chat_context = context_key
+        return line
+
+    def _ai_chat_line(self, app: str, wf: str) -> Optional[str]:
+        """Ask the AI router for a short in-character line. Returns None on any
+        failure (router handles provider failover / cooldown internally)."""
+        try:
+            from core.ai_providers import chat_completion
+        except Exception:
+            return None
+
+        system = (
+            "You are JARVIS, a witty, loyal British butler AI speaking to your "
+            "boss. In ONE short sentence (max 18 words), say something natural, "
+            "helpful or lightly charming appropriate to the situation. No quotes, "
+            "no preamble, no emoji. Address the user as 'Boss'."
+        )
+        situ = []
+        if app:
+            situ.append(f"The user is currently in {app}.")
+        if wf and wf != "idle":
+            situ.append(f"They seem to be {wf}.")
+        if not situ:
+            situ.append("The user seems to be idle.")
+        user_prompt = " ".join(situ) + " Say one short line to check in."
+
+        # Vary temperature so repeated calls don't produce identical phrasing.
+        import random as _rnd
+        try:
+            resp = chat_completion(
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.9,
+                max_tokens=60,
+                timeout=8.0,
+            )
+        except Exception:
+            return None
+        if not resp:
+            return None
+        try:
+            choices = resp.get("choices") or []
+            content = (choices[0].get("message", {}).get("content") or "").strip()
+        except (AttributeError, IndexError, TypeError):
+            content = ""
+        # Sanity guards: reject empty / overly long / repeated lines.
+        if not content or len(content) > 160:
+            return None
+        if content in self._chat_recent:
+            return None
+        # Strip surrounding quotes if the model added them.
+        return content.strip().strip('"').strip("'")
+
+    def _template_line(self, app: str, wf: str) -> Optional[str]:
+        """Deterministic-ish offline fallback so the buddy still speaks."""
+        import random as _rnd
+        # Rotate through templates not recently used.
+        recent = set(self._chat_recent)
+        candidates = [t for t in self._FALLBACK_LINES if t.format(app=app or "your session", wf=wf) not in recent]
+        if not candidates:
+            candidates = self._FALLBACK_LINES
+        line = _rnd.choice(candidates).format(app=app or "your session", wf=wf or "workflow")
+        return line
+
     # ── Firing logic ──────────────────────────────────────────────────────
 
     def _can_fire(self, key: str) -> bool:
@@ -602,6 +750,7 @@ class ProactiveScheduler:
 
     def get_status(self) -> Dict[str, Any]:
         return {
+            "mode":               self.get_mode(),
             "attention_state":    self._attention.get_state(),
             "attention_duration": round(self._attention.state_duration_minutes(), 1),
             "focus_workflow":     self._focus._current_workflow,
@@ -653,4 +802,25 @@ def allows_interrupt(priority: int = Priority.MEDIUM) -> bool:
     if _scheduler:
         return _scheduler._attention.allows(priority)
     return True
+
+
+def set_proactive() -> str:
+    """Turn the talking-buddy companion ON (speak ~every minute)."""
+    if _scheduler:
+        return _scheduler.set_mode(Mode.PROACTIVE)
+    return Mode.PROACTIVE
+
+
+def set_quiet() -> str:
+    """Turn the talking-buddy companion OFF — only necessary alerts remain."""
+    if _scheduler:
+        return _scheduler.set_mode(Mode.QUIET)
+    return Mode.QUIET
+
+
+def get_mode() -> str:
+    """Return the current proactive mode ('proactive' or 'quiet')."""
+    if _scheduler:
+        return _scheduler.get_mode()
+    return Mode.PROACTIVE
 

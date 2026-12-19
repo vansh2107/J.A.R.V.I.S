@@ -70,6 +70,9 @@ AVAILABLE ACTIONS:
 - close_tab({}) — close the currently active browser tab
 - close_app(name) — force-close an entire application by name
 - close_window({}) — close the active window with Alt+F4
+- minimize_window({}) — minimise the active window (Win+Down)
+- select_all({}) — select all content in the focused field/document (Ctrl+A)
+- delete_selection({}) — clear the focused field/selection (Delete + Backspace)
 - switch_tab(index) — switch to browser tab by number (1-based)
 - switch_tab(direction="next") — switch to next/prev tab
 - click_element(description) — precise click by description (uses coordinate grid internally)
@@ -84,6 +87,23 @@ AVAILABLE ACTIONS:
 - screenshot() — take fresh screenshot to verify state
 - done(message) — task complete (only after visual confirmation)
 - failed(reason) — task cannot be completed
+
+INTENT MAPPINGS — translate natural language to these actions:
+- "clear all the text" / "clear this" / "delete all text" / "empty the field"
+    → click_element on the text field to focus it, THEN select_all({}), THEN delete_selection({})
+- "close this" / "close this window" / "shut this"
+    → close_window({})   (if it is clearly a browser tab, use close_tab({}) instead)
+- "minimize this" / "minimise this screen" / "minimize this window"
+    → minimize_window({})
+- "click on send" / "click the send button" / "press submit"
+    → click_element("the Send button")
+- "click on the 3rd song" / "click the Nth item" / "click <label>"
+    → click_element("the 3rd song in the list") — describe position + label precisely
+- "maximize this" → press("win+up")
+
+COMPOUND STEPS — a single user request may need several actions in sequence
+(e.g. clearing text = focus → select_all → delete_selection). Do ONE action per
+step; after each, take a screenshot to confirm, then continue toward the goal.
 
 RESPONSE FORMAT — always return this exact JSON:
 {
@@ -137,8 +157,33 @@ If not found:
 class AIBrain:
     def __init__(self):
         Config.validate()
-        self.client = Groq(api_key=Config.GROQ_API_KEY)
+        self.client = Groq(api_key=Config.GROQ_API_KEY) if Config.GROQ_API_KEY else None
         self.conversation_history = []
+
+    def _chat(self, messages: list, *, max_tokens: Optional[int] = None,
+              temperature: float = 0.7, vision: bool = False) -> str:
+        """Send a chat completion through the multi-provider rotation router.
+
+        Tries NVIDIA (default) → Groq → xAI with automatic failover on rate
+        limits / quota / outages. Falls back to the legacy Groq SDK client
+        only if the router has no usable provider configured.
+        """
+        from core.ai_providers import chat_completion
+        kwargs = {"temperature": temperature, "vision": vision}
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        res = chat_completion(messages=messages, **kwargs)
+        if res is not None:
+            return res["choices"][0]["message"]["content"]
+        if self.client is not None:
+            # Legacy path: router exhausted — try the Groq SDK directly
+            create_kwargs = {"messages": messages}
+            if max_tokens is not None:
+                create_kwargs["max_tokens"] = max_tokens
+            create_kwargs["temperature"] = temperature
+            response = self.client.chat.completions.create(**create_kwargs)
+            return response.choices[0].message.content
+        raise RuntimeError("All AI providers failed and no Groq SDK key is configured")
 
     def find_element(self, screenshot_b64_with_grid: str, description: str) -> dict:
         """
@@ -152,8 +197,7 @@ class AIBrain:
         Returns:
             dict with keys: found (bool), x (int), y (int), description (str)
         """
-        response = self.client.chat.completions.create(
-            model=Config.GROQ_VISION_MODEL,
+        raw = self._chat(
             messages=[
                 {
                     "role": "system",
@@ -177,9 +221,8 @@ class AIBrain:
             ],
             max_tokens=256,
             temperature=0.0,
-        )
-
-        raw = response.choices[0].message.content.strip()
+            vision=True,
+        ).strip()
         try:
             if raw.startswith("```"):
                 raw = raw.split("```")[1]
@@ -201,8 +244,7 @@ class AIBrain:
         Returns:
             Text description of what the model sees
         """
-        response = self.client.chat.completions.create(
-            model=Config.GROQ_VISION_MODEL,
+        return self._chat(
             messages=[
                 {
                     "role": "user",
@@ -221,8 +263,8 @@ class AIBrain:
                 }
             ],
             max_tokens=1024,
+            vision=True,
         )
-        return response.choices[0].message.content
 
     def plan_next_action(
         self,
@@ -275,17 +317,15 @@ Return ONLY valid JSON in the specified format.""",
         }
 
         # Use vision model for planning since it can see the screen
-        response = self.client.chat.completions.create(
-            model=Config.GROQ_VISION_MODEL,
+        raw = self._chat(
             messages=[
                 {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
                 user_message,
             ],
             max_tokens=1024,
             temperature=0.1,  # Low temperature for consistent, precise actions
-        )
-
-        raw = response.choices[0].message.content.strip()
+            vision=True,
+        ).strip()
 
         # Parse JSON response
         try:
@@ -331,12 +371,7 @@ Return ONLY valid JSON in the specified format.""",
 
         messages.append({"role": "user", "content": message})
 
-        response = self.client.chat.completions.create(
-            model=Config.GROQ_BRAIN_MODEL,
-            messages=messages,
-            max_tokens=1024,
-        )
-        return response.choices[0].message.content
+        return self._chat(messages=messages, max_tokens=1024)
 
     def reset_conversation(self):
         """Clear conversation history for a fresh task."""

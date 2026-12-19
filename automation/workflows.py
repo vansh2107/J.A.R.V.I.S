@@ -40,7 +40,7 @@ class WorkflowRegistry:
             name="Prepare Coding Session",
             description="Launches IDE, silences phone, and sets presence context.",
             triggers=[
-                WorkflowTrigger(event_type="presence_changed", conditions={"new_state": "coding"}),
+                WorkflowTrigger(event_type="presence_changed", conditions={"new_state": "active_on_desktop"}),
                 WorkflowTrigger(event_type="habit_identified", conditions={"target": "app_opened:vscode"})
             ],
             steps=[

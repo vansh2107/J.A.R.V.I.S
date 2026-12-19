@@ -67,19 +67,22 @@ class AutomationManager:
                 
             # 2. Confirmation phase
             if workflow.requires_confirmation:
-                logger.info(f"Workflow '{workflow.id}' requires manual confirmation.")
-                # Emit a confirmation request event. The actual execution is halted until
-                # a 'workflow_confirmed' event is received.
-                # (For simplicity in this engine, we will bypass the actual UI blocking 
-                # and assume it was confirmed, but in production, we would await a response here).
+                # Emit a confirmation request event. Execution is halted until a
+                # human confirms; no interactive confirmation channel exists yet,
+                # so we must NOT auto-run workflows that require confirmation.
+                logger.info(f"Workflow '{workflow.id}' requires manual confirmation - pending.")
                 bus.publish(Event(
                     event_type="automation_confirmation_requested",
                     payload={"workflow_id": workflow.id, "name": workflow.name, "description": workflow.description},
                     priority=EventPriority.HIGH,
                     source_agent="automation_engine"
                 ))
-                # Simulated confirmation
-                # return 
+                try:
+                    print(f"[AUTOMATION] Workflow '{workflow.name}' wants to run: "
+                          f"{workflow.description}. It requires manual confirmation and was not executed.")
+                except Exception:
+                    pass
+                return
 
             logger.info(f"Triggering proactive automation: {workflow.name}")
             self.planner.mark_started(workflow)

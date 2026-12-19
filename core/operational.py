@@ -35,7 +35,9 @@ class OperationalManager:
 
     def _setup_listeners(self):
         """Monitor the event bus for operational insights."""
-        bus.subscribe("UserCommandReceived", self._on_task_started)
+        # "UserCommand" is the topic actually published by jarvis.handle_command
+        # ("UserCommandReceived" alias also resolves to it).
+        bus.subscribe("UserCommand", self._on_task_started)
         bus.subscribe("IntentStarted", self._on_intent_started)
         bus.subscribe("IntentCompleted", self._on_task_ended)
         bus.subscribe("ActionStarted", self._on_action_started)
@@ -44,7 +46,9 @@ class OperationalManager:
         bus.subscribe("AgentHeartbeat", self._on_agent_heartbeat)
 
     def _on_task_started(self, event):
-        cid = event.correlation_id
+        # UserCommand events are published without a correlation id; derive a
+        # stable per-trace id so completion events can be matched.
+        cid = event.correlation_id or f"user_cmd_{event.event_id}"
         self.traces[cid] = ExecutionTrace(
             correlation_id=cid,
             start_time=time.time(),

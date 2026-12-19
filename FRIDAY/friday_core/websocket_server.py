@@ -23,6 +23,7 @@ Endpoint
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import socket
@@ -269,9 +270,41 @@ class FridayServer:
                 for sep in ("━" * 52,):
                     _banner(sep, decorative=True)
 
+    # ── Auth throttling ───────────────────────────────────────────────────────
+    # Simple in-memory throttle: too many failed handshakes from one IP gets
+    # it rejected for a cooldown window (brute-force protection for the token).
+    _auth_failures: dict = {}   # ip -> [fail_count, first_fail_ts, blocked_until]
+    _AUTH_MAX_FAILURES = 5
+    _AUTH_BLOCK_SECONDS = 300.0
+    _AUTH_WINDOW_SECONDS = 600.0
+
+    def _auth_blocked(self, ip: str) -> bool:
+        entry = self._auth_failures.get(ip)
+        if not entry:
+            return False
+        if entry[2] and time.time() < entry[2]:
+            return True
+        if entry[2] or time.time() - entry[1] > self._AUTH_WINDOW_SECONDS:
+            # Window expired — reset
+            del self._auth_failures[ip]
+        return False
+
+    def _record_auth_failure(self, ip: str) -> None:
+        now = time.time()
+        entry = self._auth_failures.get(ip)
+        if not entry or now - entry[1] > self._AUTH_WINDOW_SECONDS:
+            entry = [0, now, 0.0]
+            self._auth_failures[ip] = entry
+        entry[0] += 1
+        if entry[0] >= self._AUTH_MAX_FAILURES:
+            entry[2] = now + self._AUTH_BLOCK_SECONDS
+            log.warning("Auth throttling: blocking remote IP %s for %ds",
+                        ip, int(self._AUTH_BLOCK_SECONDS))
+
     # ── Handshake ─────────────────────────────────────────────────────────────
 
     async def _handshake(self, ws: WebSocket, remote: str) -> DeviceRecord | None:
+        client_ip = ws.client.host if ws.client else remote
         """
         Await HELLO, validate token, send WELCOME or REJECT.
         Returns DeviceRecord on success, None on failure.
@@ -303,13 +336,19 @@ class FridayServer:
             await self._send(ws, make_reject(f"Expected HELLO, got {msg.type}"))
             return None
 
-        token = msg.payload.get("token", "")
-        if token != Config.SECRET_TOKEN:
+        if self._auth_blocked(client_ip):
+            log.warning("Auth rejected (throttled)  remote=%s", remote)
+            await self._send(ws, make_reject("Too many failed attempts. Try again later."))
+            return None
+
+        token = str(msg.payload.get("token", ""))
+        if not hmac.compare_digest(token, Config.SECRET_TOKEN):
+            self._record_auth_failure(client_ip)
             _banner(
                 f"AUTH FAILED  remote={remote}  (wrong token)",
                 speak="FRIDAY security token mismatch. Update the token on your phone.",
             )
-            log.warning("Auth failed  remote=%s  token_prefix=%r", remote, token[:4])
+            log.warning("Auth failed  remote=%s", remote)
             await self._send(ws, make_reject("Invalid token"))
             return None
 

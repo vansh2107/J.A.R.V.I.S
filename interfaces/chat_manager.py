@@ -60,16 +60,13 @@ class ChatManager:
     def generate_ai_response(text: str, context: Optional[Dict] = None) -> str:
         """# NEW: Uses detected AI provider to generate a response."""
         from cognition.intent_router import IntentRouter
-        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        from trust.rate_limiter import get_rate_limiter
+        global_limiter = get_rate_limiter()
         if global_limiter:
             estimated = int(len(text.split()) * 1.5) + 100
             allowed, msg = global_limiter.check_limit(estimated)
             if not allowed:
                 return IntentRouter._ollama_fallback(text, is_intent=False)
-
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key:
-            return "My apologies, Boss, but the AI API key is missing."
 
         try:
             # Build system message with memory context
@@ -123,22 +120,11 @@ class ChatManager:
 
             messages.append({"role": "user", "content": text})
 
-            # # UPDATED: Dynamic AI Generation
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json"
-            }
-            payload = {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.7
-            }
-            
-            from core.http_service import CentralHTTPService
-            response = CentralHTTPService.post(endpoint, headers=headers, json=payload, timeout=15)
-            
-            if response.status_code == 200:
-                res_json = response.json()
+            # Multi-provider routing with automatic failover (NVIDIA → Groq → xAI).
+            from core.ai_providers import chat_completion
+            res_json = chat_completion(messages=messages, temperature=0.7, timeout=15)
+
+            if res_json is not None:
                 # Record usage
                 if global_limiter:
                     usage = res_json.get("usage", {})
@@ -148,10 +134,9 @@ class ChatManager:
                 if full_res.startswith("JARVIS:"):
                     full_res = full_res.replace("JARVIS:", "", 1).strip()
                 return full_res
-            elif response.status_code == 429:
-                return IntentRouter._ollama_fallback(text, is_intent=False)
-            else:
-                logging.error(f"AI API Error ({response.status_code}): {response.text}")
+
+            # Every provider failed — fall back to local engine
+            return IntentRouter._ollama_fallback(text, is_intent=False)
         except Exception as e:
             logging.debug(f"AI Generation failed: {e}")
         return "I'm online, but my brain (AI) is having trouble connecting. Check your API key or endpoint."

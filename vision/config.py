@@ -35,6 +35,12 @@ class Config:
         "GROQ_BRAIN_MODEL", "llama-3.3-70b-versatile"
     )
 
+    # NVIDIA (default vision provider via the shared router)
+    NVIDIA_API_KEY: str = os.getenv("NVIDIA_API_KEY", "")
+    NVIDIA_VISION_MODEL: str = os.getenv(
+        "NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    )
+
     # TTS
     TTS_ENGINE: str = os.getenv("TTS_ENGINE", "pyttsx3")
     ELEVENLABS_API_KEY: str = os.getenv("ELEVENLABS_API_KEY", "")
@@ -68,3 +74,14 @@ class Config:
                 "TTS_ENGINE is set to elevenlabs but ELEVENLABS_API_KEY is missing."
             )
         return True
+
+    @classmethod
+    def vision_available(cls) -> bool:
+        """
+        Return True if at least one vision-capable provider is configured.
+        Cheap static check (keys present) — does NOT probe the live endpoint,
+        so it cannot detect a provider-side outage. Use it to decide whether
+        to even attempt a vision call.
+        """
+        return bool(cls.NVIDIA_API_KEY) or bool(cls.GROQ_API_KEY)
+

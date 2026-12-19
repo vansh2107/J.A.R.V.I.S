@@ -27,27 +27,53 @@ else:
     load_dotenv()
 
 
+# ── Safe env parsing helpers ──────────────────────────────────────────────────
+
+def _env_int(name: str, default: int) -> int:
+    """Parse an int env var; raise a clear error instead of a raw ValueError."""
+    raw = os.getenv(name, str(default))
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, str(default))
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+
+
+_DEFAULT_TOKEN = "friday-secret"
+
 # ── Config class ──────────────────────────────────────────────────────────────
 
 class Config:
     # WebSocket server
     HOST: str  = os.getenv("FRIDAY_HOST", "0.0.0.0")
-    PORT: int  = int(os.getenv("FRIDAY_PORT", "8765"))
+    PORT: int  = _env_int("FRIDAY_PORT", 8765)
 
     # Security
-    SECRET_TOKEN: str = os.getenv("FRIDAY_SECRET_TOKEN", "friday-secret")
+    SECRET_TOKEN: str = os.getenv("FRIDAY_SECRET_TOKEN", _DEFAULT_TOKEN)
+
+    @classmethod
+    def using_default_token(cls) -> bool:
+        """True when the shipped insecure default token is still in use."""
+        return cls.SECRET_TOKEN == _DEFAULT_TOKEN
 
     # Heartbeat
-    HEARTBEAT_INTERVAL: float = float(os.getenv("FRIDAY_HEARTBEAT_INTERVAL", "20.0"))
-    HEARTBEAT_TIMEOUT:  float = float(os.getenv("FRIDAY_HEARTBEAT_TIMEOUT",  "60.0"))
+    HEARTBEAT_INTERVAL: float = _env_float("FRIDAY_HEARTBEAT_INTERVAL", 20.0)
+    HEARTBEAT_TIMEOUT:  float = _env_float("FRIDAY_HEARTBEAT_TIMEOUT",  60.0)
 
     # Command timeouts
-    COMMAND_TIMEOUT:    float = float(os.getenv("FRIDAY_COMMAND_TIMEOUT",    "15.0"))
-    CONNECT_TIMEOUT:    float = float(os.getenv("FRIDAY_CONNECT_TIMEOUT",    "10.0"))
+    COMMAND_TIMEOUT:    float = _env_float("FRIDAY_COMMAND_TIMEOUT",    15.0)
+    CONNECT_TIMEOUT:    float = _env_float("FRIDAY_CONNECT_TIMEOUT",    10.0)
 
     # Reconnect behaviour (client-side hint sent in handshake)
-    RECONNECT_DELAY:    float = float(os.getenv("FRIDAY_RECONNECT_DELAY",    "3.0"))
-    MAX_RECONNECT_TRIES: int  = int(os.getenv("FRIDAY_MAX_RECONNECT_TRIES",  "10"))
+    RECONNECT_DELAY:    float = _env_float("FRIDAY_RECONNECT_DELAY",    3.0)
+    MAX_RECONNECT_TRIES: int  = _env_int("FRIDAY_MAX_RECONNECT_TRIES",  10)
 
     # If true, every STATUS/telemetry frame is printed to the JARVIS terminal (very noisy).
     TELEMETRY_BANNER: bool = os.getenv("FRIDAY_TELEMETRY_BANNER", "").lower() in ("1", "true", "yes")
@@ -60,6 +86,14 @@ class Config:
         """Raise if required values are missing or obviously wrong."""
         if not cls.SECRET_TOKEN:
             raise ValueError("FRIDAY_SECRET_TOKEN must not be empty.")
+        if cls.using_default_token():
+            # Loud warning: the shipped default token is public knowledge.
+            import logging
+            logging.getLogger("friday.config").warning(
+                "FRIDAY_SECRET_TOKEN is the insecure default ('friday-secret'). "
+                "Set a strong random token in .env before exposing the server "
+                "on any network beyond your own."
+            )
         if not (1024 <= cls.PORT <= 65535):
             raise ValueError(f"FRIDAY_PORT={cls.PORT} is out of valid range.")
         return True

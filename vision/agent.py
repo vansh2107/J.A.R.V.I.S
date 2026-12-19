@@ -109,6 +109,11 @@ class VisionAgent:
         self.log("Screen monitor started (1 capture/sec)")
         self.monitor.wait_for_first_capture(timeout=3)
 
+    def stop(self):
+        """Stop the screen monitor so it stops capturing the screen."""
+        self.monitor.stop()
+        self.log("Screen monitor stopped")
+
     # ------------------------------------------------------------------ #
     #  Logging                                                             #
     # ------------------------------------------------------------------ #
@@ -116,6 +121,21 @@ class VisionAgent:
     def log(self, message: str):
         if self.verbose:
             print(f"[VISION] {message}")
+
+    def _vision_ready(self) -> bool:
+        """
+        Return True if a vision model can actually serve requests right now.
+        Delegates to the shared router's cached health probe (one tiny real
+        vision call, cached ~2 min) so a provider-side outage is detected
+        honestly instead of the agent looping on a blind model.
+        """
+        try:
+            from core.ai_providers import vision_available
+            return vision_available(probe=True)
+        except Exception as exc:
+            self.log(f"vision health check errored: {exc}")
+            # On a check failure, don't hard-block — let the real call decide.
+            return True
 
     def _hud_status(self, text: str, state: str = "idle"):
         """Update the shared JarvisHUD status from any thread."""
@@ -178,6 +198,21 @@ class VisionAgent:
         Context is PERSISTENT — previous session actions are included.
         """
         self.log(f"Task: {task}")
+
+        # ── Vision health gate ──────────────────────────────────────────
+        # Fail honestly if no vision model can actually see the screen, rather
+        # than looping on a model that hallucinates coordinates from a blind
+        # call. The probe is cached (~2 min) so this is cheap.
+        if not self._vision_ready():
+            msg = ("My vision is unavailable right now — no vision model responded. "
+                   "Check that NVIDIA_VISION_MODEL or GROQ_VISION_MODEL points at a "
+                   "working vision model in your .env.")
+            self.log(msg)
+            _jarvis_speak(msg)
+            self._hud_status("Vision unavailable", "error")
+            self._session_history.append(f"[TASK: {task}] → VISION_UNAVAILABLE")
+            return f"Vision unavailable: {msg}"
+
         _jarvis_speak("On it.", blocking=False)
         self._hud_activate(task)
         self._hud_status(f"Running: {task[:30]}", "busy")
@@ -428,6 +463,15 @@ class VisionAgent:
     def analyze_screen(self, question: str = "What do you see on screen?") -> str:
         """Analyse the current screen and speak/print the result."""
         self.log(f"Analyzing: {question}")
+
+        if not self._vision_ready():
+            msg = ("My vision is unavailable right now — no vision model responded. "
+                   "Set NVIDIA_VISION_MODEL or GROQ_VISION_MODEL to a working model.")
+            self.log(msg)
+            _jarvis_speak(msg)
+            self._hud_status("Vision unavailable", "error")
+            return f"Vision unavailable: {msg}"
+
         self._hud_activate(question)
         self._hud_status("Analyzing...", "busy")
         self._hud_hide()

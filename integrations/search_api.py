@@ -266,16 +266,13 @@ class SearchManager:
     @staticmethod
     def generate_search_response(query: str, context: str) -> str:
         """Generate AI response with search context."""
-        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        from trust.rate_limiter import get_rate_limiter
+        global_limiter = get_rate_limiter()
         if global_limiter:
             estimated = int(len(query.split()) * 1.5) + int(len(context.split()) * 1.5) + 200
             allowed, msg = global_limiter.check_limit(estimated)
             if not allowed:
                 return "Rate limit reached. Here's what I found:\n\n" + context
-
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key:
-            return "My apologies, Boss, but the AI API key is missing."
 
         try:
             system_prompt = """You are JARVIS, a strict, factual AI assistant.
@@ -290,24 +287,18 @@ Do NOT add assumptions. Do NOT say 'Based on the search results...'."""
 
             user_prompt = f"""Search Context:\n{context}\n\nUser Question: {query}\n\nOutput only the answer or INSUFFICIENT_DATA."""
 
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json"
-            }
-            payload = {
-                "model": model,
-                "messages": [
+            # Multi-provider routing with automatic failover (NVIDIA → Groq → xAI).
+            from core.ai_providers import chat_completion
+            res_json = chat_completion(
+                messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                "temperature": 0.7
-            }
-            
-            from core.http_service import CentralHTTPService
-            response = CentralHTTPService.get_session().post(endpoint, headers=headers, json=payload, timeout=20)
-            
-            if response.status_code == 200:
-                res_json = response.json()
+                temperature=0.7,
+                timeout=20,
+            )
+
+            if res_json is not None:
                 if global_limiter:
                     usage = res_json.get("usage", {})
                     global_limiter.record_usage(usage.get("total_tokens", 100))
@@ -316,12 +307,10 @@ Do NOT add assumptions. Do NOT say 'Based on the search results...'."""
                 if full_res.startswith("JARVIS:"):
                     full_res = full_res.replace("JARVIS:", "", 1).strip()
                 return full_res
-            elif response.status_code == 429:
-                return "Rate limit reached. Here's what I found:\n\n" + context
-            else:
-                logging.error(f"AI API Error ({response.status_code}): {response.text}")
-                return "Couldn't process the information, Boss. Here's what I found:\n\n" + context
-                
+
+            # Every provider failed (rate limits / outages)
+            return "Rate limit reached. Here's what I found:\n\n" + context
+
         except Exception as e:
             logging.error(f"Search AI generation failed: {e}")
             return "Couldn't process the information, Boss. Here's what I found:\n\n" + context

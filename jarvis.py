@@ -546,11 +546,13 @@ class JarvisEngine:
         from core.startup_guard import install_guard
         install_guard()
 
-        self.memory = JarvisMemory()
+        self.memory = JarvisMemory.get_instance()
         # NEW: Set global rate limiter for static AI classes
         global rate_limiter
         rate_limiter = RateLimiter(self.memory)
         self.rate_limiter = rate_limiter
+        from trust.rate_limiter import set_rate_limiter
+        set_rate_limiter(rate_limiter)
         self.current_context = "General"
         self.running = False
         self.routine_engine = RoutineEngine()  # # NEW
@@ -769,7 +771,7 @@ class JarvisEngine:
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         # Report command execution to context bus for VERONICA ingestion
         try:
-            context_engine.bus.publish("UserCommand", {"command": command, "timestamp": time.time()})
+            context_engine.bus.publish("UserCommand", {"command": command, "input": command, "timestamp": time.time()})
         except Exception:
             pass
 
@@ -785,6 +787,14 @@ class JarvisEngine:
 
         if cmd_lower in _VISION_EXACT:
             jarvis_say("Vision system online. What should I do, Boss?", Colors.CYAN)
+            return
+
+        if cmd_lower in ("vision stop", "vision off"):
+            if self._vision_agent is not None:
+                self._vision_agent.stop()
+                jarvis_say("Vision screen monitor stopped, Boss.", Colors.CYAN)
+            else:
+                jarvis_say("Vision system is not running.", Colors.CYAN)
             return
 
         if any(cmd_lower.startswith(p) for p in _VISION_PREFIXES):
@@ -1048,6 +1058,34 @@ class JarvisEngine:
             unmute_voice()
             jarvis_say("Voice output restored, Boss.", Colors.GREEN)
             self._record_turn(command, "Voice output restored, Boss.")
+            return
+
+        # ── Proactive companion control ("stop pro" / "start pro") ─────────
+        # "stop pro" silences the talking-buddy chatter; only necessary alerts
+        # (breaks, battery, system risk) keep firing. "start pro" resumes it.
+        _STOP_PRO = ("stop pro", "stop proactive", "proactive off", "stop pro mode", "be quiet pro")
+        _START_PRO = ("start pro", "resume pro", "proactive on", "start proactive", "be proactive", "start pro mode")
+        if cmd_lower in _STOP_PRO:
+            proactive_intelligence.set_quiet()
+            msg = "Understood, Boss. Going quiet — I'll only speak up when something needs you."
+            jarvis_say(msg, Colors.CYAN)
+            self._record_turn(command, msg)
+            return
+        if cmd_lower in _START_PRO:
+            proactive_intelligence.set_proactive()
+            msg = "Back to full proactive mode, Boss. I'll keep you company."
+            jarvis_say(msg, Colors.GREEN)
+            self._record_turn(command, msg)
+            return
+        if cmd_lower in ("pro status", "proactive status"):
+            _st = proactive_intelligence.get_status()
+            _mode = _st.get("mode", proactive_intelligence.get_mode())
+            if _mode == "quiet":
+                msg = "Proactive mode is currently OFF, Boss — only essential alerts will speak."
+            else:
+                msg = "Proactive mode is ON, Boss — I'll check in periodically."
+            jarvis_say(msg, Colors.CYAN)
+            self._record_turn(command, msg)
             return
         
         # # NEW: Track command frequency (behavior tracking)
@@ -1612,6 +1650,13 @@ class JarvisEngine:
 
     def stop(self):
         self.running = False
+        # Stop the vision screen monitor if it was ever started, so screen
+        # capture does not continue after shutdown.
+        if self._vision_agent is not None:
+            try:
+                self._vision_agent.stop()
+            except Exception as e:
+                logging.error(f"Error stopping vision agent: {e}")
 
 def live_input(prompt):
     """# UPDATED: Custom Windows input with live syntax highlighting and Voice Support."""
@@ -1750,7 +1795,16 @@ if __name__ == "__main__":
                 time.sleep(4)
                 break
             if user_input: 
-                jarvis.handle_command(user_input)
+                try:
+                    jarvis.handle_command(user_input)
+                except Exception as e:
+                    # One bad command must not kill the whole assistant.
+                    logging.exception(f"Unhandled error in handle_command: {e}")
+                    try:
+                        jarvis_say(f"Hit an error processing that, Boss: {e}", Colors.RED)
+                    except Exception:
+                        pass
+                    continue
                 # Check if logout command was issued (e.g., "goodnight jarvis")
                 if not jarvis.running:
                     # Logout command already displayed its message, just exit

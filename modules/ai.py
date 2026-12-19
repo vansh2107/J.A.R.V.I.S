@@ -39,8 +39,6 @@ class IntentRouter:
 
     @staticmethod
     def route(text: str, context: Optional[Dict] = None) -> Dict:
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key: return {"type": "fallback", "confidence": 0}
 
         history_str = ""
         if context and context.get("history"):
@@ -75,32 +73,30 @@ class IntentRouter:
         prompt = f"{history_str}\n{entities_str}\n\nSYSTEM CONTEXT:\n{system_context_str}\n\nUser Input: {text}"
         
         try:
-            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-            payload = {
-                "model": model,
-                "messages": [
+            # Multi-provider rotation router (NVIDIA → Groq → xAI)
+            from core.ai_providers import chat_completion
+            res = chat_completion(
+                messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
                 ],
-                "temperature": 0
-            }
-            response = requests.post(endpoint, headers=headers, json=payload, timeout=10)
-            if response.status_code == 200:
-                result = response.json()['choices'][0]['message']['content'].strip()
+                temperature=0,
+                timeout=10,
+            )
+            if res is not None:
+                result = res['choices'][0]['message']['content'].strip()
                 start = result.find("{")
                 end = result.rfind("}") + 1
                 if start != -1 and end != 0:
                     return json.loads(result[start:end])
-        except: pass
+        except Exception:
+            pass
         return IntentRouter._ollama_fallback(text)
 
 class ChatManager:
     """Handles conversational AI responses."""
     @staticmethod
     def generate_ai_response(text: str, context: Optional[Dict] = None) -> str:
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key: return "API key missing."
-        
         personality_instr = personality.get_instructions()
         system_msg = f"{personality_instr} You maintain continuity by remembering previous turns and the current system state."
         
@@ -118,14 +114,11 @@ class ChatManager:
         messages.append({"role": "user", "content": text})
 
         try:
-            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-            payload = {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.7
-            }
-            response = requests.post(endpoint, headers=headers, json=payload, timeout=15)
-            if response.status_code == 200:
-                return response.json()['choices'][0]['message']['content'].strip()
-        except: pass
+            # Multi-provider rotation router (NVIDIA → Groq → xAI)
+            from core.ai_providers import chat_completion
+            res = chat_completion(messages=messages, temperature=0.7, timeout=15)
+            if res is not None:
+                return res['choices'][0]['message']['content'].strip()
+        except Exception:
+            pass
         return IntentRouter._ollama_fallback(text, is_intent=False)

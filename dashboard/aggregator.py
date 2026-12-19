@@ -70,7 +70,7 @@ class LiveStateAggregator:
                 self._update_automation(event)
             elif event.event_type == "habit_identified":
                 self._update_memory(event)
-            elif event.event_type == "device_telemetry":
+            elif event.event_type in ("device_telemetry", "friday_device_status"):
                 self._update_friday(event)
 
     def _update_health(self, event: Event):

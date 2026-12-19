@@ -41,44 +41,29 @@ def generate_reply(sender: str, message: str) -> str:
     Uses the same Groq/xAI endpoint as the rest of JARVIS.
     Falls back to a simple keyword match if the API is unavailable.
     """
-    import os, requests
-
-    api_key = os.getenv("XAI_API_KEY")
-    if api_key:
-        endpoint = (
-            "https://api.groq.com/openai/v1/chat/completions"
-            if api_key.startswith("gsk_")
-            else "https://api.x.ai/v1/chat/completions"
+    prompt = (
+        f"You are helping draft a short WhatsApp reply.\n"
+        f"Sender: {sender}\n"
+        f"Their message: \"{message}\"\n\n"
+        f"Write ONE short, natural, casual reply (max 12 words). "
+        f"No quotes, no explanation, just the reply text."
+    )
+    try:
+        # Multi-provider rotation router (NVIDIA → Groq → xAI)
+        from core.ai_providers import chat_completion
+        res = chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7,
+            max_tokens=40,
+            timeout=8,
         )
-        model = "llama-3.3-70b-versatile" if api_key.startswith("gsk_") else "grok-beta"
-
-        prompt = (
-            f"You are helping draft a short WhatsApp reply.\n"
-            f"Sender: {sender}\n"
-            f"Their message: \"{message}\"\n\n"
-            f"Write ONE short, natural, casual reply (max 12 words). "
-            f"No quotes, no explanation, just the reply text."
-        )
-        try:
-            from core.http_service import CentralHTTPService
-            resp = CentralHTTPService.post(
-                endpoint,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.7,
-                    "max_tokens": 40,
-                },
-                timeout=8,
-            )
-            if resp.status_code == 200:
-                reply = resp.json()["choices"][0]["message"]["content"].strip()
-                # Strip surrounding quotes if the model added them
-                reply = reply.strip('"').strip("'")
-                return reply
-        except Exception as exc:
-            logging.debug(f"whatsapp_listener: AI reply failed: {exc}")
+        if res is not None:
+            reply = res["choices"][0]["message"]["content"].strip()
+            # Strip surrounding quotes if the model added them
+            reply = reply.strip('"').strip("'")
+            return reply
+    except Exception as exc:
+        logging.debug(f"whatsapp_listener: AI reply failed: {exc}")
 
     # ── Keyword fallback (no API key or network error) ────────────────────────
     msg = message.lower()

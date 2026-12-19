@@ -15,7 +15,10 @@ class DashboardManager:
     Constructs the operational dashboard routes, orchestrates the realtime bridge,
     and runs a standalone FastAPI/Uvicorn server.
     """
-    def __init__(self, port: int = 8080):
+    def __init__(self, port: int = 8080, host: str | None = None):
+        # The dashboard has no authentication, so it binds to localhost by
+        # default. Set DASHBOARD_HOST=0.0.0.0 to expose it on the LAN.
+        self.host = host or os.getenv("DASHBOARD_HOST", "127.0.0.1")
         self.port = port
         self.aggregator = LiveStateAggregator()
         self.bridge = RealtimeUpdateBridge(self.aggregator)
@@ -63,7 +66,7 @@ class DashboardManager:
             try:
                 # Set SO_REUSEADDR to avoid lingering socket bind failures
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                s.bind(("0.0.0.0", p))
+                s.bind((self.host, p))
                 s.close()
                 self.port = p
                 port_available = True
@@ -79,7 +82,7 @@ class DashboardManager:
             import asyncio
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            config = uvicorn.Config(app=self.app, host="0.0.0.0", port=self.port, log_level="warning")
+            config = uvicorn.Config(app=self.app, host=self.host, port=self.port, log_level="warning")
             server = uvicorn.Server(config)
             try:
                 loop.run_until_complete(server.serve())
@@ -88,7 +91,11 @@ class DashboardManager:
             
         self._server_thread = threading.Thread(target=run_server, daemon=True, name="DashboardServer")
         self._server_thread.start()
-        logger.info(f"Unified Intelligence Dashboard Engine started on port {self.port}.")
+        if self.host not in ("127.0.0.1", "localhost"):
+            logger.warning(
+                "Dashboard is listening on %s with NO authentication — "
+                "only do this on a trusted network.", self.host)
+        logger.info(f"Unified Intelligence Dashboard Engine started on {self.host}:{self.port}.")
 
     def stop(self):
         self.bridge.stop_broadcasting()

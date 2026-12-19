@@ -23,6 +23,14 @@ class Subsystem(str, Enum):
 _TOPIC_ALIASES: Dict[str, str] = {
     "FridayNotification": "notification_received",
     "AppChanged": "app_opened",
+    # Environment-awareness subsystem publishes dotted "env.*" topics; core
+    # subscribers listen for the snake_case names below.
+    "env.presence_changed": "presence_changed",
+    "env.app_changed": "app_opened",
+    # FRIDAY phone telemetry is consumed by the dashboard as device telemetry.
+    "FridayDeviceStatus": "device_telemetry",
+    # Legacy subscriber names → topics that are actually published.
+    "UserCommandReceived": "user_command",
 }
 
 

@@ -90,7 +90,7 @@ class VeronicaInitiativeEngine(IInitiativeEngine, IInterruptionSystem, IInitiati
         # Pull pending tasks count from JARVIS memory if possible for context evaluation
         try:
             from memory.persistent_memory import JarvisMemory
-            jarvis_mem = JarvisMemory()
+            jarvis_mem = JarvisMemory.get_instance()
             raw_ctx["pending_tasks_count"] = len([t for t in jarvis_mem.tasks if not t.get("completed", False)])
         except Exception:
             pass

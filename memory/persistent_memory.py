@@ -23,6 +23,9 @@ from modules.action_context import action_ctx, ActionType, PendingAction
 
 class JarvisMemory:
     """Persistent memory system for context-aware commands, backed by the central SQL repository."""
+
+    _instance: Optional["JarvisMemory"] = None
+    _instance_lock = threading.Lock()
     DB_PATH = "logs/veronica.db"
 
     def __init__(self):
@@ -54,6 +57,19 @@ class JarvisMemory:
         # Task reminder system
         self.tasks: list = []                 # persistent daily task list
         self.load_memory()
+
+    @classmethod
+    def get_instance(cls) -> "JarvisMemory":
+        """Return the process-wide shared memory instance.
+
+        Multiple JarvisMemory objects over the same SQLite row clobber each
+        other's in-memory state on save (last-writer-wins), so all subsystems
+        should share one instance via this accessor.
+        """
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = cls()
+            return cls._instance
 
     def _get_connection(self):
         os.makedirs(os.path.dirname(self.DB_PATH) or ".", exist_ok=True)
