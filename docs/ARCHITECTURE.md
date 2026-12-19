@@ -53,7 +53,9 @@ graph TD
 - **VISION (`/VISION/`):** A daemonized process doing continuous OCR and screen analysis. Acts as the "eyes" of the assistant.
 - **FRIDAY (`/FRIDAY/`):** The Android companion app bridge. Connects via WebSockets to synchronize mobile notifications, battery, location, and relay commands.
 - **Cognitive Engines (`/presence/`, `/operational_memory/`, `/automation/`):** Together, these construct JARVIS's awareness. They convert raw noise (e.g. `chrome_opened`) into semantic insights (e.g. `User is Coding`).
-- **Operational Layer (`/health/`, `/dashboard/`):** Monitors the health of all subsystems and exposes a live Web UI.
+- **Proactive Intelligence (`/modules/proactive_intelligence.py`):** Attention-aware scheduler that decides *when* to speak and *what* is worth saying: breaks, system risk, anticipation (calendar, mail, tasks, disk, weather), companion chatter, and focus-batched alerts. OAuth-backed sources come from `modules/anticipation.py`.
+- **Google Integrations (`/integrations/google/`):** Gmail, Calendar, Contacts, Docs, Drive, Sheets, Tasks and YouTube behind one shared OAuth module. Credentials and per-API tokens live under `secrets/` (gitignored).
+- **Operational Layer (`/health/`, `/dashboard/`):** Monitors the health of all subsystems and exposes a live Web UI. `/dashboard/` is the operational HUD; `/dashboard/chat` is the conversation console (dialogue only, with speech), fed by `core/conversation_bus.py`.
 
 ## Execution Lifecycle
 1. **Boot (`startup_orchestrator.py`):** Loads subsystems in strict stages. Starts background threads, mounts FastAPI routers for FRIDAY and HUD, and initializes the Event Bus.

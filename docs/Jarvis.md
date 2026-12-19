@@ -42,10 +42,22 @@ JARVIS requires absolute determinism during boot to prevent race conditions. The
 5. **Background Agents:** Loads `WhatsApp Intelligence` and `YouTube Watcher`.
 6. **Cognitive Loop Boot:** Initializes `PresenceManager`, `MemoryManager`, and `AutomationManager`.
 7. **Health/Ops:** Boots the `HealthManager` and `DashboardManager` on port 8080.
-8. **Briefing Compilation:** Evaluates overnight tasks, emails, and calendar events.
+   The dashboard serves the operational HUD at `/dashboard/` and the
+   conversation console at `/dashboard/chat` (dialogue only, with speech).
+8. **Briefing Compilation:** Evaluates overnight tasks, emails, calendar events,
+   today's Google Calendar agenda, and the unread-mail count.
 9. **Release Guard:** Unlocks TTS and delivers the morning briefing.
 
 ## Action Context
 The `ActionExecutor` relies on `ActionContext`, a highly volatile short-term memory store allowing conversational command chaining. 
 - *User:* "What's the weather in Tokyo?" -> JARVIS responds.
 - *User:* "What time is it there?" -> JARVIS resolves "there" using `ActionContext`.
+
+## Terminal vs. Dashboard
+The terminal is reserved for **logs** (subsystem output, errors, VERONICA,
+automation traces). The **conversation** lives on the web dashboard at
+`/dashboard/chat`. `jarvis_say()` is the single chokepoint: it publishes every
+reply to `core/conversation_bus.py`, which the dashboard streams over a
+WebSocket, and speaks it via TTS. Set `JARVIS_TERMINAL_ECHO=1` to also print
+the conversation to the terminal. The bus carries the user's inputs, JARVIS's
+replies, a "typing" indicator and an online/offline status — never the logs.

@@ -91,6 +91,21 @@ automation can evolve independently of the command path.
   backoff recovers failed WebSocket connections and crashed modules.
 - **Operational HUD** — a FastAPI dashboard showing live event streams, health
   badges, automation traces, and presence state.
+- **Conversation console** (`/dashboard/chat`) — a focused web chat that shows
+  only your inputs and JARVIS's replies (never the internal logs), with browser
+  text-to-speech, a "JARVIS is typing…" indicator and an online status. The
+  terminal stays for logs; set `JARVIS_TERMINAL_ECHO=1` to mirror the
+  conversation back to it.
+- **Multi-provider AI routing** — NVIDIA (default) → Groq → xAI, with automatic
+  failover and per-provider cooldowns on rate limits, outages, and degraded
+  function responses.
+- **Google Workspace integrations** — Gmail, Calendar, Contacts, Docs, Drive,
+  Sheets, Tasks and YouTube, exposed as commands and folded into the startup
+  briefing (see `integrations/google/`).
+- **Anticipation** — proactive calendar reminders, new-mail and due-task
+  nudges, low-disk and rain warnings; medium alerts are batched during deep
+  focus and replayed afterwards, and the ignore/accept history persists so
+  noisy alerts self-throttle.
 - **Contextual dialogue** — short-term conversational context, so
   "What's the weather in Tokyo?" → "What time is it there?" resolves.
 
@@ -271,6 +286,26 @@ that can be exercised without a Windows desktop session:
   carry-forward, the task stack, and thread safety.
 - **`tests/test_prompt_registry.py`** — template interpolation, the missing
   variable fallback, and token estimation.
+- **`tests/test_google_integrations.py`** — the Google integration package:
+  scope wiring, cached-token reuse, the facade's error-swallowing, and
+  Gmail/Contacts response shaping (services mocked, no live API).
+- **`tests/test_whatsapp_routing.py`** — WhatsApp send/reply parsing:
+  accepted phrasings, the commands that must *not* be treated as sends, and
+  recipient resolution from the last sender.
+- **`tests/test_confirm_phrases.py`** — the shared confirmation vocabulary
+  and that every channel (action-context, dialogue continuity, WhatsApp)
+  agrees on yes/no/send phrases.
+- **`tests/test_yes_continuity.py`** — resolvable proposals and the
+  anti-hallucination guard: an unresolved "yes" asks for clarification
+  rather than reaching the model.
+- **`tests/test_conversation_bus.py`** — the dashboard conversation channel:
+  publish/subscribe, bounded replay, and safe concurrent publishing.
+- **`tests/test_anticipation.py`** — anticipation sources (mocked),
+  once-per-item dedupe, focus batching + flush, and persistent learning.
+- **`tests/test_automation_confirmation.py`** and
+  **`tests/test_sandbox_and_router_fixes.py`** — the workflow yes/no channel,
+  sandbox refusal of invalid system actions, the 400-degraded failover, and
+  the play intercept.
 
 Run them locally:
 
@@ -322,10 +357,12 @@ Being specific about the gaps:
 
 - **Windows-only.** Linux and macOS are not supported, and the test suite
   covers only the platform-independent modules.
-- **The test suite is partial.** 89 tests cover the event bus, topic
-  vocabulary, URL validation, the sandbox `play_song` routing, dialogue state,
-  and the prompt registry. The perception, automation, and FRIDAY subsystems
-  are not covered.
+- **The test suite is partial.** 305 tests cover the event bus, topic
+  vocabulary, URL validation, sandbox routing and refusal, dialogue state,
+  the prompt registry, Google integrations, WhatsApp routing, confirmation
+  phrases, the conversation bus, anticipation, and automation confirmation.
+  The perception, automation-executor, and FRIDAY subsystems are still not
+  covered.
 - **The legacy codebase is large and uneven.** Around 220 Python files span
   many subsystems, and the lint job deliberately covers only the modules that
   carry tests. Bringing the rest up to standard is real work that has not
@@ -343,6 +380,19 @@ Being specific about the gaps:
   Spotify requests to Spotify and everything else to YouTube, delegating to the
   same media routine as the deterministic `play ...` command path. Covered by
   `tests/test_sandbox_play_song.py`.
+- **The sandbox no longer executes a rejected action.** An invalid
+  `system_action` verb used to be logged as rejected but still stored as
+  `none` and passed to a privileged approval prompt. It is now refused at both
+  compile and validation time.
+- **`play X` is deterministic.** It no longer depends on the AI returning the
+  right intent (which, when the model was degraded, produced a sandbox
+  rejection instead of playback).
+- **Degraded AI providers cool down.** A `400` whose body reports a degraded or
+  unavailable function now triggers failover and a cooldown, instead of being
+  retried on every command.
+- **One launcher.** `start_jarvis.bat` replaces `run_jarvis.bat` and
+  `run_terminal_dashboard.bat`; the redundant `web_bridge.py` console was
+  removed in favour of the in-process dashboard.
 
 ---
 
