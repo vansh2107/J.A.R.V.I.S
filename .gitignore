@@ -10,6 +10,8 @@
 *.key
 *_key.txt
 secrets.json
+# Google OAuth client + per-API tokens for integrations/google (live credentials)
+integrations/google/secrets/
 
 # ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/

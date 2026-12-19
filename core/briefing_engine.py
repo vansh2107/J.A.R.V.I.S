@@ -174,3 +174,33 @@ def daily_briefing(memory: Any, say_sync_fn: Callable[[str, str], None]) -> None
         say_sync_fn("Could not fetch trending topics, Sir.", Colors.YELLOW)
 
     print()
+
+    # ── 6. Calendar (Google) — today's events ─────────────────────────────────
+    # The facade never raises on auth/network failure; it returns a speakable
+    # line either way, so this is safe to run unconditionally.
+    try:
+        from integrations.google.service import google_services as _gs
+        say_sync_fn("Checking your calendar...", Colors.YELLOW)
+        say_sync_fn(_gs.calendar_summary(days=1), Colors.GREEN)
+    except Exception as e:
+        log.debug(f"daily_briefing calendar error: {e}")
+        say_sync_fn("Couldn't check your calendar, Sir.", Colors.YELLOW)
+
+    print()
+
+    # ── 7. Unread email count (Google Gmail) ──────────────────────────────────
+    try:
+        from integrations.google.service import google_services as _gs
+        say_sync_fn("Checking your inbox...", Colors.YELLOW)
+        count = _gs.unread_email_count()
+        if count is None:
+            say_sync_fn("Couldn't reach Gmail right now, Sir.", Colors.YELLOW)
+        elif count == 0:
+            say_sync_fn("Your inbox is clear, Sir.", Colors.GREEN)
+        else:
+            say_sync_fn(f"You have {count} unread email(s), Sir.", Colors.CYAN)
+    except Exception as e:
+        log.debug(f"daily_briefing email error: {e}")
+        say_sync_fn("Couldn't check your inbox, Sir.", Colors.YELLOW)
+
+    print()

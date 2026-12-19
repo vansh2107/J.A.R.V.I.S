@@ -36,6 +36,7 @@ from collections import Counter
 from modules import context_engine
 from modules import persistent_memory
 from modules import proactive_intelligence
+from integrations.google.service import google_services as _gservices
 from modules.action_context import action_ctx, ActionType, PendingAction
 from core import self_healing
 from datetime import datetime
@@ -767,6 +768,83 @@ class JarvisEngine:
         except Exception:
             pass
 
+    def _handle_google_command(self, command: str, cmd_lower: str) -> bool:
+        """Route Google-integration voice/text commands. Returns True if the
+        command was handled here (so handle_command can return early).
+
+        Recognised prefixes:
+          email / mail ...           → unread inbox summary or list
+          calendar / my day ...      → upcoming events summary or list
+          task(s) / to-do ...        → open tasks summary, list, or add
+          contact(s) / who is ...    → search contacts
+          find on drive ...          → Drive file search
+          youtube channel / my channel → channel stats
+        """
+        import re as _re
+
+        def _speak(msg: str):
+            jarvis_say(msg, Colors.CYAN)
+            self._record_turn(command, msg)
+
+        # ── Gmail ────────────────────────────────────────────────────────────
+        if _re.match(r"^(email|mail|inbox)\b", cmd_lower):
+            if any(w in cmd_lower for w in ("list", "show", "open inbox", "read")):
+                _speak(_gservices.list_unread())
+            else:
+                _speak(_gservices.unread_email_summary())
+            return True
+
+        # ── Calendar ─────────────────────────────────────────────────────────
+        if _re.match(r"^(calendar|my calendar|my day|my schedule|what'?s on today)\b", cmd_lower):
+            if any(w in cmd_lower for w in ("list", "show all", "detail")):
+                _speak(_gservices.list_calendar())
+            else:
+                _speak(_gservices.calendar_summary())
+            return True
+
+        # ── Tasks ────────────────────────────────────────────────────────────
+        if _re.match(r"^(task|tasks|my tasks|to-?do|to-?dos|todo)\b", cmd_lower):
+            add_m = _re.match(r"^(?:add )?(?:task|to-?do|todo)\s+(?:to\s+)?(.+)$", cmd_lower)
+            # "add task buy milk" / "task add buy milk"
+            add_m2 = _re.match(r"^task\s+add\s+(.+)$", cmd_lower)
+            title = None
+            if add_m2:
+                title = add_m2.group(1)
+            elif add_m and not any(w in cmd_lower for w in ("list", "show", "complete", "done", "delete", "my tasks")):
+                title = add_m.group(1)
+            if title:
+                _speak(_gservices.add_task(title.strip()))
+            elif any(w in cmd_lower for w in ("list", "show", "detail")):
+                _speak(_gservices.list_tasks())
+            else:
+                _speak(_gservices.tasks_summary())
+            return True
+
+        # ── Contacts ─────────────────────────────────────────────────────────
+        if _re.match(r"^(contact|contacts|find contact|search contact|who is|who's)\b", cmd_lower):
+            q = _re.sub(r"^(find |search )?(contact|contacts|who is|who's)\s+", "", cmd_lower).strip()
+            if not q:
+                _speak("Who should I look up, Boss? Give me a name.")
+            else:
+                _speak(_gservices.search_contacts(q))
+            return True
+
+        # ── Drive ────────────────────────────────────────────────────────────
+        if _re.match(r"^(find on drive|drive|search drive|google drive)\b", cmd_lower):
+            q = _re.sub(r"^(find on drive|search drive|google drive|drive)\s+", "", cmd_lower).strip()
+            if not q:
+                _speak("What file should I look for on Drive, Boss?")
+            else:
+                _speak(_gservices.find_drive_file(q))
+            return True
+
+        # ── YouTube channel stats ─────────────────────────────────────────────
+        if cmd_lower in ("youtube channel", "my channel", "youtube stats", "channel stats"):
+            _speak(_gservices.youtube_channel())
+            return True
+
+        return False
+
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         # Report command execution to context bus for VERONICA ingestion
@@ -1088,6 +1166,12 @@ class JarvisEngine:
             self._record_turn(command, msg)
             return
         
+        # ── Google integrations (Gmail / Calendar / Contacts / Tasks / Docs /
+        #    Drive / YouTube). Deterministic prefixes; the facade returns a
+        #    speakable string and never raises on auth/network failure. ──────
+        if self._handle_google_command(command, cmd_lower):
+            return
+
         # # NEW: Track command frequency (behavior tracking)
         BehaviorTracker.track_command(self.memory, command)
         
