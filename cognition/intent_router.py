@@ -108,7 +108,12 @@ class IntentRouter:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0,
-                timeout=10,
+                # 20s, not 10s: the default NVIDIA model is a 550B MoE whose
+                # time-to-first-token routinely exceeds 10s, so a tight timeout
+                # made every command waste the full window before failing over
+                # to Groq. 20s lets NVIDIA answer when it is healthy while
+                # still bounding the worst case before failover.
+                timeout=20,
             )
 
             if res_json is not None:

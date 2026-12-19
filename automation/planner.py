@@ -34,13 +34,24 @@ class ActionPlanner:
     def mark_started(self, workflow: Workflow):
         """Records execution time for cooldown tracking."""
         self.last_executed[workflow.id] = time.time()
-        
+
         bus.publish(Event(
             event_type="workflow_started",
             payload={"workflow_id": workflow.id, "name": workflow.name},
             priority=EventPriority.HIGH,
             source_agent="automation_engine"
         ))
+
+    def mark_triggered(self, workflow: Workflow):
+        """
+        Records the trigger time WITHOUT emitting a workflow_started event.
+
+        Used when a workflow is matched and halted at the confirmation gate
+        (or otherwise declines to run). The cooldown must still apply, or a
+        workflow that always halts would re-prompt on every matching event —
+        the trigger repeats forever because nothing ever recorded a timestamp.
+        """
+        self.last_executed[workflow.id] = time.time()
 
     def mark_completed(self, workflow: Workflow, success: bool, results: List[Dict[str, Any]]):
         """Emits completion events and execution traces."""

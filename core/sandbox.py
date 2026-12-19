@@ -633,15 +633,26 @@ class SecureExecutionSandbox:
                 app_name = params.get("app", "")
                 if not app_name:
                     return False
-                
+
                 # Enforce context-aware path sandboxing before launching local executables!
                 if not cls.is_safe_path(app_name, policy=cls.OPEN_APP_POLICY):
                     raise SecurityPolicyError(f"Application path or name '{app_name}' violates sandbox constraints.")
-                
-                # Safe execution strictly using parameter lists: no shell generation!
+
+                # Delegate to the proven unified opener instead of a raw
+                # `cmd /c start <name>`. A bare friendly name like "chrome" is
+                # not a launchable command — the old path failed for every
+                # app that isn't literally on PATH. SystemActions.open_app
+                # resolves friendly names → real executables (cache, priority
+                # paths, PATH scan, WINDOWS_APPS) and enforces the same
+                # OPEN_APP_POLICY before launching, so behaviour stays sandboxed.
                 log.info(f"Sandbox: Executing safe open app dispatcher for: {app_name}")
-                subprocess.Popen(["cmd.exe", "/c", "start", app_name], shell=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True
+                try:
+                    from execution.system_actions import SystemActions
+                    SystemActions.open_app(app_name, want_app=True)
+                    return True
+                except Exception as exc:
+                    log.error(f"Sandbox: open_app delegation failed: {exc}")
+                    return False
 
             elif action_type == "close_app":
                 app_name = params.get("app", "")

@@ -71,6 +71,10 @@ class AutomationManager:
                 # human confirms; no interactive confirmation channel exists yet,
                 # so we must NOT auto-run workflows that require confirmation.
                 logger.info(f"Workflow '{workflow.id}' requires manual confirmation - pending.")
+                # Record the trigger so the workflow cooldown applies. Without
+                # this, a workflow that always halts here never records a
+                # timestamp and re-prompts on every matching event forever.
+                self.planner.mark_triggered(workflow)
                 bus.publish(Event(
                     event_type="automation_confirmation_requested",
                     payload={"workflow_id": workflow.id, "name": workflow.name, "description": workflow.description},
