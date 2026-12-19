@@ -88,11 +88,6 @@ class IntentRouter:
                 logging.warning(f"Rate Limiter: {msg}")
                 return IntentRouter._ollama_fallback(text, is_intent=True)
 
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key:
-            logging.error("AI API Key missing in .env")
-            return {"type": "fallback", "confidence": 0}
-
         from core.prompt_registry import PromptRegistry
         registry = PromptRegistry()
         prompt_meta = registry.get_prompt_meta("intent_router_prompt")
@@ -102,26 +97,21 @@ class IntentRouter:
             {"text": text},
             fallback_template="Analyze input: {text}"
         )
-        
+
         try:
-            # # UPDATED: Dynamic AI Routing
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json"
-            }
-            payload = {
-                "model": model,
-                "messages": [
+            # Multi-provider routing: NVIDIA (default) → Groq → xAI, with
+            # automatic failover on rate limits / quota / outages.
+            from core.ai_providers import chat_completion
+            res_json = chat_completion(
+                messages=[
                     {"role": "system", "content": system_message},
                     {"role": "user", "content": prompt}
                 ],
-                "temperature": 0
-            }
-            
-            response = CentralHTTPService.post(endpoint, headers=headers, json=payload, timeout=10)
-            
-            if response.status_code == 200:
-                res_json = response.json()
+                temperature=0,
+                timeout=10,
+            )
+
+            if res_json is not None:
                 # Record usage
                 if global_limiter:
                     usage = res_json.get("usage", {})
@@ -133,11 +123,9 @@ class IntentRouter:
                 end = result.rfind("}") + 1
                 if start != -1 and end != 0:
                     return json.loads(result[start:end])
-            elif response.status_code == 429:
-                return IntentRouter._ollama_fallback(text, is_intent=True)
             else:
-                logging.error(f"AI API Error ({response.status_code}): {response.text}")
+                return IntentRouter._ollama_fallback(text, is_intent=True)
         except Exception as e:
             logging.debug(f"AI routing failed: {e}")
-            
+
         return {"type": "fallback", "confidence": 0}
