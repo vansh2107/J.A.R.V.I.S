@@ -248,12 +248,39 @@ class IgnoreTracker:
     _IGNORE_THRESHOLD = 3    # after 3 ignores, halve frequency
     _MAX_IGNORE_MULT  = 8.0  # max multiplier on cooldown (8x = very rare)
 
+    # Persisted under the project's logs dir so learning survives restarts.
+    _STORE_PATH = "logs/proactive_learning.json"
+
     def __init__(self):
         self._ignore_counts: Dict[str, int] = defaultdict(int)
         self._accept_counts: Dict[str, int] = defaultdict(int)
         self._last_suggestion: Optional[str] = None
         self._last_suggestion_time: float = 0.0
         self._lock = threading.Lock()
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            import json, os
+            if os.path.exists(self._STORE_PATH):
+                with open(self._STORE_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self._ignore_counts.update(data.get("ignore", {}))
+                self._accept_counts.update(data.get("accept", {}))
+        except Exception as exc:
+            logging.debug(f"IgnoreTracker: load failed: {exc}")
+
+    def _save(self) -> None:
+        try:
+            import json, os
+            os.makedirs(os.path.dirname(self._STORE_PATH), exist_ok=True)
+            with open(self._STORE_PATH, "w", encoding="utf-8") as f:
+                json.dump({
+                    "ignore": dict(self._ignore_counts),
+                    "accept": dict(self._accept_counts),
+                }, f)
+        except Exception as exc:
+            logging.debug(f"IgnoreTracker: save failed: {exc}")
 
     def record_suggestion(self, suggestion_key: str) -> None:
         with self._lock:
@@ -271,6 +298,8 @@ class IgnoreTracker:
                 # No related command — ignored
                 self._ignore_counts[self._last_suggestion] += 1
                 self._last_suggestion = None
+        # Persist outside the lock (best-effort; a disk hiccup must not break us).
+        self._save()
 
     def get_cooldown_multiplier(self, suggestion_key: str) -> float:
         """Return cooldown multiplier based on ignore history. 1.0 = normal."""
@@ -392,6 +421,12 @@ class ProactiveScheduler:
         "predicted_workflow":   86400.0,  # 24h between time-based predictions
         "companion_app":        1800.0,   # 30min between companion hints
         "companion_chat":       60.0,     # >=60s between talking-buddy lines
+        "calendar_event":       900.0,    # per-event dedupe is primary; this bounds repeats
+        "email_alert":          1800.0,   # 30min between mail triage pings
+        "task_due":             3600.0,   # 1h between task nudges
+        "disk_space":           21600.0,  # 6h between disk warnings
+        "rain_warning":         21600.0,  # 6h between rain warnings
+        "deferred_flush":       300.0,    # min gap between batched-alert flushes
     }
 
     def __init__(self, jarvis_say_fn: Callable, memory=None):
@@ -410,6 +445,13 @@ class ProactiveScheduler:
         self._mode_lock   = threading.Lock()
         self._last_chat_context: str = ""   # avoids repeating the same prompt
         self._chat_recent: deque = deque(maxlen=8)  # recent companion lines
+
+        # Anticipation state: dedupe sets so each event/mail/task is announced once.
+        self._announced_events: deque = deque(maxlen=50)
+        self._announced_mail: deque = deque(maxlen=200)
+        self._announced_tasks: deque = deque(maxlen=200)
+        # Medium-priority alerts deferred while the user is in deep focus.
+        self._deferred: deque = deque(maxlen=20)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -582,7 +624,13 @@ class ProactiveScheduler:
                 Priority.MEDIUM
             )
 
-        # 5. Talking-buddy companion chatter — only when in proactive mode,
+        # 5. Anticipation (calendar / mail / tasks / disk / weather). Each
+        #    source is pull-throttled independently so the 10s tick never
+        #    hammers a remote API; the dedupe sets ensure one announcement per
+        #    event / message / task.
+        self._tick_anticipation(snap)
+
+        # 6. Talking-buddy companion chatter — only when in proactive mode,
         #    nothing more urgent fired this tick, and the user is free to chat.
         fired_this_tick = (
             (time.time() - self._last_fired.get("break_reminder", 0.0)) < 2.0
@@ -590,9 +638,145 @@ class ProactiveScheduler:
             or (time.time() - self._last_fired.get("system_ram", 0.0)) < 2.0
             or (time.time() - self._last_fired.get("late_night", 0.0)) < 2.0
             or (time.time() - self._last_fired.get("music_suggestion", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("calendar_event", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("email_alert", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("task_due", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("disk_space", 0.0)) < 2.0
+            or (time.time() - self._last_fired.get("rain_warning", 0.0)) < 2.0
         )
         if self.get_mode() == Mode.PROACTIVE and not fired_this_tick:
             self._maybe_companion_chat(snap)
+
+        # 7. Flush any medium alerts deferred during deep focus, once focus ends.
+        self._flush_deferred()
+
+    # ── Anticipation ──────────────────────────────────────────────────────
+
+    # How often each source is actually queried (seconds). Separate from the
+    # speech cooldowns above: this throttles the *pull*, not the *speak*.
+    _PULL_INTERVALS: Dict[str, float] = {
+        "calendar": 60.0,     # cheap, and timing matters
+        "mail":     300.0,    # 5 min
+        "tasks":    600.0,    # 10 min
+        "disk":     600.0,
+        "weather":  3600.0,   # hourly
+    }
+
+    def _pull_due(self, key: str) -> bool:
+        """True if `key`'s source may be queried now, and mark it pulled."""
+        now = time.time()
+        last = self._last_fired.get(f"pull_{key}", 0.0)
+        if now - last < self._PULL_INTERVALS.get(key, 600.0):
+            return False
+        self._last_fired[f"pull_{key}"] = now
+        return True
+
+    def _tick_anticipation(self, snap) -> None:
+        """Pull anticipation sources (throttled) and speak what's newly relevant."""
+        try:
+            from modules import anticipation
+        except Exception:
+            return
+
+        # Calendar events starting within 15 minutes (once per event).
+        if self._pull_due("calendar"):
+            nxt = anticipation.next_event_soon(within_minutes=15)
+            if nxt:
+                ev_id, summary, mins = nxt
+                if ev_id not in self._announced_events:
+                    self._announced_events.append(ev_id)
+                    when = "now" if mins <= 0 else (f"in {mins} minute{'s' if mins != 1 else ''}")
+                    self._fire(
+                        "calendar_event",
+                        f"Heads up, Boss: '{summary}' starts {when}.",
+                        Priority.HIGH,
+                    )
+
+        # New unread mail (announce only the newest few, once each).
+        if self._pull_due("mail"):
+            msgs = anticipation.new_important_mail(max_results=10)
+            fresh = [m for m in msgs if m.get("id") and m["id"] not in self._announced_mail]
+            if fresh and self._can_fire("email_alert"):
+                for m in fresh:
+                    self._announced_mail.append(m["id"])
+                newest = fresh[0]
+                sender = (newest.get("from", "") or "someone").split("<")[0].strip()
+                count = len(fresh)
+                noun = "new email" if count == 1 else f"{count} new emails"
+                self._fire(
+                    "email_alert",
+                    f"You have {noun}, Boss. Latest from {sender}: {newest.get('subject', '(no subject)')}",
+                    Priority.MEDIUM,
+                )
+
+        # Tasks due today or overdue (once per task).
+        if self._pull_due("tasks"):
+            due = anticipation.tasks_due_today()
+            fresh = [t for t in due if t.get("id") and t["id"] not in self._announced_tasks]
+            if fresh:
+                for t in fresh:
+                    self._announced_tasks.append(t["id"])
+                titles = ", ".join(t["title"] for t in fresh[:3])
+                more = "" if len(fresh) <= 3 else f" (+{len(fresh)-3} more)"
+                self._fire(
+                    "task_due",
+                    f"You have {len(fresh)} task{'s' if len(fresh) != 1 else ''} due, Boss: {titles}{more}.",
+                    Priority.MEDIUM,
+                )
+
+        # Low disk space.
+        if self._pull_due("disk"):
+            low = anticipation.low_disk_space()
+            if low:
+                free_gb, drive = low
+                self._fire(
+                    "disk_space",
+                    f"Disk space is low on {drive}: only {free_gb} GB free, Boss.",
+                    Priority.HIGH,
+                )
+
+        # Rain in the configured city.
+        if self._pull_due("weather"):
+            rain = anticipation.rain_expected()
+            if rain:
+                self._fire("rain_warning", rain, Priority.LOW)
+
+    # ── Focus batching ────────────────────────────────────────────────────
+
+    def _maybe_defer(self, key: str, message: str, priority: int) -> bool:
+        """If the user is in deep focus and this is a medium-priority alert,
+        stash it for later instead of interrupting. Returns True if deferred."""
+        if priority == Priority.MEDIUM and self._attention.get_state() == AttentionState.FOCUSED:
+            self._deferred.append((key, message, priority))
+            logging.debug(f"ProactiveIntelligence: deferred [{key}] during focus")
+            return True
+        return False
+
+    def _flush_deferred(self) -> None:
+        """Re-emit deferred alerts once the user leaves deep focus."""
+        if not self._deferred:
+            return
+        if self._attention.get_state() == AttentionState.FOCUSED:
+            return
+        if not self._can_fire("deferred_flush"):
+            return
+        pending = list(self._deferred)
+        self._deferred.clear()
+        if not pending:
+            return
+        self._last_fired["deferred_flush"] = time.time()
+        # Summarize rather than firing each one back-to-back. The alerts were
+        # originally blocked by the focus gate, so re-firing them through _fire
+        # would just hit the same gate again if the user re-enters focus; here we
+        # speak the summary directly once focus has ended.
+        if len(pending) == 1:
+            _key, message, _priority = pending[0]
+            summary = message
+        else:
+            summary = (f"While you were focused: {pending[0][1]} "
+                       f"(and {len(pending) - 1} more.)")
+        self._say(summary, "")
+        self._ignore.record_suggestion("deferred_flush")
 
     # ── Talking-buddy companion ───────────────────────────────────────────
 
@@ -741,7 +925,15 @@ class ProactiveScheduler:
         if not self._can_fire(key):
             return
         if not bypass_attention and not self._attention.allows(priority):
-            logging.debug(f"ProactiveIntelligence: suppressed [{key}] — attention={self._attention.get_state()}")
+            # Deep-focus protection: a medium alert blocked ONLY because the user
+            # is heads-down gets stashed and replayed later instead of lost.
+            # (Higher-priority alerts blocked here are still simply dropped, and
+            # companion chatter bypasses the gate entirely.)
+            if not (self._attention.get_state() == AttentionState.FOCUSED
+                    and priority == Priority.MEDIUM
+                    and self._maybe_defer(key, message, priority)):
+                logging.debug(f"ProactiveIntelligence: suppressed [{key}] — attention={self._attention.get_state()}")
+                return
             return
 
         self._last_fired[key] = time.time()
