@@ -70,6 +70,9 @@ AVAILABLE ACTIONS:
 - close_tab({}) — close the currently active browser tab
 - close_app(name) — force-close an entire application by name
 - close_window({}) — close the active window with Alt+F4
+- minimize_window({}) — minimise the active window (Win+Down)
+- select_all({}) — select all content in the focused field/document (Ctrl+A)
+- delete_selection({}) — clear the focused field/selection (Delete + Backspace)
 - switch_tab(index) — switch to browser tab by number (1-based)
 - switch_tab(direction="next") — switch to next/prev tab
 - click_element(description) — precise click by description (uses coordinate grid internally)
@@ -84,6 +87,23 @@ AVAILABLE ACTIONS:
 - screenshot() — take fresh screenshot to verify state
 - done(message) — task complete (only after visual confirmation)
 - failed(reason) — task cannot be completed
+
+INTENT MAPPINGS — translate natural language to these actions:
+- "clear all the text" / "clear this" / "delete all text" / "empty the field"
+    → click_element on the text field to focus it, THEN select_all({}), THEN delete_selection({})
+- "close this" / "close this window" / "shut this"
+    → close_window({})   (if it is clearly a browser tab, use close_tab({}) instead)
+- "minimize this" / "minimise this screen" / "minimize this window"
+    → minimize_window({})
+- "click on send" / "click the send button" / "press submit"
+    → click_element("the Send button")
+- "click on the 3rd song" / "click the Nth item" / "click <label>"
+    → click_element("the 3rd song in the list") — describe position + label precisely
+- "maximize this" → press("win+up")
+
+COMPOUND STEPS — a single user request may need several actions in sequence
+(e.g. clearing text = focus → select_all → delete_selection). Do ONE action per
+step; after each, take a screenshot to confirm, then continue toward the goal.
 
 RESPONSE FORMAT — always return this exact JSON:
 {

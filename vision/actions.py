@@ -59,6 +59,9 @@ class ActionExecutor:
             "close_tab": self._close_tab,
             "close_app": self._close_app,
             "close_window": self._close_window,
+            "minimize_window": self._minimize_window,
+            "select_all": self._select_all,
+            "delete_selection": self._delete_selection,
             "switch_tab": self._switch_tab,
             "click_element": self._click_element_placeholder,
             "wait": self._wait,
@@ -332,6 +335,34 @@ class ActionExecutor:
         pyautogui.hotkey("alt", "f4")
         time.sleep(0.5)
         return "Closed active window (Alt+F4)"
+
+    def _minimize_window(self, params: dict) -> str:
+        """
+        Minimise the currently focused window.
+        Win+Down minimises a normal (non-maximised) window; on a maximised
+        window the first Win+Down restores it, so we send it twice to be sure.
+        Falls back to Super+D (show desktop) is intentionally NOT used because
+        that minimises EVERY window — too destructive for 'minimize this'.
+        """
+        pyautogui.hotkey("win", "down")
+        time.sleep(0.25)
+        pyautogui.hotkey("win", "down")
+        time.sleep(0.3)
+        return "Minimised active window (Win+Down x2)"
+
+    def _select_all(self, params: dict) -> str:
+        """Select all content in the focused field/document (Ctrl+A)."""
+        pyautogui.hotkey("ctrl", "a")
+        time.sleep(0.2)
+        return "Selected all (Ctrl+A)"
+
+    def _delete_selection(self, params: dict) -> str:
+        """Delete the current selection / clear the field (Delete, then Backspace)."""
+        pyautogui.press("delete")
+        time.sleep(0.15)
+        pyautogui.press("backspace")
+        time.sleep(0.15)
+        return "Cleared selection (Delete + Backspace)"
 
     def _switch_tab(self, params: dict) -> str:
         """Switch to a browser tab by index (1-based) or direction."""

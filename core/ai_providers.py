@@ -198,3 +198,79 @@ def chat_completion(
 
     log.error("All AI providers failed. Last error: %s", last_error)
     return None
+
+
+# ── Vision health probe ───────────────────────────────────────────────────
+# A tiny 1x1 image used to check whether ANY configured provider can actually
+# serve a vision request. Cached for _VISION_PROBE_TTL seconds so we don't
+# ping the endpoint on every single vision command.
+_VISION_PROBE_IMAGE = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4"
+    "2mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+_VISION_PROBE_TTL = 120.0  # seconds
+_vision_probe_result: Optional[bool] = None
+_vision_probe_ts: float = 0.0
+_vision_probe_lock = threading.Lock()
+
+
+def vision_available(probe: bool = True) -> bool:
+    """
+    Return True if at least one configured provider can serve a vision request.
+
+    With probe=True (default) this makes one tiny real vision call (cached for
+    _VISION_PROBE_TTL seconds) so a provider-side outage is detected honestly.
+    With probe=False it only checks that keys are configured (no network call).
+
+    Callers that cannot tolerate a false "available" (the vision agent) should
+    use probe=True; the result is cached so the cost is paid at most once per
+    two minutes.
+    """
+    global _vision_probe_result, _vision_probe_ts
+
+    if not probe:
+        return bool(available_providers(vision=True))
+
+    now = __import__("time").time()
+    with _vision_probe_lock:
+        if (
+            _vision_probe_result is not None
+            and (now - _vision_probe_ts) < _VISION_PROBE_TTL
+        ):
+            return _vision_probe_result
+
+        candidates = available_providers(vision=True)
+        if not candidates:
+            _vision_probe_result = False
+            _vision_probe_ts = now
+            return False
+
+        ok = False
+        try:
+            resp = chat_completion(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{_VISION_PROBE_IMAGE}"},
+                            },
+                            {"type": "text", "text": "Reply with the single word: ok"},
+                        ],
+                    }
+                ],
+                max_tokens=10,
+                timeout=15.0,
+                vision=True,
+            )
+            ok = resp is not None
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("vision probe errored: %s", exc)
+            ok = False
+
+        _vision_probe_result = ok
+        _vision_probe_ts = now
+        if not ok:
+            log.warning("No vision-capable provider responded to the health probe")
+        return ok
