@@ -265,6 +265,9 @@ that can be exercised without a Windows desktop session:
 - **`tests/test_sandbox_url.py`** — the browser launch validator: shell
   metacharacters, blocked protocols, encoded payloads, and the ordinary URLs
   that must keep working.
+- **`tests/test_sandbox_play_song.py`** — the sandbox `play_song` routing:
+  the `platform` parameter survives compilation and reaches the media layer
+  for both Spotify and YouTube, and an empty song is refused.
 - **`tests/test_dialogue_state.py`** — conversation history bounds, entity
   carry-forward, the task stack, and thread safety.
 - **`tests/test_prompt_registry.py`** — template interpolation, the missing
@@ -320,21 +323,27 @@ Being specific about the gaps:
 
 - **Windows-only.** Linux and macOS are not supported, and the test suite
   covers only the platform-independent modules.
-- **The test suite is partial.** 83 tests cover the event bus, topic
-  vocabulary, URL validation, dialogue state, and the prompt registry. The
-  perception, automation, and FRIDAY subsystems are not covered.
+- **The test suite is partial.** 89 tests cover the event bus, topic
+  vocabulary, URL validation, the sandbox `play_song` routing, dialogue state,
+  and the prompt registry. The perception, automation, and FRIDAY subsystems
+  are not covered.
 - **The legacy codebase is large and uneven.** Around 220 Python files span
   many subsystems, and the lint job deliberately covers only the modules that
   carry tests. Bringing the rest up to standard is real work that has not
   been done.
-- **`play_song` ignores its `platform` parameter.** Every request resolves
-  against YouTube, even when `spotify` is requested. This is a known gap,
-  marked in the code.
 - **It is not hardened for unattended use.** The security model documents that
   J.A.R.V.I.S. does not provide a secure sandbox and is intended for trusted
   local repositories and trusted networks.
 - **FRIDAY requires a shared secret over LAN.** The bridge is not designed
   for exposure beyond a trusted local network.
+
+### Fixed since the last revision
+
+- **`play_song` now honours its `platform` parameter.** The secure-sandbox
+  handler previously resolved every request against YouTube; it now routes
+  Spotify requests to Spotify and everything else to YouTube, delegating to the
+  same media routine as the deterministic `play ...` command path. Covered by
+  `tests/test_sandbox_play_song.py`.
 
 ---
 

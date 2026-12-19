@@ -656,19 +656,27 @@ class SecureExecutionSandbox:
             elif action_type == "play_song":
                 song = params.get("song", "")
                 browser = params.get("browser", "chrome")
-                # NOTE: the "platform" parameter is accepted but not yet acted
-                # on — every request resolves against YouTube. Supporting
-                # Spotify here is future work, not a silent behaviour change.
+                # The "platform" parameter is honoured here: spotify requests
+                # resolve against Spotify, everything else against YouTube.
+                # Delegation to MediaSearcher keeps this path consistent with
+                # the deterministic "play ..." command path (action_executor),
+                # which already handles both platforms via the same routine.
+                platform = params.get("platform", "") or "youtube"
+                if not song:
+                    return False
 
-                # Sanitize search queries and construct whitelisted browser URL
-                search_query = f"{song} official audio"
-                encoded_query = search_query.replace(" ", "+")
-                target_url = f"https://www.youtube.com/results?search_query={encoded_query}"
-                
-                # Execute shell-less browser start
-                log.info(f"Sandbox: Launching browser '{browser}' safely to play: {song}")
-                subprocess.Popen([browser, target_url], shell=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True
+                log.info(
+                    f"Sandbox: Playing '{song}' on {platform} via browser '{browser}'"
+                )
+                try:
+                    from execution.media_search import MediaSearcher
+                    MediaSearcher.play_song(
+                        song, platform=platform, browser_exec=browser
+                    )
+                    return True
+                except Exception as exc:
+                    log.error(f"Sandbox: play_song delegation failed: {exc}")
+                    return False
 
             elif action_type == "system_action":
                 action = params.get("action", "")
