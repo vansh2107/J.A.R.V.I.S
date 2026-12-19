@@ -34,7 +34,10 @@ class DesktopCollector(BaseCollector):
         })
 
         if app_name != self._last_app:
-            bus.publish(EnvTopics.APP_CHANGED, {"from": self._last_app, "to": app_name})
+            payload = {"from": self._last_app, "to": app_name, "app_name": app_name}
+            bus.publish(EnvTopics.APP_CHANGED, payload)
+            # Canonical core topic for core/dashboard subscribers ("app_opened")
+            bus.publish("app_opened", payload)
             self._last_app = app_name
 
         if title != self._last_title:

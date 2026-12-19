@@ -29,3 +29,12 @@ class SystemMetricsCollector(BaseCollector):
                 "cpu": cpu,
                 "ram": ram
             })
+
+        # Canonical low-battery event (automation workflows, jarvis alerts).
+        # Payload carries the same keys consumers condition on.
+        if not metrics["charging"] and metrics["battery"] < 20:
+            bus.publish("battery_low", {
+                "battery": metrics["battery"],
+                "is_charging": False,
+                "percent": metrics["battery"],
+            })

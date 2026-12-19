@@ -60,16 +60,20 @@ class ExecutionEngine:
                 cmd = step.payload.get("command")
                 if not cmd:
                     return False, "No command specified"
-                    
-                # We emit a synthetic event that the central JARVIS listener or ActionExecutor handles
+
+                # Run the command through the central ActionExecutor, which
+                # applies URL/path validation and the SecureExecutionSandbox.
+                # Imported lazily: action_executor imports jarvis at call time.
+                from execution.action_executor import ActionExecutor
+                ActionExecutor.execute("automation", cmd)
                 bus.publish(Event(
-                    event_type="execute_system_command",
+                    event_type="automation_command_executed",
                     payload={"command": cmd},
-                    priority=EventPriority.HIGH,
+                    priority=EventPriority.MEDIUM,
                     source_agent="automation_engine"
                 ))
-                return True, f"Dispatched command: {cmd}"
-                
+                return True, f"Executed command: {cmd}"
+
             elif step.action_type == "state_change":
                 # Used for modifying internal states (e.g. pausing notifications)
                 state_key = step.payload.get("state")
@@ -80,20 +84,27 @@ class ExecutionEngine:
                     source_agent="automation_engine"
                 ))
                 return True, f"Requested state change: {state_key}"
-                
+
             elif step.action_type == "jarvis_say":
-                # Triggers voice feedback proactively
+                # Trigger voice feedback proactively.
                 text = step.payload.get("text")
+                if not text:
+                    return False, "No speech text specified"
+                try:
+                    import jarvis as _jarvis
+                    _jarvis.speak(str(text))
+                except Exception as speak_err:
+                    logger.warning(f"Speech step failed: {speak_err}")
                 bus.publish(Event(
                     event_type="request_speech",
                     payload={"text": text},
-                    priority=EventPriority.HIGH,
+                    priority=EventPriority.MEDIUM,
                     source_agent="automation_engine"
                 ))
                 return True, "Speech dispatched"
-                
+
             else:
                 return False, f"Unknown action_type: {step.action_type}"
-                
+
         except Exception as e:
             return False, f"Execution exception: {str(e)}"

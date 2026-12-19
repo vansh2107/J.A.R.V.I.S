@@ -58,4 +58,10 @@ class PresenceEngine:
                 self.presence = "idle"
 
         if self.presence != old_presence:
-            bus.publish(EnvTopics.PRESENCE_CHANGED, {"from": old_presence, "to": self.presence})
+            # Dual publish: "presence_changed" is the canonical core topic
+            # (core subscribers, dashboard, operational memory); the dotted
+            # "env.*" topic keeps in-subsystem consumers on EnvTopics working.
+            payload = {"from": old_presence, "to": self.presence,
+                       "new_state": self.presence, "device": "desktop"}
+            bus.publish("presence_changed", payload)
+            bus.publish(EnvTopics.PRESENCE_CHANGED, payload)

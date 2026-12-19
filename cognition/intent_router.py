@@ -78,7 +78,8 @@ class IntentRouter:
     def route(text: str) -> Dict:
         """Sends input to AI and returns a structured JSON response with query detection."""
         # Use global rate limiter if available
-        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        from trust.rate_limiter import get_rate_limiter
+        global_limiter = get_rate_limiter()
         if global_limiter:
             # Rough estimation: 1 word ~ 1.3 tokens
             estimated = int(len(text.split()) * 1.5) + 300 # + system prompt

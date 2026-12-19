@@ -60,7 +60,8 @@ class ChatManager:
     def generate_ai_response(text: str, context: Optional[Dict] = None) -> str:
         """# NEW: Uses detected AI provider to generate a response."""
         from cognition.intent_router import IntentRouter
-        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        from trust.rate_limiter import get_rate_limiter
+        global_limiter = get_rate_limiter()
         if global_limiter:
             estimated = int(len(text.split()) * 1.5) + 100
             allowed, msg = global_limiter.check_limit(estimated)

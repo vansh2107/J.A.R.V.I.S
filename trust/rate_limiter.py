@@ -21,6 +21,20 @@ import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
 
+# Process-wide registry so all consumers (intent_router, search_api, chat_manager)
+# resolve the same instance that was created in jarvis.py at startup.
+_ACTIVE_RATE_LIMITER: Optional["RateLimiter"] = None
+
+
+def set_rate_limiter(limiter: Optional["RateLimiter"]) -> None:
+    global _ACTIVE_RATE_LIMITER
+    _ACTIVE_RATE_LIMITER = limiter
+
+
+def get_rate_limiter() -> Optional["RateLimiter"]:
+    return _ACTIVE_RATE_LIMITER
+
+
 class RateLimiter:
     """Tracks and enforces Groq Free Plan limits (RPM-30, RPD-1k, TPM-12k, TPD-100k)."""
     

@@ -58,6 +58,7 @@ Logs/event_history.jsonl
 Logs/operational_memory.db
 Logs/veronica.db
 Logs/veronica.db-journal
+Logs/continuity_state.json
 Logs/test_reports/
 
 # ── JARVIS screenshots ────────────────────────────────────────────────────────

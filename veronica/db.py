@@ -209,24 +209,29 @@ class VeronicaDatabase(IDatabase):
         return await asyncio.to_thread(run)
 
     async def _fetch_all_sqlite(self, query: str, params: Optional[Union[dict, tuple]] = None) -> List[Dict[str, Any]]:
-        def run():
-            cursor = self._sqlite_conn.cursor()
-            p = params if params is not None else {}
-            cursor.execute(query, p)
-            rows = cursor.fetchall()
-            return [dict(row) for row in rows]
+        # Serialize on the write lock: all sqlite operations share a single
+        # connection (check_same_thread=False), so concurrent reads and writes
+        # from executor threads would otherwise interleave on that connection.
+        async with self._write_lock:
+            def run():
+                cursor = self._sqlite_conn.cursor()
+                p = params if params is not None else {}
+                cursor.execute(query, p)
+                rows = cursor.fetchall()
+                return [dict(row) for row in rows]
 
-        return await asyncio.to_thread(run)
+            return await asyncio.to_thread(run)
 
     async def _fetch_one_sqlite(self, query: str, params: Optional[Union[dict, tuple]] = None) -> Optional[Dict[str, Any]]:
-        def run():
-            cursor = self._sqlite_conn.cursor()
-            p = params if params is not None else {}
-            cursor.execute(query, p)
-            row = cursor.fetchone()
-            return dict(row) if row is not None else None
+        async with self._write_lock:  # single shared connection — see _fetch_all_sqlite
+            def run():
+                cursor = self._sqlite_conn.cursor()
+                p = params if params is not None else {}
+                cursor.execute(query, p)
+                row = cursor.fetchone()
+                return dict(row) if row is not None else None
 
-        return await asyncio.to_thread(run)
+            return await asyncio.to_thread(run)
 
     # --- PostgreSQL (asyncpg) Driver Wrappers ---
     def _convert_pg_params(self, query: str, params: Optional[Union[dict, tuple]]) -> tuple[str, list]:

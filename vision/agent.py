@@ -109,6 +109,11 @@ class VisionAgent:
         self.log("Screen monitor started (1 capture/sec)")
         self.monitor.wait_for_first_capture(timeout=3)
 
+    def stop(self):
+        """Stop the screen monitor so it stops capturing the screen."""
+        self.monitor.stop()
+        self.log("Screen monitor stopped")
+
     # ------------------------------------------------------------------ #
     #  Logging                                                             #
     # ------------------------------------------------------------------ #

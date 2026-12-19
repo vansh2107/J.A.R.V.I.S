@@ -45,6 +45,13 @@ class SystemActions:
 
     @staticmethod
     def open_url(url: str, browser_name: str = None, force_new: bool = False):
+        # Sandbox parity with execution/system_actions.py: never open an
+        # unvalidated URL even from this legacy module.
+        from core.sandbox import SecureExecutionSandbox
+        if not SecureExecutionSandbox.is_safe_path(url, SecureExecutionSandbox.URL_EXECUTION_POLICY):
+            import logging
+            logging.error(f"modules.system.open_url: blocked unsafe URL {url!r}")
+            return
         if browser_name and browser_name in SystemActions.BROWSERS:
             path = SystemActions._find_local_path(SystemActions.BROWSERS[browser_name])
             if path:

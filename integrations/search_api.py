@@ -266,7 +266,8 @@ class SearchManager:
     @staticmethod
     def generate_search_response(query: str, context: str) -> str:
         """Generate AI response with search context."""
-        global_limiter = getattr(sys.modules[__name__], 'rate_limiter', None)
+        from trust.rate_limiter import get_rate_limiter
+        global_limiter = get_rate_limiter()
         if global_limiter:
             estimated = int(len(query.split()) * 1.5) + int(len(context.split()) * 1.5) + 200
             allowed, msg = global_limiter.check_limit(estimated)

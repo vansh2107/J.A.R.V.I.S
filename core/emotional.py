@@ -34,7 +34,8 @@ class EmotionalIntelligence:
         self._analyze_frustration()
 
     def _on_user_command(self, event):
-        text = event.payload.get("input", "").lower()
+        text = event.payload.get("input") or event.payload.get("command") or ""
+        text = str(text).lower()
         self._command_history.append({"text": text, "time": time.time()})
         
         # Trim history

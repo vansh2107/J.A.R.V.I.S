@@ -40,57 +40,62 @@ class FileOpener:
     # Populated once at startup
     _cache: Dict[str, List[Tuple[str, float]]] = {}  # filename_lower → [(full_path, mtime), ...]
     _built = False
+    _scanning = False
     
     @classmethod
     def build(cls):
         """Scan user directories and drives in background thread."""
-        if cls._built:
+        if cls._built or cls._scanning:
             return
+        cls._scanning = True
         
         def _scan():
-            logging.debug("FileOpener: scanning user directories and drives...")
+            try:
+                logging.debug("FileOpener: scanning user directories and drives...")
             
-            # Scan user directories
-            user_dirs = [
-                os.path.expandvars(r"%USERPROFILE%\Desktop"),
-                os.path.expandvars(r"%USERPROFILE%\Documents"),
-                os.path.expandvars(r"%USERPROFILE%\Downloads"),
-                os.path.expandvars(r"%USERPROFILE%\Pictures"),
-                os.path.expandvars(r"%USERPROFILE%\Videos"),
-                os.path.expandvars(r"%USERPROFILE%\Music"),
-                os.path.expandvars(r"%USERPROFILE%"),
-            ]
+                # Scan user directories
+                user_dirs = [
+                    os.path.expandvars(r"%USERPROFILE%\Desktop"),
+                    os.path.expandvars(r"%USERPROFILE%\Documents"),
+                    os.path.expandvars(r"%USERPROFILE%\Downloads"),
+                    os.path.expandvars(r"%USERPROFILE%\Pictures"),
+                    os.path.expandvars(r"%USERPROFILE%\Videos"),
+                    os.path.expandvars(r"%USERPROFILE%\Music"),
+                    os.path.expandvars(r"%USERPROFILE%"),
+                ]
             
-            found = 0
-            for base_dir in user_dirs:
-                if not os.path.isdir(base_dir):
-                    continue
-                found += cls._scan_directory(base_dir, max_depth=5)
-            
-            # Scan all available drives (C:, D:, E:, etc.) - root level only
-            import string
-            for drive_letter in string.ascii_uppercase:
-                drive = f"{drive_letter}:\\"
-                if os.path.exists(drive):
-                    # Only scan root level of drives (not C:\Windows, etc.)
-                    try:
-                        for item in os.listdir(drive):
-                            item_path = os.path.join(drive, item)
-                            # Skip system directories
-                            if item.lower() in ("windows", "program files", "program files (x86)", 
-                                              "programdata", "$recycle.bin", "system volume information"):
-                                continue
-                            if item.startswith("$"):
-                                continue
-                            
-                            if os.path.isdir(item_path):
-                                # Scan user-created folders on drive root
-                                found += cls._scan_directory(item_path, max_depth=3)
-                    except (PermissionError, OSError):
+                found = 0
+                for base_dir in user_dirs:
+                    if not os.path.isdir(base_dir):
                         continue
+                    found += cls._scan_directory(base_dir, max_depth=5)
             
-            cls._built = True
-            logging.debug(f"FileOpener: indexed {found} files and folders.")
+                # Scan all available drives (C:, D:, E:, etc.) - root level only
+                import string
+                for drive_letter in string.ascii_uppercase:
+                    drive = f"{drive_letter}:\\"
+                    if os.path.exists(drive):
+                        # Only scan root level of drives (not C:\Windows, etc.)
+                        try:
+                            for item in os.listdir(drive):
+                                item_path = os.path.join(drive, item)
+                                # Skip system directories
+                                if item.lower() in ("windows", "program files", "program files (x86)", 
+                                                  "programdata", "$recycle.bin", "system volume information"):
+                                    continue
+                                if item.startswith("$"):
+                                    continue
+                            
+                                if os.path.isdir(item_path):
+                                    # Scan user-created folders on drive root
+                                    found += cls._scan_directory(item_path, max_depth=3)
+                        except (PermissionError, OSError):
+                            continue
+            
+                cls._built = True
+                logging.debug(f"FileOpener: indexed {found} files and folders.")
+            finally:
+                cls._scanning = False
         
         # Run in background thread
         threading.Thread(target=_scan, daemon=True).start()
