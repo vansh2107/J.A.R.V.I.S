@@ -1918,33 +1918,38 @@ class JarvisEngine:
         query_to_automate = None
 
         with LoadingAnimation():
-            ai_data = IntentRouter.route(command)
-
-            # Safety net: when the AI answers "chat"/"fallback" for input that is
-            # unambiguously a command ("read my emails", "pause the music"), or
-            # routes it to an intent the execution layer does not implement,
-            # reclassify it deterministically so it reaches execution instead
-            # of being answered as conversation.
             from cognition.command_intent import (
                 classify_command, is_actionable, is_executable,
             )
-            # Deterministic rescue runs BEFORE query automation. An exact,
-            # unambiguous command such as "search crex", "search youtube for
-            # X", or "open brave" must never be converted into an explanatory
-            # or live-data answer merely because the AI router called it a
-            # "query".
-            _rescued = classify_command(command)
-            if _rescued and is_executable(_rescued):
-                logging.debug(
-                    f"AI said {ai_data.get('type')}/{ai_data.get('intent')}; "
-                    f"rescued as {_rescued['intent']}"
-                )
-                ai_data = _rescued
-            elif not is_actionable(ai_data) or (
-                ai_data.get("type") == "command" and not is_executable(ai_data)
-            ):
-                if _rescued:
+            # Parse BEFORE the AI. When the deterministic classifier fully
+            # understands the command ("decrease the volume", "open brave"),
+            # the AI is never called: it used to see the text first and could
+            # answer with steps instead of the execution layer acting. The AI
+            # router is only for input the parser cannot classify.
+            _pre = classify_command(command)
+            if _pre and is_executable(_pre):
+                logging.debug(f"Pre-parsed as {_pre['intent']}; skipping AI router")
+                ai_data = _pre
+            else:
+                ai_data = IntentRouter.route(command)
+
+                # Safety net: when the AI answers "chat"/"fallback" for input
+                # that is unambiguously a command, or routes it to an intent
+                # the execution layer does not implement, reclassify it
+                # deterministically so it reaches execution instead of being
+                # answered as conversation.
+                _rescued = _pre
+                if _rescued and is_executable(_rescued):
+                    logging.debug(
+                        f"AI said {ai_data.get('type')}/{ai_data.get('intent')}; "
+                        f"rescued as {_rescued['intent']}"
+                    )
                     ai_data = _rescued
+                elif not is_actionable(ai_data) or (
+                    ai_data.get("type") == "command" and not is_executable(ai_data)
+                ):
+                    if _rescued:
+                        ai_data = _rescued
 
             # # NEW: Query Automation - Check if this is an information query
             if QueryAutomation.should_automate(ai_data):

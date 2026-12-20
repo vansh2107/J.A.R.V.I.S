@@ -32,7 +32,8 @@ _IMPERATIVE_VERBS = (
     "go to", "switch to", "stop", "prev", "volume", "raise", "lower", "reduce",
     "shut", "power", "silence", "focus", "minimize", "minimise", "maximize",
     "maximise", "restore", "type", "write", "press", "hit", "scroll", "tab",
-    "locate", "look", "window", "tabs", "desktop",
+    "locate", "look", "window", "tabs", "desktop", "turn", "bump", "crank",
+    "drop", "hit",
 )
 
 # A greeting or a question is conversation even if it contains a verb.
@@ -46,6 +47,30 @@ _POLITE_PREFIX = re.compile(
     r"^(?:(?:hey|hi|ok|okay)\s+jarvis[, ]+|jarvis[, ]+|please\s+|"
     r"(?:can|could|would|will)\s+you\s+(?:please\s+)?)+",
     re.I,
+)
+
+# Volume: "decrease the volume", "turn up the volume", "lower it", "volume 30".
+# Natural speech adds articles and synonyms the old anchored regex missed, so
+# "decrease the volume" fell through to the AI and got steps instead of action.
+# UP and DOWN are checked separately and DOWN is tried first: "turn it down"
+# must never be claimed by the UP pattern.
+_VOL_NOUN = r"(?:volume|sound|audio|it|music)"
+_VOL_UP_RE = re.compile(
+    rf"^(?:increase|raise|bump(?:\s+up)?|crank(?:\s+up)?)\s+(?:the\s+|my\s+)?{_VOL_NOUN}"
+    rf"(?:\s+(?:up|a\s+bit|a\s+little|please))?"
+    rf"|^turn\s+(?:the\s+|my\s+)?(?:up\s+)?{_VOL_NOUN}\s+up$"
+    rf"|^turn\s+up\s+(?:the\s+|my\s+)?{_VOL_NOUN}$"
+    rf"|^(?:volume|sound)\s+up$"
+)
+_VOL_DOWN_RE = re.compile(
+    rf"^(?:decrease|lower|reduce|drop|bump\s+down)\s+(?:the\s+|my\s+)?{_VOL_NOUN}"
+    rf"(?:\s+(?:down|a\s+bit|a\s+little|please))?"
+    rf"|^turn\s+(?:the\s+|my\s+)?(?:down\s+)?{_VOL_NOUN}\s+down$"
+    rf"|^turn\s+down\s+(?:the\s+|my\s+)?{_VOL_NOUN}$"
+    rf"|^(?:volume|sound)\s+down$"
+)
+_VOL_SET_RE = re.compile(
+    r"^(?:set\s+)?(?:the\s+)?(?:volume|sound|audio)\s*(?:to|=|at)?\s*(\d{1,3})\s*%?$"
 )
 
 _GOOGLE_PATTERNS = (
@@ -183,6 +208,20 @@ def classify_command(text: str) -> Optional[Dict]:
         action = _SYSTEM_VERB_ALIASES.get(phrase, "lock")
         return {"type": "command", "intent": "system_action",
                 "entities": {"action": action}, "confidence": 85}
+
+    # Natural volume phrasings first ("decrease the volume", "turn it up").
+    # DOWN before UP: "turn it down" must never be read as volume_up.
+    if _VOL_DOWN_RE.match(low):
+        return {"type": "command", "intent": "system_action",
+                "entities": {"action": "volume_down"}, "confidence": 85}
+    if _VOL_UP_RE.match(low):
+        return {"type": "command", "intent": "system_action",
+                "entities": {"action": "volume_up"}, "confidence": 85}
+    m = _VOL_SET_RE.match(low)
+    if m:
+        level = max(0, min(100, int(m.group(1))))
+        return {"type": "command", "intent": "system_action",
+                "entities": {"action": "set_volume", "level": level}, "confidence": 82}
 
     m = _VOLUME_RE.match(low)
     if m:

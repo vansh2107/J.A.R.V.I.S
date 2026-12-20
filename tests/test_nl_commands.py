@@ -183,12 +183,60 @@ def test_set_volume_extracts_level():
     out = classify_command("set volume to 35")
     assert out["entities"] == {"action": "set_volume", "level": 35}
 
+def test_natural_volume_phrasings_route_to_execution():
+    """Regression: "decrease the volume" (with an article) fell through the
+    anchored regex and was answered by the AI with steps instead of acting."""
+    from cognition.command_intent import classify_command
+    cases = {
+        "decrease the volume": "volume_down",
+        "lower the volume":    "volume_down",
+        "turn down the volume": "volume_down",
+        "turn it down":        "volume_down",
+        "increase the volume": "volume_up",
+        "turn up the volume":  "volume_up",
+        "turn it up":          "volume_up",
+    }
+    for phrase, action in cases.items():
+        out = classify_command(phrase)
+        assert out is not None, f"{phrase!r} was not classified"
+        assert out["entities"]["action"] == action, phrase
+
+def test_bare_volume_level_sets_it():
+    from cognition.command_intent import classify_command
+    assert classify_command("volume 30")["entities"] == {"action": "set_volume", "level": 30}
+
 def test_executable_gate():
     from cognition.command_intent import is_executable
     assert is_executable({"intent": "media_control"})
     assert is_executable({"intent": "open_app"})
     assert not is_executable({"intent": "vague_unknown"})
     assert not is_executable(None)
+
+def test_every_classified_intent_is_executable():
+    """The pre-AI parse skips the AI only for executable intents; a classifier
+    branch missing from EXECUTABLE_INTENTS would silently fall back to the AI."""
+    from cognition.command_intent import classify_command, is_executable
+    samples = [
+        "pause music", "play lofi", "mute", "decrease the volume", "volume 30",
+        "take a screenshot", "translate hello to spanish", "read my email",
+        "open brave", "search youtube for lofi", "close chrome", "switch to brave",
+        "open 2nd tab", "minimize all windows", "type hello", "press enter",
+        "scroll down", "find my file report.pdf",
+    ]
+    for cmd in samples:
+        out = classify_command(cmd)
+        assert out is not None, f"{cmd!r} no longer classified"
+        assert is_executable(out), f"{cmd!r} -> {out['intent']} not executable"
+
+def test_ai_router_only_runs_for_unparsed_commands():
+    """Given commands are parsed before the AI, and the AI is skipped when the
+    parse is executable. Guards the ordering in jarvis.py LAYER 2."""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "jarvis.py").read_text(encoding="utf-8")
+    layer2 = src.index("LAYER 2: AI ROUTING")
+    pre_parse = src.index("_pre = classify_command(command)", layer2)
+    ai_call = src.index("ai_data = IntentRouter.route(command)", layer2)
+    assert pre_parse < ai_call, "classify_command must run before IntentRouter.route"
 
 # ── Sandbox: audio verbs are dispatched, not silently dropped ───────────────
 
