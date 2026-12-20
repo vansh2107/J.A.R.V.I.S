@@ -432,7 +432,8 @@ class SecureExecutionSandbox:
     # compile_intent (to sanitize) and validate_action (to reject poisoned
     # payloads), so the two can never drift apart.
     _ALLOWED_SYSTEM_VERBS = frozenset({
-        "mute", "unmute", "volume_up", "volume_down", "lock", "shutdown", "sleep",
+        "mute", "unmute", "volume_up", "volume_down", "set_volume",
+        "lock", "shutdown", "sleep",
     })
     
     # Safe URL schema matching
@@ -460,7 +461,7 @@ class SecureExecutionSandbox:
         },
         "system_action": {
             "privileged": True,
-            "validation_keys": ["action"],
+            "validation_keys": ["action", "level"],
         },
         "screenshot": {
             "privileged": False,
@@ -540,6 +541,10 @@ class SecureExecutionSandbox:
                     # would only trigger a bogus privileged-approval prompt.
                     log.warning(f"Sandbox Compiler: Rejected system action parameter: {val}")
                     return "none", {}
+            elif key == "level":
+                # Volume level: integers only, clamped to 0-100.
+                if val.isdigit():
+                    compiled_params[key] = max(0, min(100, int(val)))
 
         return raw_intent, compiled_params
 
@@ -719,6 +724,23 @@ class SecureExecutionSandbox:
                     # Sleep workstation command
                     subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0", "1", "0"], shell=False)
                     return True
+                elif action == "set_volume":
+                    from execution.system_actions import SystemActions
+                    return bool(SystemActions.set_volume(int(params.get("level", 50))))
+                elif action in ("mute", "unmute", "volume_up", "volume_down"):
+                    # Audio verbs are validated but were never dispatched, so
+                    # the sandbox silently failed them. Route to the same
+                    # SystemActions helpers the manual path uses.
+                    from execution.system_actions import SystemActions
+                    if action == "mute":
+                        return bool(SystemActions.mute_volume())
+                    if action == "unmute":
+                        return bool(SystemActions.unmute_volume())
+                    if action == "volume_up":
+                        ok, _level, _msg = SystemActions.increase_volume(10)
+                        return bool(ok)
+                    ok, _level, _msg = SystemActions.decrease_volume(10)
+                    return bool(ok)
                 return False
 
             elif action_type == "screenshot":

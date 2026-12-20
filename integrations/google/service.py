@@ -59,6 +59,14 @@ class GoogleServices:
             f"{m['id']}  {m['date']}  {m['from']}  {m['subject']}" for m in items
         )
 
+    def list_unread_items(self, max_results: int = 10) -> list:
+        """Structured unread messages for callers that need ids, not prose."""
+        try:
+            return gmail.list_unread(max_results=max_results)
+        except Exception as exc:
+            logging.debug(f"Gmail list failed: {exc}")
+            return []
+
     def send_email(self, to: str, subject: str, body: str) -> str:
         try:
             resp = gmail.send_message(to, subject, body)
@@ -100,6 +108,40 @@ class GoogleServices:
         except Exception as exc:
             return _fail(exc, "adding a calendar event")
 
+    # ── Compose flows (draft / send / reply) ──────────────────────────────────
+
+    def read_email(self, message_id: str) -> str:
+        try:
+            msg = gmail.read_message(message_id)
+        except Exception as exc:
+            return _fail(exc, "that email")
+        body = (msg.get("body") or "").strip()
+        if len(body) > 1200:
+            body = body[:1200] + " …"
+        return (
+            f"From {msg.get('from', '')} — {msg.get('subject', '(no subject)')}\n"
+            f"{body or msg.get('snippet', '')}"
+        )
+
+    def draft_email(self, to: str, subject: str, body: str) -> tuple:
+        """Create a Gmail draft. Returns (ok, message)."""
+        try:
+            gmail.create_draft(to, subject, body)
+            return True, f"Draft ready for {to} — '{subject}'. Say 'send it' to send, or 'cancel' to drop it."
+        except Exception as exc:
+            return False, _fail(exc, "creating that draft")
+
+    def send_email_now(self, to: str, subject: str, body: str) -> tuple:
+        """Send an email. Returns (ok, message)."""
+        try:
+            gmail.send_message(to, subject, body)
+            return True, f"Email sent to {to}, Boss."
+        except Exception as exc:
+            return False, _fail(exc, "sending that email")
+
+    def add_event_summary(self, summary: str, start: str, end: str) -> str:
+        return self.add_event(summary, start, end)
+
     # ── Contacts ─────────────────────────────────────────────────────────────
 
     def search_contacts(self, query: str) -> str:
@@ -115,6 +157,14 @@ class GoogleServices:
             phone = c["phones"][0] if c["phones"] else ""
             lines.append(f"  — {c['name']} {email} {phone}".rstrip())
         return " ".join(lines)
+
+    def contacts_search_items(self, query: str) -> list:
+        """Structured contact matches for callers that need emails, not prose."""
+        try:
+            return contacts.search_contacts(query)
+        except Exception as exc:
+            logging.debug(f"Contacts search failed: {exc}")
+            return []
 
     # ── Tasks ────────────────────────────────────────────────────────────────
 

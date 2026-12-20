@@ -130,6 +130,19 @@
   button.action:hover { background: rgba(25,227,227,0.1); box-shadow: 0 0 14px rgba(25,227,227,0.2); }
   button.action.send { border-color: var(--gold); color: var(--gold); }
   button.action.send:hover { background: rgba(240,180,41,0.1); }
+  button.action.voice { display: flex; align-items: center; gap: 8px; }
+  .voice-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--muted); transition: background .2s, box-shadow .2s;
+  }
+  button.action.voice.listening {
+    border-color: var(--user); color: var(--user);
+    background: rgba(126,231,135,0.08);
+  }
+  button.action.voice.listening .voice-dot {
+    background: var(--user); box-shadow: 0 0 8px var(--user);
+    animation: blink 1.2s infinite ease-in-out;
+  }
   .toggles { display: flex; gap: 16px; margin-top: 10px; font-size: 11px; color: var(--muted); }
   .toggles label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .toggles input { accent-color: var(--cyan); }
@@ -150,6 +163,9 @@
 
   <footer>
     <div class="input-row">
+      <button class="action voice" id="voiceBtn" title="Toggle voice input (speak to JARVIS)">
+        <span class="voice-dot" id="voiceDot"></span> VOICE
+      </button>
       <input id="msg" type="text" placeholder="Talk to JARVIS, Boss..." autocomplete="off" autofocus>
       <button class="action send" id="sendBtn">SEND</button>
     </div>
@@ -275,6 +291,43 @@
   }
   sendBtn.onclick = send;
   msg.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+
+  // ── Voice toggle ──────────────────────────────────────────────────────────
+  // Flips JARVIS's continuous listening session on the backend. Recognised
+  // speech is routed like typed chat; its echo arrives over the chat socket.
+  const voiceBtn = document.getElementById("voiceBtn");
+  let listening = false;
+
+  function renderVoice() {
+    voiceBtn.classList.toggle("listening", listening);
+    voiceBtn.lastChild.textContent = listening ? " LISTENING" : " VOICE";
+  }
+
+  async function refreshVoiceStatus() {
+    try {
+      const r = await fetch("/dashboard/voice/status");
+      const data = await r.json();
+      listening = !!data.listening;
+      renderVoice();
+    } catch (e) { /* server not reachable yet */ }
+  }
+
+  voiceBtn.onclick = async () => {
+    try {
+      const r = await fetch("/dashboard/voice/toggle", { method: "POST" });
+      const data = await r.json();
+      if (!data.ok) {
+        addTurn("jarvis", "⚠ Voice input unavailable — " + (data.error || "unknown error") + ".");
+        return;
+      }
+      listening = !!data.listening;
+      renderVoice();
+    } catch (e) {
+      addTurn("jarvis", "⚠ Could not reach JARVIS to toggle voice input.");
+    }
+  };
+
+  refreshVoiceStatus();
 })();
 </script>
 </body>

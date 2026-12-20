@@ -37,6 +37,7 @@ from modules import context_engine
 from modules import persistent_memory
 from modules import proactive_intelligence
 from integrations.google.service import google_services as _gservices
+from integrations.google.commands import google_command_layer as _google_command_layer
 from modules.action_context import action_ctx, ActionType, PendingAction
 from core import self_healing
 from datetime import datetime
@@ -1258,6 +1259,18 @@ class JarvisEngine:
         if self._handle_google_command(command, cmd_lower):
             return
 
+        # Natural-language Google actions ("read my emails", "draft a mail to
+        # raj about the invoice", "schedule a meeting tomorrow at 3"). Runs
+        # before the AI router so these are executed, never answered as chat.
+        try:
+            _g_handled, _g_msg = _google_command_layer.handle(command)
+            if _g_handled:
+                jarvis_say(_g_msg, Colors.CYAN)
+                self._record_turn(command, _g_msg)
+                return
+        except Exception as _e:
+            logging.warning(f"Google command layer failed: {_e}")
+
         # # NEW: Track command frequency (behavior tracking)
         BehaviorTracker.track_command(self.memory, command)
         
@@ -1749,7 +1762,12 @@ class JarvisEngine:
             return
 
         # -- Search intercept (only reached if NOT a manual/media command) -----
-        if SearchManager.is_search_query(cmd_lower):
+        # An unambiguous command ("find my file report.pdf", "open ...") must
+        # not be turned into a web search just because it contains a search
+        # keyword. Commands fall through to the AI/execution layer instead.
+        from cognition.command_intent import classify_command as _classify
+        _is_cmd = _classify(command) is not None
+        if not _is_cmd and SearchManager.is_search_query(cmd_lower):
             # Run AI routing FIRST to check if this is a query that needs URL automation
             ai_data_pre = IntentRouter.route(command)
             if QueryAutomation.should_automate(ai_data_pre):
@@ -1795,7 +1813,23 @@ class JarvisEngine:
 
         with LoadingAnimation():
             ai_data = IntentRouter.route(command)
-            
+
+            # Safety net: when the AI answers "chat"/"fallback" for input that is
+            # unambiguously a command ("read my emails", "pause the music"), or
+            # routes it to an intent the execution layer does not implement,
+            # reclassify it deterministically so it reaches execution instead
+            # of being answered as conversation.
+            from cognition.command_intent import (
+                classify_command, is_actionable, is_executable,
+            )
+            if not is_actionable(ai_data) or (
+                ai_data.get("type") == "command" and not is_executable(ai_data)
+            ):
+                _rescued = classify_command(command)
+                if _rescued:
+                    logging.debug(f"AI said {ai_data.get('type')}/{ai_data.get('intent')}; rescued as {_rescued['intent']}")
+                    ai_data = _rescued
+
             # # NEW: Query Automation - Check if this is an information query
             if QueryAutomation.should_automate(ai_data):
                 query_to_automate = ai_data

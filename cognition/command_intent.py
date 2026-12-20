@@ -1,0 +1,220 @@
+"""Deterministic command classification for AI-routed input.
+
+The AI intent router is the flexible classifier, but it must never be the
+final word on whether something is a command: when it is degraded, rate
+limited or simply wrong it returns type "chat" (or "fallback") and an
+actionable request would be answered as conversation.
+
+`classify_command(text)` is a conservative, offline second opinion. It only
+claims a request when the phrasing is unambiguously imperative (an action verb
+plus a target), so genuine conversation ("what is a black hole", "hi jarvis")
+is never converted into a command. jarvis.py uses it at two points:
+
+  1. before the search intercept, so "find my file report.pdf" is not turned
+     into a web search;
+  2. after the AI router, to rescue a chat/fallback answer for command-shaped
+     input and dispatch it to the execution layer instead.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Dict, Optional
+
+# Verbs that, at the start of a sentence, express a request to do something.
+_IMPERATIVE_VERBS = (
+    "read", "check", "draft", "compose", "write", "send", "reply", "schedule",
+    "book", "set up", "add", "create", "make", "remind", "play", "pause",
+    "resume", "skip", "next", "previous", "open", "close", "launch", "start",
+    "mute", "unmute", "increase", "decrease", "set", "take", "translate",
+    "analyze", "search", "find", "show", "list", "delete", "remove", "update",
+    "rename", "move", "copy", "download", "upload", "lock", "shutdown", "sleep",
+    "go to", "switch to", "stop", "prev", "volume", "raise", "lower", "reduce",
+    "shut", "power", "silence", "focus",
+)
+
+# A greeting or a question is conversation even if it contains a verb.
+_CHAT_OPENERS = (
+    "hi", "hello", "hey", "yo", "good morning", "good evening", "thanks",
+    "thank you", "who are you", "what is", "what's", "whats", "how do i",
+    "how does", "why", "tell me about", "explain",
+)
+
+_POLITE_PREFIX = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+jarvis[, ]+|jarvis[, ]+|please\s+|"
+    r"(?:can|could|would|will)\s+you\s+(?:please\s+)?)+",
+    re.I,
+)
+
+_GOOGLE_PATTERNS = (
+    (re.compile(r"\b(e-?mails?|mails?|inbox)\b"), "read_email"),
+    (re.compile(r"\b(meeting|event|appointment)\b"), "schedule_event"),
+    (re.compile(r"\b(tasks?|to-?do)\b"), "add_task"),
+)
+
+_WHATSAPP_RE = re.compile(r"\b(whatsapp|message\s+\w+|reply\s+to\s+)")
+_PLAY_RE = re.compile(r"^play\s+(.+)$")
+_MEDIA_RE = re.compile(r"^(pause|resume|stop|skip|next|previous|prev)\b(?:\s+(?:this|the)?\s*(?:music|song|video|track|playback|media))?$")
+_OPEN_RE = re.compile(r"^(open|launch|start)\s+(.+)$")
+_CLOSE_RE = re.compile(r"^close\s+(.+)$")
+_FOCUS_RE = re.compile(r"^(go to|switch to|focus on|focus)\s+(.+)$")
+_SCREENSHOT_RE = re.compile(r"^(take\s+(?:a\s+)?screenshot|screenshot|capture\s+(?:the\s+)?screen|capture\s+screenshot)\b")
+_TRANSLATE_RE = re.compile(r"^translate\s+(.+?)\s+(?:to|into|in)\s+([a-zA-Z\-]+)")
+_VOLUME_RE = re.compile(r"^(volume\s+(?:up|down)|increase\s+volume|decrease\s+volume|raise\s+volume|lower\s+volume|reduce\s+volume|set\s+volume|mute|unmute)\b")
+_LOCK_RE = re.compile(r"^(lock|lock the (?:system|computer|pc|screen|workstation)|sleep|go to sleep|shutdown|shut down|power off)\b")
+
+_MEDIA_ACTION_ALIASES = {
+    "pause": "pause", "resume": "resume", "stop": "pause", "skip": "next",
+    "next": "next", "previous": "previous", "prev": "previous",
+}
+
+_SYSTEM_VERB_ALIASES = {
+    "lock": "lock", "sleep": "sleep", "go to sleep": "sleep",
+    "shutdown": "shutdown", "shut down": "shutdown", "power off": "shutdown",
+    "mute": "mute", "unmute": "unmute",
+    "volume up": "volume_up", "increase volume": "volume_up", "raise volume": "volume_up",
+    "volume down": "volume_down", "decrease volume": "volume_down",
+    "lower volume": "volume_down", "reduce volume": "volume_down",
+}
+
+
+def normalize_request(text: str) -> str:
+    """Lowercase, strip trailing punctuation and politeness ("can you ...")."""
+    low = (text or "").strip().lower().rstrip("?.!")
+    return _POLITE_PREFIX.sub("", low).strip()
+
+
+def _looks_like_command(low: str) -> bool:
+    if not low:
+        return False
+    starts_verb = any(low == v or low.startswith(v + " ") for v in _IMPERATIVE_VERBS)
+    if not starts_verb:
+        return False
+    # "what is open ..." style questions stay conversation.
+    if any(low.startswith(opener) for opener in _CHAT_OPENERS):
+        return False
+    return True
+
+
+def classify_command(text: str) -> Optional[Dict]:
+    """Return a router-shaped dict for an unambiguous command, else None.
+
+    Shape matches IntentRouter.route() output:
+        {"type": "command", "intent": ..., "entities": {...}, "confidence": n}
+    """
+    low = normalize_request(text)
+    if not _looks_like_command(low):
+        return None
+
+    # ── Media playback ─────────────────────────────────────────────────────
+    m = _MEDIA_RE.match(low)
+    if m:
+        action = _MEDIA_ACTION_ALIASES.get(m.group(1), m.group(1))
+        return {"type": "command", "intent": "media_control",
+                "entities": {"action": action}, "confidence": 85}
+
+    m = _PLAY_RE.match(low)
+    if m and m.group(1).strip() not in ("it", "that", "this", "music", "song"):
+        return {"type": "command", "intent": "play_song",
+                "entities": {"song": m.group(1).strip()}, "confidence": 80}
+
+    # ── OS state (volume, mute, lock, sleep, shutdown) ──────────────────────
+    m = _LOCK_RE.match(low)
+    if m:
+        phrase = m.group(1)
+        action = _SYSTEM_VERB_ALIASES.get(phrase, "lock")
+        return {"type": "command", "intent": "system_action",
+                "entities": {"action": action}, "confidence": 85}
+
+    m = _VOLUME_RE.match(low)
+    if m:
+        phrase = m.group(1)
+        action = _SYSTEM_VERB_ALIASES.get(phrase)
+        if action is None:
+            if phrase.startswith("set volume"):
+                pct = re.search(r"(\d+)", low)
+                if pct:
+                    return {"type": "command", "intent": "system_action",
+                            "entities": {"action": "set_volume", "level": int(pct.group(1))},
+                            "confidence": 80}
+            action = "mute"
+        return {"type": "command", "intent": "system_action",
+                "entities": {"action": action}, "confidence": 80}
+
+    # ── Screenshot / translate ─────────────────────────────────────────────
+    if _SCREENSHOT_RE.match(low):
+        return {"type": "command", "intent": "screenshot", "entities": {},
+                "confidence": 85}
+
+    m = _TRANSLATE_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "translate",
+                "entities": {"text": m.group(1).strip(), "target_language": m.group(2).strip()},
+                "confidence": 80}
+
+    # ── Messaging ──────────────────────────────────────────────────────────
+    if _WHATSAPP_RE.search(low):
+        return {"type": "command", "intent": "send_message",
+                "entities": {}, "confidence": 70}
+
+    # ── Google Workspace ───────────────────────────────────────────────────
+    for pattern, intent in _GOOGLE_PATTERNS:
+        if pattern.search(low):
+            if intent == "read_email":
+                if re.search(r"\b(draft|compose|write|prepare)\b", low):
+                    return {"type": "command", "intent": "draft_email",
+                            "entities": {}, "confidence": 75}
+                if re.search(r"\b(send|reply)\b", low):
+                    return {"type": "command", "intent": "send_message",
+                            "entities": {}, "confidence": 70}
+                if re.search(r"\b(read|check|show|list|open|any)\b", low):
+                    return {"type": "command", "intent": "read_email",
+                            "entities": {}, "confidence": 75}
+            if intent == "schedule_event":
+                return {"type": "command", "intent": "schedule_event",
+                        "entities": {"summary": text}, "confidence": 72}
+            if intent == "add_task" and re.search(r"\b(add|create|set|remind)\b", low):
+                return {"type": "command", "intent": "add_task",
+                        "entities": {"title": text}, "confidence": 72}
+
+    # ── Window / app management ───────────────────────────────────────────
+    m = _OPEN_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "open_app",
+                "entities": {"app": m.group(2).strip()}, "confidence": 75}
+
+    m = _CLOSE_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "close_app",
+                "entities": {"app": m.group(1).strip()}, "confidence": 75}
+
+    m = _FOCUS_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "focus_app",
+                "entities": {"app": m.group(2).strip()}, "confidence": 75}
+
+    return None
+
+
+# Intents the execution layer (sandbox + ActionExecutor) can actually perform.
+# AI output with any other intent must not be trusted over the classifier.
+EXECUTABLE_INTENTS = frozenset({
+    "open_app", "open_url", "play_song", "media_control", "system_action",
+    "screenshot", "translate", "send_message", "get_system_info", "get_weather",
+    "close_app", "focus_app", "analyze_data",
+    "read_email", "draft_email", "schedule_event", "add_task",
+})
+
+
+def is_actionable(ai_data: Optional[Dict]) -> bool:
+    """True when the AI output already routes to execution (command/query)."""
+    if not ai_data:
+        return False
+    return ai_data.get("type") in ("command", "query")
+
+
+def is_executable(ai_data: Optional[Dict]) -> bool:
+    """True when the AI intent is one the execution layer implements."""
+    if not ai_data:
+        return False
+    return ai_data.get("intent") in EXECUTABLE_INTENTS

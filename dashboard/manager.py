@@ -122,6 +122,55 @@ class DashboardManager:
             except FileNotFoundError:
                 return HTMLResponse(content="<h1>Chat UI not found.</h1>", status_code=404)
 
+        # ── Voice toggle ─────────────────────────────────────────────────────
+        # Flips the shared continuous listening session (same engine the HUD
+        # mic button drives). Recognised phrases are routed into JARVIS like
+        # typed chat, and their text is echoed to the conversation channel.
+        @self.router.post("/voice/toggle")
+        async def voice_toggle():
+            try:
+                from modules.voice_input import voice_manager
+            except Exception as e:
+                return {"ok": False, "error": f"voice engine unavailable: {e}"}
+            engine = getattr(self, "_jarvis_engine", None)
+            if engine is None:
+                return {"ok": False, "error": "engine not ready"}
+
+            def _dispatch(text: str):
+                try:
+                    from core.conversation_bus import conversation_bus as _bus
+                    _bus.publish_user(text)
+                    _bus.publish_typing(True)
+                except Exception:
+                    pass
+                try:
+                    engine.handle_command(text)
+                except Exception as e:
+                    logger.debug(f"voice handle_command error: {e}")
+                finally:
+                    try:
+                        from core.conversation_bus import conversation_bus as _bus
+                        _bus.publish_typing(False)
+                    except Exception:
+                        pass
+
+            def _on_result(text: str):
+                # Run off the listening thread so a slow command doesn't
+                # stall capture.
+                threading.Thread(target=_dispatch, args=(text,),
+                                 daemon=True, name="VoiceCommand").start()
+
+            active = voice_manager.toggle_continuous(on_result=_on_result)
+            return {"ok": True, "listening": active}
+
+        @self.router.get("/voice/status")
+        async def voice_status():
+            try:
+                from modules.voice_input import voice_manager
+                return {"ok": True, "listening": voice_manager.is_continuous}
+            except Exception as e:
+                return {"ok": False, "listening": False, "error": str(e)}
+
     def _wire_conversation(self):
         """Subscribe to the conversation bus and fan every turn out to all
         connected chat WebSockets. Runs on the dashboard's asyncio loop so the

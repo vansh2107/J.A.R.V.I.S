@@ -605,12 +605,8 @@ class JarvisHUD:
                           fill="#ff3300", width=2)
 
     def _on_mic_click(self, _event=None) -> None:
-        """Handle mic button click — start voice capture."""
+        """Handle mic button click — toggle continuous voice listening."""
         from modules.voice_input import voice_manager, MicState
-
-        # Prevent double-click spam
-        if voice_manager.is_active:
-            return
 
         # Wire state changes to button redraws
         def _on_state(state: str):
@@ -621,8 +617,10 @@ class JarvisHUD:
                     if state == MicState.LISTENING:
                         self._cmd_entry.config(highlightbackground="#00ff99",
                                                highlightcolor="#00ff99")
-                        self._cmd_var.set("Listening...")
+                        self._cmd_var.set("Listening... (click mic to stop)")
                         self._cmd_entry.config(fg="#00ff99")
+                    elif state == MicState.ADJUSTING:
+                        self._cmd_var.set("Adjusting mic...")
                     elif state == MicState.PROCESSING:
                         self._cmd_entry.config(highlightbackground="#ffaa00",
                                                highlightcolor="#ffaa00")
@@ -645,6 +643,8 @@ class JarvisHUD:
                     else:  # idle
                         self._cmd_entry.config(highlightbackground="#003344",
                                                highlightcolor=self.cyan)
+                        self._set_placeholder()
+                        self.set_state(HUDState.IDLE)
                 except Exception:
                     pass
 
@@ -667,17 +667,27 @@ class JarvisHUD:
             import time as _t; _t.sleep(0.4)
             # Auto-submit
             self._submit_text(text)
+            # _submit_text closes the HUD; re-open it for the next phrase
+            if voice_manager.is_continuous:
+                self.activate(query="Voice mode active", platforms=["Voice"])
+                self.set_state(HUDState.LISTENING)
 
         def _on_error(msg: str):
             pass  # state callback already handles UI
 
-        # Set HUD to LISTENING state
-        self.set_state(HUDState.LISTENING)
-        voice_manager.capture(
-            on_result=_on_result,
-            on_error=_on_error,
-            auto_submit=True,
-        )
+        # Toggle: second click stops the continuous session.
+        if voice_manager.is_continuous:
+            voice_manager.stop_continuous()
+            self._mic_state = MicState.IDLE
+            self.set_state(HUDState.IDLE)
+            return
+
+        # Keep the HUD expanded while continuous listening is on.
+        if voice_manager.start_continuous(on_result=_on_result, on_error=_on_error):
+            self.activate(query="Voice mode active", platforms=["Voice"])
+            self.set_state(HUDState.LISTENING)
+        else:
+            self.update_status("MIC BUSY", "#ffaa00")
 
     def _submit_text(self, text: str) -> None:
         """Inject text into the command pipeline (same as pressing Enter)."""

@@ -796,6 +796,46 @@ class ActionExecutor:
                 _take_screenshot(command)
                 return
 
+            # ── Google actions the AI may route here ──────────────────────
+            # The deterministic layer in integrations/google/commands.py runs
+            # before the AI, but when a request reaches here (AI classified it,
+            # or the phrase slipped past the prefixes) it must still execute.
+            if intent in ("read_email", "draft_email", "schedule_event", "add_task"):
+                from integrations.google.commands import google_command_layer
+                _g_handled, _g_msg = google_command_layer.handle(command)
+                if _g_handled:
+                    jarvis_say(_g_msg, Colors.CYAN)
+                    return
+
+            # ── Media control ─────────────────────────────────────────────
+            if intent == "media_control":
+                from execution.media_controller import MediaController
+                _act = str(entities.get("action", "") or "").strip().lower()
+                if not _act:
+                    m = re.search(r"\b(pause|resume|stop|skip|next|previous|prev|play)\b", command.lower())
+                    _act = m.group(1) if m else "pause"
+                _ok, _msg = MediaController.execute_control(_act, memory=memory)
+                if _ok:
+                    jarvis_say(f"{_act.capitalize()} executed, Boss.", Colors.GREEN)
+                else:
+                    jarvis_say(f"Could not {_act}: {_msg}", Colors.YELLOW)
+                return
+
+            # ── Close / focus a window ────────────────────────────────────
+            if intent in ("close_app", "focus_app"):
+                _target = str(entities.get("app", "") or "").strip()
+                if _target:
+                    if intent == "close_app":
+                        _ok, _res = SystemActions.close_app(_target)
+                        jarvis_say(f"Closed {_target}, Boss." if _ok
+                                   else f"Could not close {_target}: {_res}", Colors.GREEN if _ok else Colors.RED)
+                    else:
+                        _ok = SystemActions.focus_app(_target)
+                        if not _ok:
+                            SystemActions.open_app(_target)
+                        jarvis_say(f"Switched to {_target}, Boss.", Colors.CYAN)
+                    return
+
         # Scenario B: Rule-based Fallback (Legacy Logic)
         cmd_lower = command.lower().strip()
         
