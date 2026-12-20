@@ -39,3 +39,23 @@ This document demonstrates how the J.A.R.V.I.S. subsystems interact to handle co
 3. The `IntentRouter` correctly identifies this as a `real_time` query.
 4. Instead of attempting a blind LLM hallucination, it falls through to `SearchManager.answer_with_realtime()`.
 5. The `SearchManager` fetches live search results, extracts the semantic answer, and JARVIS speaks/prints the exact current price.
+
+## Example 4: A Command That Survives a Bad AI Classification
+
+**Context:** The AI provider is rate-limited; the Intent Router is degraded.
+
+**Execution Flow:**
+1. User says (by voice or text): `lock my computer`.
+2. The degraded `IntentRouter` returns `type: chat` — the command would be answered as conversation.
+3. The rescue classifier (`cognition/command_intent.py`) recognises the imperative phrasing, reclassifies it as `system_action: lock`, and routes it to the execution layer.
+4. The sandbox compiles and validates the verb, `SystemActions` locks the workstation, and the HUD shows SUCCESS.
+
+## Example 5: Hands-Free Voice Conversation
+
+**Context:** The user wants to talk to JARVIS without typing.
+
+**Execution Flow:**
+1. The user clicks the mic button on the HUD (or the VOICE button on `/dashboard/chat`). Both toggle the same continuous session in `modules/voice_input.py`.
+2. JARVIS waits while it is speaking, then listens. The user says: `draft a mail to Raj about the invoice`.
+3. The natural-language Google layer composes the draft, asks for confirmation, and sends only after an explicit "send it".
+4. The loop keeps listening for the next phrase until the user clicks the toggle off.

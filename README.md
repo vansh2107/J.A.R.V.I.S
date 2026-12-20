@@ -93,9 +93,13 @@ automation can evolve independently of the command path.
   badges, automation traces, and presence state.
 - **Conversation console** (`/dashboard/chat`) — a focused web chat that shows
   only your inputs and JARVIS's replies (never the internal logs), with browser
-  text-to-speech, a "JARVIS is typing…" indicator and an online status. The
-  terminal stays for logs; set `JARVIS_TERMINAL_ECHO=1` to mirror the
-  conversation back to it.
+  text-to-speech, a "JARVIS is typing…" indicator, a VOICE toggle button for
+  hands-free talk, and an online status. The terminal stays for logs; set
+  `JARVIS_TERMINAL_ECHO=1` to mirror the conversation back to it.
+- **Voice toggle** — one shared listening session driven from both the HUD mic
+  button and the dashboard VOICE button: click once to keep talking, click
+  again to stop. Recognised phrases execute like typed commands, and the mic
+  pauses while JARVIS is speaking so it never hears itself.
 - **Multi-provider AI routing** — NVIDIA (default) → Groq → xAI, with automatic
   failover and per-provider cooldowns on rate limits, outages, and degraded
   function responses.
@@ -108,6 +112,16 @@ automation can evolve independently of the command path.
   noisy alerts self-throttle.
 - **Contextual dialogue** — short-term conversational context, so
   "What's the weather in Tokyo?" → "What time is it there?" resolves.
+- **Natural-language command rescue** — an offline classifier
+  (`cognition/command_intent.py`) double-checks the AI router: if the model
+  answers a command-shaped request with chat (degraded, rate-limited, or just
+  wrong), the command is reclassified and executed anyway — media, volume,
+  lock, screenshot, translate, WhatsApp, apps, and Google actions alike.
+- **Natural-language Google actions** — "read my emails", "draft a mail to
+  Raj about the invoice", "schedule a meeting tomorrow at 3", "add a task":
+  handled by a deterministic layer (`integrations/google/commands.py`) with a
+  natural datetime parser (`utilities/nl_datetime.py`) and one send
+  confirmation before anything leaves.
 
 ---
 
@@ -156,11 +170,22 @@ ollama pull tinyllama
 Example commands:
 
 ```
-$ play faded on brave   → plays immediately, no model call
-$ go to vscode           → switches window
-$ pause                 → pauses playback
-$ weather in Ahmedabad  → routes to the LLM, returns live data
+$ play faded on brave            → plays immediately, no model call
+$ go to vscode                   → switches window
+$ pause                          → pauses playback
+$ weather in Ahmedabad           → routes to the LLM, returns live data
+$ read my emails                 → reads Gmail (natural language)
+$ draft a mail to Raj            → composes, confirms, then sends
+$ schedule a meeting tomorrow at 3 → creates the calendar event
 ```
+
+### Voice input
+
+- **HUD**: click the mic button once to toggle continuous listening on; every
+  phrase you speak is executed automatically; click again to stop.
+- **Dashboard** (`/dashboard/chat`): the VOICE button toggles the same
+  session; recognised speech appears in the chat and executes.
+- **Terminal**: type `voice` or press `Ctrl+L` for a single utterance.
 
 ---
 
@@ -306,6 +331,13 @@ that can be exercised without a Windows desktop session:
   **`tests/test_sandbox_and_router_fixes.py`** — the workflow yes/no channel,
   sandbox refusal of invalid system actions, the 400-degraded failover, and
   the play intercept.
+- **`tests/test_nl_commands.py`** — the natural datetime parser, the offline
+  command-rescue classifier across every command family (media, volume, lock,
+  screenshot, translate, apps, Google), the natural-language Google layer with
+  mocked APIs, and sandbox audio-verb dispatch.
+- **`tests/test_voice_toggle.py`** — the continuous voice session (toggle
+  on/off, phrase dispatch, error recovery, TTS self-echo guard) and the
+  dashboard voice endpoints with the microphone mocked.
 
 Run them locally:
 
@@ -357,12 +389,12 @@ Being specific about the gaps:
 
 - **Windows-only.** Linux and macOS are not supported, and the test suite
   covers only the platform-independent modules.
-- **The test suite is partial.** 305 tests cover the event bus, topic
+- **The test suite is partial.** 371 tests cover the event bus, topic
   vocabulary, URL validation, sandbox routing and refusal, dialogue state,
   the prompt registry, Google integrations, WhatsApp routing, confirmation
-  phrases, the conversation bus, anticipation, and automation confirmation.
-  The perception, automation-executor, and FRIDAY subsystems are still not
-  covered.
+  phrases, the conversation bus, anticipation, automation confirmation,
+  natural-language command routing, and the voice toggle. The perception,
+  automation-executor, and FRIDAY subsystems are still not covered.
 - **The legacy codebase is large and uneven.** Around 220 Python files span
   many subsystems, and the lint job deliberately covers only the modules that
   carry tests. Bringing the rest up to standard is real work that has not
@@ -375,6 +407,16 @@ Being specific about the gaps:
 
 ### Fixed since the last revision
 
+- **Commands survive a bad AI classification.** When the AI router returns
+  chat/fallback for a command-shaped request, an offline classifier
+  reclassifies and executes it. The sandbox now also dispatches the audio
+  verbs (`mute`, `unmute`, `volume_up`, `volume_down`, `set_volume`) it
+  previously only validated.
+- **Natural-language Google actions.** Reading mail, drafting/sending with a
+  confirmation, scheduling meetings with natural times, and adding tasks no
+  longer need fixed prefixes.
+- **Voice is a toggle in both UIs.** The HUD mic button and the dashboard
+  VOICE button drive one continuous listening session.
 - **`play_song` now honours its `platform` parameter.** The secure-sandbox
   handler previously resolved every request against YouTube; it now routes
   Spotify requests to Spotify and everything else to YouTube, delegating to the

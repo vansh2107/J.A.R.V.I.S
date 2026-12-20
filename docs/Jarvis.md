@@ -28,9 +28,31 @@ sequenceDiagram
         Executor-->>CLI: Speak Result
     else 
         Router->>AI: Generate LLM Response
-        AI-->>CLI: Conversational Reply
+        alt AI says chat but input is command-shaped?
+            AI-->>Router: fallback/classifier rescue
+            Router->>Executor: Reclassified & executed
+            Executor-->>CLI: Success
+        else genuine conversation
+            AI-->>CLI: Conversational Reply
+        end
     end
 ```
+
+## Natural-Language Command Rescue
+`cognition/command_intent.py` is a conservative, offline second opinion on the
+AI router. When the model answers with `chat`/`fallback` for an unambiguously
+imperative request ("pause", "lock my computer", "read my emails"), the
+classifier re-routes it to the execution layer, so a degraded or rate-limited
+model can never turn a command into conversation. It also guards the search
+intercept, so "find my file report.pdf" is not hijacked into a web search.
+Only imperative phrasing is claimed; questions and greetings stay conversation.
+
+## Natural-Language Google Actions
+`integrations/google/commands.py` handles free-form email, calendar and task
+requests before the AI router runs: reading mail, drafting and sending (always
+with one explicit confirmation), scheduling meetings, and adding tasks. When
+phrases like "tomorrow at 3" need parsing, `utilities/nl_datetime.py` resolves
+them without external dependencies.
 
 ## Boot Sequence (`startup_orchestrator.py`)
 JARVIS requires absolute determinism during boot to prevent race conditions. The Orchestrator initiates 13 strict phases:
@@ -43,7 +65,8 @@ JARVIS requires absolute determinism during boot to prevent race conditions. The
 6. **Cognitive Loop Boot:** Initializes `PresenceManager`, `MemoryManager`, and `AutomationManager`.
 7. **Health/Ops:** Boots the `HealthManager` and `DashboardManager` on port 8080.
    The dashboard serves the operational HUD at `/dashboard/` and the
-   conversation console at `/dashboard/chat` (dialogue only, with speech).
+   conversation console at `/dashboard/chat` (dialogue only, with speech and a
+   VOICE toggle driven by `/dashboard/voice/toggle`).
 8. **Briefing Compilation:** Evaluates overnight tasks, emails, calendar events,
    today's Google Calendar agenda, and the unread-mail count.
 9. **Release Guard:** Unlocks TTS and delivers the morning briefing.
@@ -61,3 +84,13 @@ reply to `core/conversation_bus.py`, which the dashboard streams over a
 WebSocket, and speaks it via TTS. Set `JARVIS_TERMINAL_ECHO=1` to also print
 the conversation to the terminal. The bus carries the user's inputs, JARVIS's
 replies, a "typing" indicator and an online/offline status — never the logs.
+
+## Voice Input
+`modules/voice_input.py` is the single voice engine behind every capture path:
+- **HUD mic button** and the **dashboard VOICE button** (`POST /dashboard/voice/toggle`)
+  both toggle one continuous listening session (`start_continuous()` /
+  `stop_continuous()`): speak freely, each phrase executes like a typed command.
+- The loop pauses while JARVIS is speaking (active TTS process or queued text)
+  so the microphone never hears JARVIS's own replies.
+- The terminal keeps the one-shot flow: type `voice` or press `Ctrl+L` for a
+  single utterance with manual confirmation.
