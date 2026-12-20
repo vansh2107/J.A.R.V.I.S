@@ -69,6 +69,55 @@ def test_close_browser_name_closes_tab_not_app(monkeypatch):
     assert "app" not in closed
 
 
+def test_close_file_explorer_matches_windows_by_process(monkeypatch):
+    """Explorer windows are titled by folder ("Downloads"), so title-text
+    matching missed them; they must be found by process instead."""
+    from execution.system_actions import SystemActions
+
+    class FakeProc:
+        def name(self):
+            return "explorer.exe"
+
+    class FakePsutil:
+        class Process:
+            def __init__(self, _pid):
+                pass
+
+            def name(self):
+                return "explorer.exe"
+    monkeypatch.setattr("execution.system_actions.psutil", FakePsutil, raising=False)
+    monkeypatch.setattr("execution.system_actions.win32process", type(
+        "WP", (), {"GetWindowThreadProcessId": staticmethod(lambda hwnd: (0, 1))}))
+    monkeypatch.setattr("execution.system_actions.win32gui", type(
+        "WG", (), {
+            "EnumWindows": staticmethod(lambda cb, _: [cb(h, None) for h in (101, 102)]),
+            "IsWindowVisible": staticmethod(lambda h: True),
+            # Folder-name titles, like real Windows 11 Explorer windows.
+            "GetWindowText": staticmethod(lambda h: {101: "Downloads", 102: "Documents"}[h]),
+            "GetClassName": staticmethod(lambda h: "CabinetWClass"),
+            "ShowWindow": staticmethod(lambda h, c: None),
+            "SetForegroundWindow": staticmethod(lambda h: None),
+        }))
+    monkeypatch.setattr("execution.system_actions.pyautogui", type(
+        "G", (), {"hotkey": staticmethod(lambda *keys: None)}))
+    monkeypatch.setattr("execution.system_actions.time", type(
+        "T", (), {"sleep": staticmethod(lambda s: None)}))
+
+    ok, msg = SystemActions._close_app_only("explorer", "file explorer")
+    assert ok is True
+    assert "2" in msg  # both windows closed
+
+
+def test_minimize_named_window_is_classified():
+    from cognition.command_intent import classify_command
+    r = classify_command("minimize brave")
+    assert r["intent"] == "window_manage"
+    assert r["entities"] == {"action": "minimize", "target": "brave"}
+    # "all" targets every window, not just the focused one.
+    assert classify_command("minimize all windows")["entities"] == {"action": "minimize", "target": "*"}
+    assert classify_command("minimize window")["entities"] == {"action": "minimize"}
+
+
 # ── 3. Spoken input echo ────────────────────────────────────────────────────
 
 def test_conversation_bus_dedupes_double_echo():

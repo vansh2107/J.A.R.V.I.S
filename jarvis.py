@@ -1552,7 +1552,8 @@ class JarvisEngine:
                 _ok, _msg = SystemActions.control_browser(
                     _q_ent.get("action", "new"), _q_ent.get("count", 1))
             elif _q_intent == "window_manage":
-                _ok, _msg = SystemActions.manage_windows(_q_ent.get("action", "minimize"))
+                _ok, _msg = SystemActions.manage_windows(_q_ent.get("action", "minimize"),
+                                                         _q_ent.get("target"))
             elif _q_intent == "type_text":
                 _ok, _msg = SystemActions.send_keys(_q_ent.get("text", ""))
             elif _q_intent == "press_key":

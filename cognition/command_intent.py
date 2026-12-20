@@ -79,6 +79,8 @@ _WINDOW_RE = re.compile(
     r"(?:(?:all|the|this|current|every)\s+)*"
     r"(?:windows?|desktop|screen|apps?|applications?))$"
 )
+# Targeted window management: "minimize brave", "maximize chrome".
+_WINDOW_TARGET_RE = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore)\s+(.+)$")
 # Literal keyboard input: "type hello world", "press enter", "scroll down".
 _KEYS_RE = re.compile(r"^(type|write)\s+(.+)$")
 _SEQ_KEYS_RE = re.compile(r"^(?:press|hit)\s+(enter|escape|esc|space|tab|backspace|delete)$")
@@ -261,8 +263,24 @@ def classify_command(text: str) -> Optional[Dict]:
             action = "restore"
         else:
             action = "show_desktop" if "desktop" in low else "restore"
+        entities = {"action": action}
+        # "minimize ALL windows" means every window, not just the focused one.
+        if re.search(r"\ball\b", low):
+            entities["target"] = "*"
         return {"type": "command", "intent": "window_manage",
-                "entities": {"action": action}, "confidence": 85}
+                "entities": entities, "confidence": 85}
+
+    # "minimize brave" / "maximize chrome" act on a named window.
+    m = _WINDOW_TARGET_RE.match(low)
+    if m:
+        _verb, _target = m.group(1), m.group(2).strip()
+        # "minimize the window" etc. are covered above; skip generic words.
+        if _target not in ("window", "windows", "app", "the app", "it", "this"):
+            _action = ("minimize" if _verb.startswith("minimi")
+                       else "maximize" if _verb.startswith("maximi") else "restore")
+            return {"type": "command", "intent": "window_manage",
+                    "entities": {"action": _action, "target": _target},
+                    "confidence": 82}
 
     # ── Keyboard input ────────────────────────────────────────────────────
     m = _KEYS_RE.match(low)

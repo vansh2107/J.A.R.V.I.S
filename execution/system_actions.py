@@ -318,13 +318,62 @@ class SystemActions:
             return False
 
     @staticmethod
+    def _window_matches(target: str, title: str, proc_name: str) -> bool:
+        """True when a window belongs to `target`.
+
+        Matches the title or process name, plus the installed-app name from
+        WINDOWS_APPS: Windows 11 Explorer windows are titled "Downloads" or
+        "Documents", so "file explorer" would otherwise match nothing.
+        """
+        if target == "code":
+            # A bare "code" means the editor; a plain substring match would
+            # also hit "Claude Code".
+            return proc_name == "code.exe" or (
+                "visual studio code" in title and "claude" not in title)
+        if target in title or target in proc_name:
+            return True
+        # Browser windows are titled per page ("Article - Google Chrome"),
+        # so a bare browser name must also match the owning process.
+        _browser_procs = {"chrome": "chrome.exe", "brave": "brave.exe",
+                          "edge": "msedge.exe", "msedge": "msedge.exe",
+                          "firefox": "firefox.exe"}
+        if target in _browser_procs and proc_name == _browser_procs[target]:
+            return True
+        exe = SystemActions.WINDOWS_APPS.get(target, "")
+        exe_base = exe.rsplit("\\", 1)[-1].replace(".exe", "").lower()
+        if exe_base and exe_base == proc_name.replace(".exe", ""):
+            return True
+        # Explorer windows are titled by folder name, not by the app.
+        if target in ("file explorer", "explorer") and proc_name == "explorer.exe":
+            return True
+        return False
+
+    @staticmethod
+    def _find_window(target: str) -> Optional[int]:
+        """First visible window handle matching `target`, else None."""
+        target = SystemActions.resolve_target(target).lower().strip()
+        found = []
+
+        def callback(hwnd, _):
+            if found or not win32gui.IsWindowVisible(hwnd):
+                return
+            title = win32gui.GetWindowText(hwnd).lower()
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                proc_name = psutil.Process(pid).name().lower()
+            except Exception:
+                proc_name = ""
+            if SystemActions._window_matches(target, title, proc_name):
+                found.append(hwnd)
+
+        win32gui.EnumWindows(callback, None)
+        return found[0] if found else None
+
+    @staticmethod
     def focus_app(target: str) -> bool:
         """# UPDATED: Robust window focusing using Title and Process Name."""
         # "switch to claude" arrives as "cloud" from speech recognition.
         target = SystemActions.resolve_target(target).lower().strip()
-        # A bare "code" means the editor, and a plain substring match would
-        # also hit "Claude Code". Match VS Code specifically instead.
-        bare_code = target == "code"
         found = False
 
         def callback(hwnd, extra):
@@ -339,16 +388,10 @@ class SystemActions:
                 proc_name = psutil.Process(pid).name().lower()
             except: pass
 
-            if bare_code:
-                matched = proc_name == "code.exe" or (
-                    "visual studio code" in title and "claude" not in title)
-            else:
-                # Match by title or process name
-                matched = target in title or target in proc_name
-            if matched:
+            if SystemActions._window_matches(target, title, proc_name):
                 try:
                     # Windows Focus Stealing Bypass
-                    pyautogui.press('alt') 
+                    pyautogui.press('alt')
                     win32gui.ShowWindow(hwnd, 9) # RESTORE
                     win32gui.SetForegroundWindow(hwnd)
                     logging.debug(f"Switched to window: {win32gui.GetWindowText(hwnd)}")
@@ -495,15 +538,32 @@ class SystemActions:
         return False, f"Unknown tab action '{action}'"
 
     @staticmethod
-    def manage_windows(action: str) -> Tuple[bool, str]:
+    def manage_windows(action: str, target: str = None) -> Tuple[bool, str]:
         """Window management: minimize / maximize / restore / show desktop.
 
-        Works on the foreground window so "minimize this" matches what the
-        user is looking at. "show desktop" toggles every visible top-level
-        window instead.
+        Without a target it works on the foreground window so "minimize this"
+        matches what the user is looking at; with one ("minimize brave") it
+        resolves that window first. "show desktop" toggles everything.
         """
         hwnd = win32gui.GetForegroundWindow()
-        if not hwnd and action != "show_desktop":
+        if target == "*":
+            if action != "minimize":
+                return False, f"'all windows' is only supported for minimize"
+            count = [0]
+
+            def callback(h, _):
+                if (win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h)
+                        and not win32gui.IsIconic(h)):
+                    win32gui.ShowWindow(h, 6)  # SW_MINIMIZE
+                    count[0] += 1
+
+            win32gui.EnumWindows(callback, None)
+            return True, f"Minimized {count[0]} window(s)"
+        if target:
+            hwnd = SystemActions._find_window(target)
+            if not hwnd:
+                return False, f"No window found for '{target}'"
+        elif not hwnd and action != "show_desktop":
             return False, "No active window"
 
         if action == "minimize":
@@ -1146,27 +1206,38 @@ class SystemActions:
         
         # -- Special: File Explorer (close windows, not process) ---------------
         if search_name == "explorer":
-            closed = False
-            
+            closed = 0
+
             def callback_explorer(hwnd, _):
                 nonlocal closed
                 if not win32gui.IsWindowVisible(hwnd):
                     return
-                title = win32gui.GetWindowText(hwnd).lower()
-                if any(x in title for x in ["file explorer", "this pc"]) or (title and "\\" in title):
-                    try:
-                        win32gui.ShowWindow(hwnd, 9)
-                        win32gui.SetForegroundWindow(hwnd)
-                        time.sleep(0.3)
-                        pyautogui.hotkey("alt", "f4")
-                        closed = True
-                    except:
-                        pass
-            
+                # Match by owning process: Windows 11 Explorer windows are
+                # titled "Downloads" / "Documents", so title text ("file
+                # explorer", "this pc", a backslash) missed most of them.
+                try:
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    if psutil.Process(pid).name().lower() != "explorer.exe":
+                        return
+                except Exception:
+                    return
+                # The desktop itself is an Explorer window; never close it.
+                if win32gui.GetClassName(hwnd) in ("Progman", "WorkerW"):
+                    return
+                try:
+                    win32gui.ShowWindow(hwnd, 9)
+                    win32gui.SetForegroundWindow(hwnd)
+                    time.sleep(0.3)
+                    pyautogui.hotkey("alt", "f4")
+                    closed += 1
+                    time.sleep(0.2)
+                except Exception:
+                    pass
+
             win32gui.EnumWindows(callback_explorer, None)
-            
+
             if closed:
-                return True, "File Explorer window"
+                return True, f"Closed {closed} File Explorer window(s)"
             return False, "No File Explorer windows found"
         
         # -- Protected Process Check -------------------------------------------
