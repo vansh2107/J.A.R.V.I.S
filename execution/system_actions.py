@@ -349,6 +349,147 @@ class SystemActions:
         win32gui.EnumWindows(callback, None)
         return found
 
+    @staticmethod
+    def find_file(query: str) -> Tuple[bool, str]:
+        """Search the local disk for a file/folder and report where it is.
+
+        "find my file report.pdf" is a LOCAL lookup: it must never be turned
+        into a web search. Returns (found, speakable message).
+        """
+        query = (query or "").strip()
+        if not query:
+            return False, "What should I look for, Boss?"
+        # Strip filler so "my file report.pdf" searches for "report.pdf".
+        clean = re.sub(r"\b(my|the|a|an|file|files|folder|document|documents)\b", " ", query.lower()).strip()
+        clean = re.sub(r"\s+", " ", clean) or query.lower()
+        try:
+            result = FileOpener.find(clean)
+        except Exception as e:
+            logging.warning(f"find_file: FileOpener failed: {e}")
+            return False, f"I couldn't search your files right now, Boss: {e}"
+        if result:
+            path, count = result
+            extra = f" ({count} matches, showing the most recent)" if count > 1 else ""
+            return True, f"Found it, Boss: {path}{extra}"
+        return False, f"I couldn't find '{clean}' on your PC, Boss."
+
+    @staticmethod
+    def _browser_windows() -> list:
+        """Visible browser windows as [hwnd], most recently focused first.
+
+        Tab commands (Ctrl+T/Ctrl+Tab/Ctrl+W) act on whatever browser window
+        has focus, so the caller must focus the right one first instead of
+        sending keys to whatever app happens to be in front.
+        """
+        found = []
+
+        def callback(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            if not win32gui.GetWindowText(hwnd):
+                return
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                proc = psutil.Process(pid).name().lower()
+            except Exception:
+                return
+            if any(b in proc for b in ("chrome", "brave", "msedge", "firefox", "opera")):
+                found.append((hwnd, win32gui.GetWindowText(hwnd)))
+
+        win32gui.EnumWindows(callback, None)
+        if not found:
+            return []
+        # EnumWindows is z-order: topmost window first, which is the one the
+        # user is actually looking at.
+        return [hwnd for hwnd, _title in found]
+
+    @staticmethod
+    def control_browser(action: str, count: int = 1, browser_name: str = None) -> Tuple[bool, str]:
+        """Tab-level browser control: new / next / prev / switch N / close.
+
+        Only sends keyboard shortcuts to a real browser window so Ctrl+W can
+        never close an unrelated app (e.g. a document editor).
+        """
+        windows = SystemActions._browser_windows()
+        if not windows:
+            return False, "No browser window is open"
+
+        # Always act on the browser the user is looking at (topmost window).
+        # Tab commands address tabs inside it, not other windows.
+        target_hwnd = windows[0]
+
+        try:
+            pyautogui.press('alt')  # focus-stealing bypass, same as focus_app
+            win32gui.ShowWindow(target_hwnd, 9)
+            win32gui.SetForegroundWindow(target_hwnd)
+            time.sleep(0.4)
+        except Exception as e:
+            return False, f"Could not focus the browser window: {e}"
+
+        if action == "new":
+            pyautogui.hotkey('ctrl', 't')
+            return True, "Opened a new tab"
+        if action == "next":
+            pyautogui.hotkey('ctrl', 'tab')
+            return True, "Switched to the next tab"
+        if action == "prev":
+            pyautogui.hotkey('ctrl', 'shift', 'tab')
+            return True, "Switched to the previous tab"
+        if action == "close":
+            pyautogui.hotkey('ctrl', 'w')
+            return True, "Closed the tab"
+        if action == "switch":
+            # Chromium supports Ctrl+N to jump to the Nth tab (1-8).
+            if 1 <= count <= 8:
+                pyautogui.hotkey('ctrl', str(count))
+                return True, f"Switched to tab {count}"
+            # Beyond 8: step forward from the current tab.
+            for _ in range(max(1, count - 1)):
+                pyautogui.hotkey('ctrl', 'tab')
+                time.sleep(0.1)
+            return True, f"Moved {count - 1} tabs forward"
+        return False, f"Unknown tab action '{action}'"
+
+    @staticmethod
+    def manage_windows(action: str) -> Tuple[bool, str]:
+        """Window management: minimize / maximize / restore / show desktop.
+
+        Works on the foreground window so "minimize this" matches what the
+        user is looking at. "show desktop" toggles every visible top-level
+        window instead.
+        """
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd and action != "show_desktop":
+            return False, "No active window"
+
+        if action == "minimize":
+            win32gui.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+            return True, "Minimized the window"
+        if action == "maximize":
+            win32gui.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+            return True, "Maximized the window"
+        if action == "restore":
+            win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+            return True, "Restored the window"
+        if action == "show_desktop":
+            # Win+D is the toggle Windows itself implements; ShowWindow over
+            # every window cannot restore a minimized desktop afterwards.
+            pyautogui.hotkey('win', 'd')
+            return True, "Toggled the desktop"
+        return False, f"Unknown window action '{action}'"
+
+    @staticmethod
+    def send_keys(text: str) -> Tuple[bool, str]:
+        """Type literal text into the foreground window.
+
+        Used by "type hello world". The text is sent as keystrokes, not
+        executed, so it can never run as a command.
+        """
+        if not text:
+            return False, "Nothing to type"
+        pyautogui.typewrite(text, interval=0.02)
+        return True, f"Typed: {text[:60]}"
+
     # # NEW: Known web app URL map — checked before domain guessing or Google search
     WEB_APPS = {
         # AI tools

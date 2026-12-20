@@ -123,13 +123,63 @@ class CommandParser:
 
         app = cmd_lower.strip()
 
+        # ── Step 5: Browser tab requests ("open 2nd tab", "open new tab") ────
+        # Otherwise "2nd tab" is treated as an app name and the launcher
+        # searches for an executable that cannot exist.
+        tab_action, tab_count = CommandParser.parse_tab(app)
+
         return {
             "app":           app,
             "browser":       browser,
             "force_browser": force_browser,
             "skip_files":    skip_files,
             "want_app":      want_app,
+            "tab_action":    tab_action,
+            "tab_count":     tab_count,
         }
+
+    _TAB_ORDINALS = {
+        "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
+        "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6,
+        "seventh": 7, "7th": 7, "eighth": 8, "8th": 8, "ninth": 9, "9th": 9,
+        "tenth": 10, "10th": 10,
+    }
+    _TAB_RE = re.compile(
+        r"^(?:a\s+|the\s+)?(?:(?P<ord>[a-z0-9]+)\s+)?(?:browser\s+)?tab$"
+    )
+
+    @staticmethod
+    def parse_tab(target: str) -> tuple:
+        """Parse a bare tab target into (action, count).
+
+        "new tab" / "another tab" → ("new", 1)
+        "2nd tab" / "tab 3"       → ("switch", N)
+        "next tab" / "previous tab" → ("next", 1) / ("prev", 1)
+        "close tab"               → ("close", 1)
+        Anything else             → (None, 0)
+        """
+        t = (target or "").strip().lower()
+        if not t:
+            return None, 0
+        m = re.match(r"^(?:close\s+)?(?:this\s+|current\s+)?tab$", t)
+        if m and t.startswith("close"):
+            return "close", 1
+        if t in ("next tab", "tab next"):
+            return "next", 1
+        if t in ("previous tab", "prev tab", "last tab", "tab previous"):
+            return "prev", 1
+        m = re.match(r"^(?:a\s+|the\s+)?(new|another|fresh|next)\s+(?:browser\s+)?tab$", t)
+        if m:
+            return ("new" if m.group(1) != "next" else "next"), 1
+        # "2nd tab", "tab 2", "second tab"
+        m = re.match(r"^(?:(?P<word>[a-z0-9]+)\s+tab|tab\s+(?P<num>\d+))$", t)
+        if m:
+            token = (m.group("word") or m.group("num") or "").strip()
+            if token.isdigit():
+                return "switch", int(token)
+            if token in CommandParser._TAB_ORDINALS:
+                return "switch", CommandParser._TAB_ORDINALS[token]
+        return None, 0
     
     @staticmethod
     def parse_play(command: str) -> dict:

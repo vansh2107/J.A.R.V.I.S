@@ -30,7 +30,9 @@ _IMPERATIVE_VERBS = (
     "analyze", "search", "find", "show", "list", "delete", "remove", "update",
     "rename", "move", "copy", "download", "upload", "lock", "shutdown", "sleep",
     "go to", "switch to", "stop", "prev", "volume", "raise", "lower", "reduce",
-    "shut", "power", "silence", "focus",
+    "shut", "power", "silence", "focus", "minimize", "minimise", "maximize",
+    "maximise", "restore", "type", "write", "press", "hit", "scroll", "tab",
+    "locate", "look", "window", "tabs", "desktop",
 )
 
 # A greeting or a question is conversation even if it contains a verb.
@@ -62,6 +64,30 @@ _SCREENSHOT_RE = re.compile(r"^(take\s+(?:a\s+)?screenshot|screenshot|capture\s+
 _TRANSLATE_RE = re.compile(r"^translate\s+(.+?)\s+(?:to|into|in)\s+([a-zA-Z\-]+)")
 _VOLUME_RE = re.compile(r"^(volume\s+(?:up|down)|increase\s+volume|decrease\s+volume|raise\s+volume|lower\s+volume|reduce\s+volume|set\s+volume|mute|unmute)\b")
 _LOCK_RE = re.compile(r"^(lock|lock the (?:system|computer|pc|screen|workstation)|sleep|go to sleep|shutdown|shut down|power off)\b")
+# Browser tab control: "open 2nd tab", "new tab", "next tab", "close this tab".
+_TAB_RE = re.compile(
+    r"^(?:open|close|switch to|go to|show)\s+(?:a\s+|the\s+)?"
+    r"(?:(?:new|another|fresh|next|previous|prev|last)\s+(?:browser\s+)?tab"
+    r"|(?:\d+|[a-z0-9]+(?:st|nd|rd|th))\s+tab"
+    r"|(?:this|current)\s+tab"
+    r"|tab\s+\d+)$"
+    r"|^(next|previous|prev)\s+tab$"
+)
+# Window management: "minimize all windows", "maximize window", "show desktop".
+_WINDOW_RE = re.compile(
+    r"^(?:(minimi[sz]e|maximi[sz]e|restore|show)\s+"
+    r"(?:(?:all|the|this|current|every)\s+)*"
+    r"(?:windows?|desktop|screen|apps?|applications?))$"
+)
+# Literal keyboard input: "type hello world", "press enter", "scroll down".
+_KEYS_RE = re.compile(r"^(type|write)\s+(.+)$")
+_SEQ_KEYS_RE = re.compile(r"^(?:press|hit)\s+(enter|escape|esc|space|tab|backspace|delete)$")
+_SCROLL_RE = re.compile(r"^scroll\s+(up|down)$")
+# Local file lookup: "find my file report.pdf" is NOT a web search.
+_FIND_FILE_RE = re.compile(
+    r"^(?:find|search|locate|look\s+for)\s+(?:my\s+|the\s+|a\s+)?"
+    r"(?:file|files|folder|document|documents)\s+(?:for\s+)?(.+)$"
+)
 
 # "search youtube for lofi" / "search on youtube" / "search crex" style
 # requests navigate to a known site; they are not requests for live web data.
@@ -207,6 +233,59 @@ def classify_command(text: str) -> Optional[Dict]:
                 return {"type": "command", "intent": "add_task",
                         "entities": {"title": text}, "confidence": 72}
 
+    # ── Browser tabs ──────────────────────────────────────────────────────
+    if _TAB_RE.match(low):
+        from cognition.command_parser import CommandParser
+        _close_requested = low.startswith("close")
+        _tab_text = re.sub(r"^(?:open|close|switch to|go to|show)\s+", "", low).strip()
+        action, count = CommandParser.parse_tab(_tab_text)
+        if _close_requested:
+            action, count = "close", 1
+        if action is None:
+            # "next tab" / "previous tab" without a leading verb.
+            action = {"next": "next", "previous": "prev", "prev": "prev"}.get(low.split()[0])
+            count = 1
+        if action:
+            return {"type": "command", "intent": "browser_tab",
+                    "entities": {"action": action, "count": count}, "confidence": 85}
+
+    # ── Window management ─────────────────────────────────────────────────
+    m = _WINDOW_RE.match(low)
+    if m:
+        verb = m.group(1)
+        if verb.startswith("minimi"):
+            action = "minimize"
+        elif verb.startswith("maximi"):
+            action = "maximize"
+        elif verb == "restore":
+            action = "restore"
+        else:
+            action = "show_desktop" if "desktop" in low else "restore"
+        return {"type": "command", "intent": "window_manage",
+                "entities": {"action": action}, "confidence": 85}
+
+    # ── Keyboard input ────────────────────────────────────────────────────
+    m = _KEYS_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "type_text",
+                "entities": {"text": m.group(2).strip()}, "confidence": 80}
+    m = _SEQ_KEYS_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "press_key",
+                "entities": {"key": m.group(1)}, "confidence": 80}
+    m = _SCROLL_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "scroll",
+                "entities": {"direction": m.group(1)}, "confidence": 80}
+
+    # ── Local file lookup ────────────────────────────────────────────────
+    # Must run BEFORE the site-search branch, which would otherwise turn
+    # "find my file report.pdf" into a Google search.
+    m = _FIND_FILE_RE.match(low)
+    if m:
+        return {"type": "command", "intent": "find_file",
+                "entities": {"query": m.group(1).strip()}, "confidence": 80}
+
     # ── Window / app management ───────────────────────────────────────────
     m = _OPEN_RE.match(low)
     if m:
@@ -258,6 +337,8 @@ EXECUTABLE_INTENTS = frozenset({
     "open_app", "open_url", "play_song", "media_control", "system_action",
     "screenshot", "translate", "send_message", "get_system_info", "get_weather",
     "close_app", "focus_app", "analyze_data",
+    "browser_tab", "window_manage", "type_text", "press_key", "scroll",
+    "find_file",
     "read_email", "draft_email", "schedule_event", "add_task",
 })
 

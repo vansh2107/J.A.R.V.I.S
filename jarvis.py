@@ -1423,6 +1423,16 @@ class JarvisEngine:
             _browser    = _parsed["browser"]
             _is_browser = _parsed["force_browser"]
             _skip_files = _parsed["skip_files"]
+            # Browser tab requests ("open 2nd tab", "open new tab") are not
+            # apps: the launcher would search for an executable named "2nd tab".
+            if _parsed["tab_action"]:
+                _ok, _msg = SystemActions.control_browser(_parsed["tab_action"],
+                                                         _parsed["tab_count"], _browser)
+                jarvis_say(f"{_msg}, Boss.", Colors.GREEN if _ok else Colors.YELLOW)
+                JarvisLogger.log_action({"command": command, "intent": "browser_tab",
+                                         "action": _parsed["tab_action"], "success": _ok})
+                self._record_turn(command, _msg)
+                return
             if _target:
                 try:
                     from modules.launcher import LauncherOrchestrator
@@ -1487,6 +1497,39 @@ class JarvisEngine:
                     jarvis_say(f"Could not {_action}: {_msg}", Colors.RED)
                 JarvisLogger.log_action({"command": command, "intent": "media_control",
                                          "action": _action, "success": False, "error": _msg})
+            return
+
+        # -- Window / keyboard / file-lookup intercept -------------------------
+        # Deterministic primitives: window management, literal typing, tab
+        # navigation and local file search. Without these they fall to the AI
+        # router, which can only answer about them, never do them.
+        from cognition.command_intent import classify_command
+        _quick = classify_command(command)
+        if _quick and _quick.get("intent") in (
+            "browser_tab", "window_manage", "type_text", "press_key", "scroll", "find_file",
+        ):
+            _q_intent = _quick["intent"]
+            _q_ent    = _quick.get("entities", {})
+            if _q_intent == "browser_tab":
+                _ok, _msg = SystemActions.control_browser(
+                    _q_ent.get("action", "new"), _q_ent.get("count", 1))
+            elif _q_intent == "window_manage":
+                _ok, _msg = SystemActions.manage_windows(_q_ent.get("action", "minimize"))
+            elif _q_intent == "type_text":
+                _ok, _msg = SystemActions.send_keys(_q_ent.get("text", ""))
+            elif _q_intent == "press_key":
+                pyautogui.press(_q_ent.get("key", "enter"))
+                _ok, _msg = True, f"Pressed {_q_ent.get('key', 'enter')}"
+            elif _q_intent == "scroll":
+                _amount = 5 if _q_ent.get("direction") == "up" else -5
+                pyautogui.scroll(_amount)
+                _ok, _msg = True, f"Scrolled {_q_ent.get('direction', 'down')}"
+            else:
+                _ok, _msg = SystemActions.find_file(_q_ent.get("query", ""))
+            jarvis_say(f"{_msg}, Boss.", Colors.GREEN if _ok else Colors.YELLOW)
+            JarvisLogger.log_action({"command": command, "intent": _q_intent,
+                                     "success": _ok, "entities": _q_ent})
+            self._record_turn(command, _msg)
             return
 
         # -- System Query Intercept -------------------------------------------
