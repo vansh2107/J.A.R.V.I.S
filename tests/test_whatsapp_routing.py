@@ -97,6 +97,29 @@ def test_targetless_send_without_history_asks_user():
     assert p["valid"] and not resolved
 
 
+# ── App management vs messaging ──────────────────────────────────────────────
+# "close whatsapp" / "open whatsapp" mention the app but are not sends; the
+# messaging pattern used to claim them and the user was asked who to send to.
+
+@pytest.mark.parametrize("cmd,intent,app", [
+    ("close whatsapp", "close_app", "whatsapp"),
+    ("open whatsapp", "open_app", "whatsapp"),
+    ("close whatsapp web", "close_app", "whatsapp web"),
+])
+def test_whatsapp_app_commands_are_not_sends(cmd, intent, app):
+    from cognition.command_intent import classify_command
+    out = classify_command(cmd)
+    assert out is not None, f"{cmd!r} should classify as a command"
+    assert out["intent"] == intent
+    assert out["entities"].get("app") == app
+
+
+def test_send_to_whatsapp_still_classifies_as_send():
+    from cognition.command_intent import classify_command
+    out = classify_command("send hi on whatsapp")
+    assert out is not None and out["intent"] == "send_message"
+
+
 # ── AI-router prompt must offer send_message, not force system_action ─────────
 
 def test_intent_prompt_has_send_message_intent():

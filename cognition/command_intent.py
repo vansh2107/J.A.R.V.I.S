@@ -250,7 +250,10 @@ def classify_command(text: str) -> Optional[Dict]:
                 "confidence": 80}
 
     # ── Messaging ──────────────────────────────────────────────────────────
-    if _WHATSAPP_RE.search(low):
+    # "close whatsapp" / "open whatsapp" are app-management commands, not
+    # sends: the bare keyword must never claim them before the close/open
+    # branches below.
+    if _WHATSAPP_RE.search(low) and not re.match(r"^(?:open|launch|start|close|quit|exit)\b", low):
         return {"type": "command", "intent": "send_message",
                 "entities": {}, "confidence": 70}
 
