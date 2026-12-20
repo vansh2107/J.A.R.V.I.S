@@ -25,24 +25,29 @@ class ChatManager:
     
     @staticmethod
     def get_fast_response(text: str) -> Optional[str]:
-        """# NEW: Instant response for simple greetings/status without AI."""
-        text = text.lower().strip()
-        
+        """# NEW: Instant response for simple greetings/status without AI.
+
+        Whole-utterance matching only: a greeting prefix used to claim any
+        short sentence ("hey jarvis which model should i use" starts with
+        "hey"), replacing a real question with canned boilerplate.
+        """
+        text = text.lower().strip().rstrip("?.!")
+        # Strip a leading wake word so "hey jarvis" is still a bare greeting;
+        # a wake word alone ("hey jarvis") collapses to the bare greeting.
+        text = re.sub(r"^(?:hey|hi|hello|ok|okay)\s+jarvis\b[, ]*", "", text).strip()
+        if not text:
+            text = "hi"
+
         intent_map = {
-            "greeting": (["hi", "hello", "hey", "greetings"], ["Hello! How can I help you today?", "Greetings!", "At your service, Boss."]),
-            "status": (["how are you", "status"], ["I'm functioning at 100% capacity.", "All systems nominal.", "Optimized and ready."]),
+            "greeting": (["hi", "hello", "hey", "greetings", "yo", "hi jarvis", "hello jarvis"],
+                         ["Hello! How can I help you today?", "Greetings!", "At your service, Boss."]),
+            "status": (["how are you", "status", "how are you doing", "how's it going", "how is it going"],
+                       ["I'm functioning at 100% capacity.", "All systems nominal.", "Optimized and ready."]),
             "help": (["help", "what can you do"], ["I can play songs, open apps, and control your system."])
         }
-        
+
         for intent, (keywords, res_list) in intent_map.items():
-            is_match = False
-            for kw in keywords:
-                # Matches if exactly the keyword OR keyword + short tail (e.g. "hello jarvis")
-                if text == kw or (text.startswith(kw) and len(text.split()) <= 3):
-                    is_match = True
-                    break
-            
-            if is_match:
+            if text in keywords:
                 import random
                 return random.choice(res_list)
         return None

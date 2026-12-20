@@ -57,6 +57,28 @@ _NEG_BARE = frozenset({
 })
 
 
+# ── Soft acknowledgements ────────────────────────────────────────────────────
+# "how's the research going?" → "good" is a satisfied status reply, not a
+# command. These are NOT affirmatives: they must never confirm a pending
+# action (that would execute something on a mere "good"). They only tell the
+# conversation layer that a question was answered positively, so the next turn
+# continues the topic instead of falling back to "how can I assist you".
+_SOFT_POSITIVE = frozenset({
+    "good", "fine", "great", "great thanks", "good thanks", "all good",
+    "pretty good", "very good", "well", "going well", "it's going well",
+    "its going well", "so far so good", "excellent", "nice", "cool",
+    "not bad", "wonderful", "perfect", "awesome",
+})
+_SOFT_NEGATIVE = frozenset({
+    "bad", "not good", "going bad", "it's bad", "its bad", "stuck",
+    "struggling", "not well", "meh", "terrible", "awful",
+})
+_SOFT_NEUTRAL = frozenset({
+    "nothing", "nothing much", "not much", "none", "no plan", "no plans",
+    "just chilling", "just thinking", "nothing yet", "idle",
+})
+
+
 def normalize(text: str) -> str:
     """Canonical form for phrase matching: lowercase, punctuation collapsed,
     whitespace squeezed. 'Yes, please!' -> 'yes please'."""
@@ -86,6 +108,16 @@ def is_negative(text: str) -> bool:
 def is_send(text: str) -> bool:
     """True if `text` explicitly means 'send the pending reply/message'."""
     return normalize(text) in _SEND_PHRASES
+
+
+def is_soft_ack(text: str) -> bool:
+    """True if `text` is a short status reply ("good", "nothing", "fine").
+
+    Such a reply answers a question JARVIS asked; it never confirms an action.
+    Callers use it to keep the conversation thread going, not to execute.
+    """
+    t = normalize(text)
+    return t in _SOFT_POSITIVE or t in _SOFT_NEGATIVE or t in _SOFT_NEUTRAL
 
 
 # Expose the frozensets for channels that want to extend matching with

@@ -161,6 +161,10 @@ class CommandParser:
         t = (target or "").strip().lower()
         if not t:
             return None, 0
+        # A browser qualifier never changes what a tab command means: "close
+        # the tab in brave" is still tab-level (leaving it as the app name
+        # "the tab in brave" used to close the whole browser).
+        t = re.sub(r"\s+(?:in|on|of)\s+[a-z0-9 ]+$", "", t).strip()
         m = re.match(r"^(?:close\s+)?(?:this\s+|current\s+)?tab$", t)
         if m and t.startswith("close"):
             return "close", 1

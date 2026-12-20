@@ -844,6 +844,44 @@ class JarvisEngine:
         self._record_turn(_key, _fact)
         return True
 
+    def _handle_model_question(self, cmd_lower: str) -> bool:
+        """Answer 'which model should I use' from the models actually configured
+        here, instead of sending it to the live-web-search path (which has no
+        verified data for a local configuration and answered with a failure).
+
+        Only the active text model is named: a provider may be in cooldown or
+        out of quota, so claiming it as the one in use would be a guess.
+        """
+        _low = cmd_lower.strip().rstrip("?.!")
+        # Only questions about THIS setup are answered locally; a general
+        # "which model is best for coding" is a real question for the chat AI.
+        _is_model_q = "model" in _low and any(
+            c in _low for c in ("should i use", "am i using", "are you using",
+                                "do you use", "you running", "you use", "to use")
+        )
+        if not _is_model_q:
+            return False
+        try:
+            from core.ai_providers import available_providers
+            _providers = available_providers()
+        except Exception:
+            _providers = []
+        if not _providers:
+            _msg = ("No AI provider is configured right now, Boss, so there is no "
+                    "model to recommend until a key is set.")
+        else:
+            _pid, _key, _endpoint, _model = _providers[0]
+            _others = [p[0] for p in _providers[1:]]
+            _msg = (f"I'm running on {_model} via {_pid} right now, Boss.")
+            if _others:
+                _msg += f" {', '.join(_others)} {'is' if len(_others) == 1 else 'are'} configured as failover."
+            _msg += (" For this machine's file and app work, the model matters less "
+                     "than the deterministic command layer, which handles those "
+                     "without any model at all.")
+        jarvis_say(_msg, Colors.CYAN)
+        self._record_turn(cmd_lower, _msg)
+        return True
+
     def _handle_google_command(self, command: str, cmd_lower: str) -> bool:
         """Route Google-integration voice/text commands. Returns True if the
         command was handled here (so handle_command can return early).
@@ -1857,6 +1895,8 @@ class JarvisEngine:
         # code?"). Answer from local knowledge instead.
         if self._handle_known_entity(cmd_lower):
             return
+        if self._handle_model_question(cmd_lower):
+            return
         if _pre_classified and _pre_classified.get("intent") == "open_url":
             # Deterministic site navigation ("search crex", "search youtube for
             # X") bypasses the generic web-search live-data path and reaches the
@@ -1871,10 +1911,19 @@ class JarvisEngine:
             else:
                 jarvis_say("Searching the web, Boss...", Colors.CYAN)
                 response = SearchManager.answer_with_realtime(command)
-                jarvis_say(response, Colors.MAGENTA)
-                action_ctx.update_ctx(last_search_query=command)
-                JarvisLogger.log_action({"command": command, "intent": "web_search", "success": True})
-                return
+                if response:
+                    jarvis_say(response, Colors.MAGENTA)
+                    # Keep the turn in history: without it the next message has
+                    # no idea what was just said and the thread resets.
+                    self._record_turn(command, response)
+                    action_ctx.update_ctx(last_search_query=command)
+                    JarvisLogger.log_action({"command": command, "intent": "web_search", "success": True})
+                    return
+                # No verified live data: do NOT dead-end on a search failure.
+                # Fall through to the conversation layer, which can still give
+                # a real answer (and "which model should I use" is not even a
+                # live-data question).
+                logging.debug(f"Web search found nothing for {command!r}; falling through to chat")
 
         # =======================================================================
         # LAYER 1.5: UNRESOLVED AFFIRMATIVE / NEGATIVE GUARD  ← anti-hallucination
@@ -1959,7 +2008,14 @@ class JarvisEngine:
             elif ai_data.get("type") == "chat":
                 response = ChatManager.generate_ai_response(command, self._build_ai_context())
             else:
-                fast = ChatManager.get_fast_response(command)
+                # get_fast_response is only consulted for input the AI router
+                # did NOT understand as chat. A greeting there is fine, but
+                # applying it to a real question ("which model should I use")
+                # would answer with canned boilerplate: only use it when the
+                # router's own output says the input is a plain greeting.
+                fast = None
+                if ai_data.get("type") in ("fallback", "none", None):
+                    fast = ChatManager.get_fast_response(command)
                 response = fast if fast else ChatManager.generate_ai_response(command, self._build_ai_context())
         
         # # NEW: Execute query automation (opens relevant platforms)
@@ -2039,18 +2095,21 @@ class JarvisEngine:
         else:
             # Final fallback — check if this needs real-time data even though
             # it didn't hit the search intercept (e.g. "bitcoin price", "ipl score")
+            rt_response = ""
             if SearchManager.needs_realtime(command):
                 jarvis_say("Fetching that for you, Boss...", Colors.CYAN)
                 rt_response = SearchManager.answer_with_realtime(command)
-                if rt_response and "INSUFFICIENT_DATA" not in rt_response:
+                if rt_response:
                     jarvis_say(rt_response, Colors.GREEN)
                     self._record_turn(command, rt_response)
-                else:
-                    jarvis_say(
-                        "Couldn't verify live data right now, Boss. Try searching directly.",
-                        Colors.YELLOW
-                    )
-                JarvisLogger.log_action({"command": command, "intent": "realtime_answer", "success": True})
+                    JarvisLogger.log_action({"command": command, "intent": "realtime_answer", "success": True})
+            # Either not a live-data query, or live data was unavailable: a
+            # missing search result must never end the turn with a dead end.
+            if not rt_response:
+                fallback = ChatManager.generate_ai_response(command, self._build_ai_context())
+                jarvis_say(fallback)
+                self._record_turn(command, fallback)
+                JarvisLogger.log_action({"command": command, "intent": "chat_fallback", "success": True})
             else:
                 fallback = ChatManager.generate_ai_response(command, self._build_ai_context())
                 jarvis_say(fallback)

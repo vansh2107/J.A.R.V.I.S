@@ -70,7 +70,10 @@ class DialogueContinuityEngine:
         # answered conversationally, not treated as a dangling "yes".
         self.awaiting_input: Optional[str] = None
         self._awaiting_since: float = 0.0
-        self._awaiting_ttl: float = 120.0
+        # Aligned with timeout_threshold (5 min): a reply given a minute or two
+        # after the question is still an answer to it. Kept short enough that a
+        # stale question from a previous session can never claim a later "yes".
+        self._awaiting_ttl: float = 300.0
 
         # Sliding history window
         self.history: List[ConversationTurn] = []
@@ -105,7 +108,7 @@ class DialogueContinuityEngine:
             log.debug(f"DialogueContinuity: Set active proposal -> {proposal.text}")
             self._save_state()
 
-    def set_awaiting_input(self, question: str, ttl: float = 120.0) -> None:
+    def set_awaiting_input(self, question: str, ttl: float = 300.0) -> None:
         """Remember that JARVIS just asked an open-ended question (a proactive
         check-in, not an action proposal), so a short reply like "yes" is
         answered as conversation instead of hitting the dangling-yes guard."""
@@ -129,12 +132,14 @@ class DialogueContinuityEngine:
         """If an open question is pending and `text` is a short reply to it,
         consume the pending question and return a conversational response.
         Returns None when nothing is pending or the input is a new command."""
-        from utilities.confirm_phrases import normalize as _norm, is_affirmative, is_negative
+        from utilities.confirm_phrases import (
+            normalize as _norm, is_affirmative, is_negative, is_soft_ack,
+        )
         with self._lock:
             question = self.awaiting_input
             if not question:
                 return None
-            ttl = getattr(self, "_awaiting_ttl", 120.0)
+            ttl = getattr(self, "_awaiting_ttl", 300.0)
             # >= so a zero (or already-elapsed) ttl expires immediately, even
             # when both timestamps fall in the same clock tick.
             if (time.time() - self._awaiting_since) >= ttl:
@@ -150,6 +155,14 @@ class DialogueContinuityEngine:
                 reply = "Understood, Boss. What would you like me to look at?"
             elif clean in ("maybe", "perhaps", "not sure", "possibly"):
                 reply = "No rush, Boss. I'm here when you decide."
+            elif is_soft_ack(clean):
+                # "good" / "nothing" answer the check-in without a yes/no.
+                # Without this they fell through to the AI, which had no idea
+                # a question was pending and reset to "how can I assist you".
+                reply = "Good to hear, Boss. What are we tackling next?"
+                if clean in ("nothing", "nothing much", "not much", "none",
+                             "no plan", "no plans", "nothing yet", "idle"):
+                    reply = "No problem, Boss. I'm standing by: say the word when you want something."
             else:
                 # Not a reply to the check-in: a new command. Leave the state
                 # alone and let the normal pipeline handle it.
@@ -330,8 +343,20 @@ class DialogueContinuityEngine:
                         self.state = DialogueState[state_val]
                     self.awaiting_input = data.get("awaiting_input")
                     self._awaiting_since = data.get("awaiting_since", 0.0)
+                    # The TTL is instance state, not persisted: a question saved
+                    # with a long ttl must not be revived forever by a reload
+                    # that resets _awaiting_ttl to its default.
+                    self._awaiting_ttl = data.get("awaiting_ttl", self._awaiting_ttl)
                     self.context_metadata = data.get("context_metadata", {})
                     self.last_interaction_time = data.get("last_interaction_time", time.time())
+                    # A question from a past session (older than its ttl) is
+                    # stale: drop it so a later short reply is never answered
+                    # as if it belonged to this conversation.
+                    if (self.awaiting_input
+                            and (time.time() - self._awaiting_since) >= self._awaiting_ttl):
+                        self.awaiting_input = None
+                        if self.state == DialogueState.AWAITING_INPUT:
+                            self.state = DialogueState.IDLE
         except Exception as e:
             log.warning(f"DialogueContinuity: Failed to load state ({e})")
 
@@ -348,6 +373,7 @@ class DialogueContinuityEngine:
                 "current_topic": self.current_topic,
                 "awaiting_input": self.awaiting_input,
                 "awaiting_since": self._awaiting_since,
+                "awaiting_ttl": self._awaiting_ttl,
                 "context_metadata": self.context_metadata,
                 "last_interaction_time": self.last_interaction_time,
             }

@@ -52,9 +52,17 @@ class SearchManager:
 
     @staticmethod
     def is_search_query(text: str) -> bool:
-        """Check if user query is asking for real-time information (keyword-based)."""
+        """Check if user query is asking for real-time information (keyword-based).
+
+        Keywords match as whole words only: substring matching made "research"
+        contain "search", so an ordinary "how's the research going?" was sent
+        down the live-web-search path.
+        """
         text_lower = text.lower()
-        return any(keyword in text_lower for keyword in SearchManager.SEARCH_KEYWORDS)
+        return any(
+            re.search(rf"\b{re.escape(keyword)}\b", text_lower)
+            for keyword in SearchManager.SEARCH_KEYWORDS
+        )
 
     @staticmethod
     def needs_realtime(text: str) -> bool:
@@ -71,23 +79,30 @@ class SearchManager:
 
     @staticmethod
     def answer_with_realtime(query: str) -> str:
-        """Fetch live data, validate, and generate a grounded AI answer."""
+        """Fetch live data, validate, and generate a grounded AI answer.
+
+        Returns "" when no verified live data exists. The caller decides what
+        to do next (open sources, answer conversationally): this layer must
+        never turn a missing-data case into a spoken dead end, because a
+        question like "which model should I use" is not a live-data query at
+        all and deserves a real answer, not a search failure message.
+        """
         data = SearchManager.search_google(query)
         if data:
             context = SearchManager.build_search_context(data)
             if context:
                 response = SearchManager.generate_search_response(query, context)
-                if "INSUFFICIENT_DATA" not in response:
+                if response and "INSUFFICIENT_DATA" not in response:
                     return response
-        
+
         # Fallback to NewsAPI if Google lacked strict data
         news_context = SearchManager.fetch_news(query)
         if news_context:
             response = SearchManager.generate_search_response(query, news_context)
-            if "INSUFFICIENT_DATA" not in response:
+            if response and "INSUFFICIENT_DATA" not in response:
                 return response
-        
-        return "I couldn't find verified live data for that right now, Boss."
+
+        return ""
     
     @staticmethod
     def search_google(query: str, num_results: int = 5) -> dict:

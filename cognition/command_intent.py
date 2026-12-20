@@ -92,11 +92,14 @@ _LOCK_RE = re.compile(r"^(lock|lock the (?:system|computer|pc|screen|workstation
 # Browser tab control: "open 2nd tab", "new tab", "next tab", "close this tab".
 _TAB_RE = re.compile(
     r"^(?:open|close|switch to|go to|show)\s+(?:a\s+|the\s+)?"
-    r"(?:(?:new|another|fresh|next|previous|prev|last)\s+(?:browser\s+)?tab"
+    r"(?:"
+    r"(?:new|another|fresh|next|previous|prev|last)\s+(?:browser\s+)?tab"
     r"|(?:\d+|[a-z0-9]+(?:st|nd|rd|th))\s+tab"
     r"|(?:this|current)\s+tab"
-    r"|tab\s+\d+)$"
-    r"|^(next|previous|prev)\s+tab$"
+    r"|tab(?:\s+\d+)?"
+    # "close the tab in brave": a tab is a tab whatever browser it is in.
+    r")(?:\s+(?:in|on|of)\s+[a-z0-9 ]+)?$"
+    r"|^(?:next|previous|prev)\s+tab$"
 )
 # Window management: "minimize all windows", "maximize window", "show desktop".
 _WINDOW_RE = re.compile(
