@@ -63,6 +63,36 @@ _TRANSLATE_RE = re.compile(r"^translate\s+(.+?)\s+(?:to|into|in)\s+([a-zA-Z\-]+)
 _VOLUME_RE = re.compile(r"^(volume\s+(?:up|down)|increase\s+volume|decrease\s+volume|raise\s+volume|lower\s+volume|reduce\s+volume|set\s+volume|mute|unmute)\b")
 _LOCK_RE = re.compile(r"^(lock|lock the (?:system|computer|pc|screen|workstation)|sleep|go to sleep|shutdown|shut down|power off)\b")
 
+# "search youtube for lofi" / "search on youtube" / "search crex" style
+# requests navigate to a known site; they are not requests for live web data.
+# The actual site allowlist lives in SystemActions.WEB_APPS so "open crex" and
+# "search crex" can never disagree.
+_SEARCH_SITE_RE = re.compile(
+    r"^(?:search|look\s+up|find)\s+(?:on\s+|in\s+)?(.+?)"
+    r"(?:\s+for\s+(.+))?$"
+)
+# Site-specific search URL templates. Known sites without an entry open their
+# home page directly; unknown non-site search targets use Google Search.
+_SITE_SEARCH_URLS = {
+    "youtube":       "https://www.youtube.com/results?search_query={}",
+    "google":        "https://www.google.com/search?q={}",
+    "spotify":       "https://open.spotify.com/search/{}",
+    "amazon":        "https://www.amazon.in/s?k={}",
+    "github":        "https://github.com/search?q={}",
+    "reddit":        "https://www.reddit.com/search/?q={}",
+    "wikipedia":     "https://en.wikipedia.org/w/index.php?search={}",
+    "stackoverflow": "https://stackoverflow.com/search?q={}",
+    "stack overflow":"https://stackoverflow.com/search?q={}",
+    "twitter":       "https://twitter.com/search?q={}",
+    "instagram":     "https://www.instagram.com/explore/search/keyword/?q={}",
+    "netflix":       "https://www.netflix.com/search?q={}",
+    "maps":          "https://www.google.com/maps/search/{}",
+    "google maps":   "https://www.google.com/maps/search/{}",
+    "gmail":         "https://mail.google.com/mail/u/0/#search/{}",
+    "crex":          "https://crex.live",
+    "crex live":     "https://crex.live",
+}
+
 _MEDIA_ACTION_ALIASES = {
     "pause": "pause", "resume": "resume", "stop": "pause", "skip": "next",
     "next": "next", "previous": "previous", "prev": "previous",
@@ -182,6 +212,32 @@ def classify_command(text: str) -> Optional[Dict]:
     if m:
         return {"type": "command", "intent": "open_app",
                 "entities": {"app": m.group(2).strip()}, "confidence": 75}
+
+    # ── Site search: "search youtube [for X]" navigates, never live data ───
+    m = _SEARCH_SITE_RE.match(low)
+    if m:
+        target = m.group(1).strip()
+        query = (m.group(2) or "").strip()
+        from execution.system_actions import SystemActions
+        # Known web apps are canonical and cover crex/youtube/google/etc.
+        if target in SystemActions.WEB_APPS:
+            home_url = SystemActions.WEB_APPS[target]
+            template = _SITE_SEARCH_URLS.get(target, home_url)
+        elif SystemActions.is_url(target):
+            home_url = SystemActions.normalize_url(target)
+            template = _SITE_SEARCH_URLS.get("google", "https://www.google.com/search?q={}")
+        else:
+            # Unknown target: "search python tutorials" is a Google search;
+            # "search crex" is caught above through WEB_APPS.
+            home_url = "https://www.google.com"
+            template = "https://www.google.com/search?q={}"
+        if query:
+            from urllib.parse import quote_plus
+            url = template.format(quote_plus(query))
+        else:
+            url = home_url
+        return {"type": "command", "intent": "open_url",
+                "entities": {"url": url}, "confidence": 82}
 
     m = _CLOSE_RE.match(low)
     if m:

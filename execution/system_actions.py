@@ -387,6 +387,8 @@ class SystemActions:
         "calendar":     "https://calendar.google.com",
         # Media / entertainment
         "youtube":      "https://www.youtube.com",
+        "crex":         "https://crex.live",
+        "crex live":    "https://crex.live",
         "netflix":      "https://www.netflix.com",
         "prime video":  "https://www.primevideo.com",
         "hotstar":      "https://www.hotstar.com",

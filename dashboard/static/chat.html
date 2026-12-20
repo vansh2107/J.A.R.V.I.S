@@ -170,10 +170,10 @@
       <button class="action send" id="sendBtn">SEND</button>
     </div>
     <div class="toggles">
-      <label><input type="checkbox" id="speakJarvis" checked> Speak JARVIS replies</label>
-      <label><input type="checkbox" id="muteAll"> Mute dashboard audio</label>
+      <label><input type="checkbox" id="speakJarvis"> Speak JARVIS replies in this browser</label>
+      <label><input type="checkbox" id="muteAll"> Mute browser speech</label>
     </div>
-    <div class="hint">Voice replies use your browser's speech synthesis. CLI keeps all system logs.</div>
+    <div class="hint">JARVIS already speaks through the system voice. Enable browser speech only if you want a second voice here. CLI keeps all system logs.</div>
   </footer>
 
 <script>
@@ -275,8 +275,8 @@
     const text = msg.value.trim();
     if (!text) return;
     msg.value = "";
-    // Optimistically show the user's own message; the server will also echo it
-    // back through the bus, and we de-dupe below by ignoring our own echo.
+    // The server echoes this typed message through the conversation bus, so it
+    // appears even after a reload or in another dashboard tab.
     try {
       const r = await fetch("/dashboard/chat/send", {
         method: "POST",

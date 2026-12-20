@@ -1766,8 +1766,14 @@ class JarvisEngine:
         # not be turned into a web search just because it contains a search
         # keyword. Commands fall through to the AI/execution layer instead.
         from cognition.command_intent import classify_command as _classify
-        _is_cmd = _classify(command) is not None
-        if not _is_cmd and SearchManager.is_search_query(cmd_lower):
+        _pre_classified = _classify(command)
+        _is_cmd = _pre_classified is not None
+        if _pre_classified and _pre_classified.get("intent") == "open_url":
+            # Deterministic site navigation ("search crex", "search youtube for
+            # X") bypasses the generic web-search live-data path and reaches the
+            # same open_url sandbox below as other commands.
+            pass
+        elif not _is_cmd and SearchManager.is_search_query(cmd_lower):
             # Run AI routing FIRST to check if this is a query that needs URL automation
             ai_data_pre = IntentRouter.route(command)
             if QueryAutomation.should_automate(ai_data_pre):
@@ -1795,6 +1801,17 @@ class JarvisEngine:
         from utilities.confirm_phrases import is_affirmative, is_negative
         _norm_cmd = _norm_phrase(cmd_lower)
         if is_affirmative(_norm_cmd) or is_negative(_norm_cmd):
+            # If JARVIS asked an open-ended question (proactive check-in), a
+            # short reply is conversation, not a dangling confirmation.
+            try:
+                from core.dialogue_continuity import continuity_engine
+                _awaiting_reply = continuity_engine.take_awaiting_reply(cmd_lower)
+            except Exception:
+                _awaiting_reply = None
+            if _awaiting_reply:
+                jarvis_say(_awaiting_reply, Colors.CYAN)
+                self._record_turn(command, _awaiting_reply)
+                return
             _verb = "do" if is_affirmative(_norm_cmd) else "skip"
             msg = (f"I'm not sure what to {_verb} right now, Boss — "
                    "nothing is pending. What would you like me to do?")
@@ -1822,12 +1839,22 @@ class JarvisEngine:
             from cognition.command_intent import (
                 classify_command, is_actionable, is_executable,
             )
-            if not is_actionable(ai_data) or (
+            # Deterministic rescue runs BEFORE query automation. An exact,
+            # unambiguous command such as "search crex", "search youtube for
+            # X", or "open brave" must never be converted into an explanatory
+            # or live-data answer merely because the AI router called it a
+            # "query".
+            _rescued = classify_command(command)
+            if _rescued and is_executable(_rescued):
+                logging.debug(
+                    f"AI said {ai_data.get('type')}/{ai_data.get('intent')}; "
+                    f"rescued as {_rescued['intent']}"
+                )
+                ai_data = _rescued
+            elif not is_actionable(ai_data) or (
                 ai_data.get("type") == "command" and not is_executable(ai_data)
             ):
-                _rescued = classify_command(command)
                 if _rescued:
-                    logging.debug(f"AI said {ai_data.get('type')}/{ai_data.get('intent')}; rescued as {_rescued['intent']}")
                     ai_data = _rescued
 
             # # NEW: Query Automation - Check if this is an information query

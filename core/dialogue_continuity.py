@@ -65,7 +65,13 @@ class DialogueContinuityEngine:
         self.state = DialogueState.IDLE
         self.current_topic: Optional[str] = None
         self.active_proposal: Optional[ConversationProposal] = None
-        
+        # Open-ended question JARVIS last asked (e.g. a proactive check-in).
+        # Unlike a proposal it promises no action: a short reply to it should be
+        # answered conversationally, not treated as a dangling "yes".
+        self.awaiting_input: Optional[str] = None
+        self._awaiting_since: float = 0.0
+        self._awaiting_ttl: float = 120.0
+
         # Sliding history window
         self.history: List[ConversationTurn] = []
         self.max_history = 10
@@ -98,6 +104,61 @@ class DialogueContinuityEngine:
             self.last_interaction_time = time.time()
             log.debug(f"DialogueContinuity: Set active proposal -> {proposal.text}")
             self._save_state()
+
+    def set_awaiting_input(self, question: str, ttl: float = 120.0) -> None:
+        """Remember that JARVIS just asked an open-ended question (a proactive
+        check-in, not an action proposal), so a short reply like "yes" is
+        answered as conversation instead of hitting the dangling-yes guard."""
+        with self._lock:
+            self.awaiting_input = (question or "").strip() or None
+            self._awaiting_since = time.time()
+            self._awaiting_ttl = ttl
+            if self.state == DialogueState.IDLE:
+                self.state = DialogueState.AWAITING_INPUT
+            self._save_state()
+
+    def clear_awaiting_input(self) -> None:
+        with self._lock:
+            if self.awaiting_input is not None:
+                self.awaiting_input = None
+                if self.state == DialogueState.AWAITING_INPUT:
+                    self.state = DialogueState.IDLE
+                self._save_state()
+
+    def take_awaiting_reply(self, text: str) -> Optional[str]:
+        """If an open question is pending and `text` is a short reply to it,
+        consume the pending question and return a conversational response.
+        Returns None when nothing is pending or the input is a new command."""
+        from utilities.confirm_phrases import normalize as _norm, is_affirmative, is_negative
+        with self._lock:
+            question = self.awaiting_input
+            if not question:
+                return None
+            ttl = getattr(self, "_awaiting_ttl", 120.0)
+            # >= so a zero (or already-elapsed) ttl expires immediately, even
+            # when both timestamps fall in the same clock tick.
+            if (time.time() - self._awaiting_since) >= ttl:
+                self.awaiting_input = None
+                if self.state == DialogueState.AWAITING_INPUT:
+                    self.state = DialogueState.IDLE
+                self._save_state()
+                return None
+            clean = _norm(text)
+            if is_affirmative(clean):
+                reply = "Glad to hear it, Boss. What are we tackling next?"
+            elif is_negative(clean):
+                reply = "Understood, Boss. What would you like me to look at?"
+            elif clean in ("maybe", "perhaps", "not sure", "possibly"):
+                reply = "No rush, Boss. I'm here when you decide."
+            else:
+                # Not a reply to the check-in: a new command. Leave the state
+                # alone and let the normal pipeline handle it.
+                return None
+            self.awaiting_input = None
+            if self.state == DialogueState.AWAITING_INPUT:
+                self.state = DialogueState.IDLE
+            self._save_state()
+            return reply
 
     def clear_proposal(self) -> None:
         with self._lock:
@@ -151,6 +212,7 @@ class DialogueContinuityEngine:
         self.state = DialogueState.IDLE
         self.current_topic = None
         self.active_proposal = None
+        self.awaiting_input = None
         self.context_metadata = {}
 
     def interpret_reply(self, text: str) -> Tuple[str, float]:
@@ -266,18 +328,26 @@ class DialogueContinuityEngine:
                     state_val = data.get("state")
                     if state_val:
                         self.state = DialogueState[state_val]
+                    self.awaiting_input = data.get("awaiting_input")
+                    self._awaiting_since = data.get("awaiting_since", 0.0)
                     self.context_metadata = data.get("context_metadata", {})
                     self.last_interaction_time = data.get("last_interaction_time", time.time())
         except Exception as e:
             log.warning(f"DialogueContinuity: Failed to load state ({e})")
 
     def _save_state(self) -> None:
+        # ":memory:" (and any path without a directory) is a test/no-persistence
+        # sentinel: keep state in the instance only.
+        if not os.path.dirname(self.path):
+            return
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             temp = self.path + ".tmp"
             data = {
                 "state": self.state.name,
                 "current_topic": self.current_topic,
+                "awaiting_input": self.awaiting_input,
+                "awaiting_since": self._awaiting_since,
                 "context_metadata": self.context_metadata,
                 "last_interaction_time": self.last_interaction_time,
             }

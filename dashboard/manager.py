@@ -93,8 +93,8 @@ class DashboardManager:
 
             Runs handle_command on a worker thread so the event loop is never
             blocked by the (potentially slow, AI-backed) command processing.
-            The user's input is echoed to the conversation channel by the CLI
-            main loop's publisher, so the dashboard sees it on the round-trip.
+            The typed input is echoed before execution so it appears immediately
+            and independently of any CLI publisher.
             """
             text = (msg.text or "").strip()
             if not text:
@@ -103,11 +103,27 @@ class DashboardManager:
             if engine is None:
                 return {"ok": False, "error": "engine not ready"}
 
+            # Echo the typed turn immediately. Do not rely on handle_command:
+            # the CLI loop has its own publisher, but dashboard HTTP/voice input
+            # does not flow through that loop.
+            try:
+                from core.conversation_bus import conversation_bus as _bus
+                _bus.publish_user(text)
+                _bus.publish_typing(True)
+            except Exception as exc:
+                logger.debug(f"chat user echo failed: {exc}")
+
             def _run():
                 try:
                     engine.handle_command(text)
                 except Exception as e:
                     logger.debug(f"chat handle_command error: {e}")
+                finally:
+                    try:
+                        from core.conversation_bus import conversation_bus as _bus
+                        _bus.publish_typing(False)
+                    except Exception:
+                        pass
 
             threading.Thread(target=_run, daemon=True, name="ChatCommand").start()
             return {"ok": True}

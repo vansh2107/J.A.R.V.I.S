@@ -8,6 +8,7 @@ and that a broken subscriber can't break the producer.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 
 from core.conversation_bus import ConversationBus
@@ -99,3 +100,32 @@ def test_concurrent_publish_is_safe():
 def test_singleton_exists():
     from core.conversation_bus import conversation_bus
     assert isinstance(conversation_bus, ConversationBus)
+
+
+def test_dashboard_typed_input_is_echoed_to_conversation():
+    """Regression: dashboard HTTP input must appear even though it never
+    passes through the CLI input publisher."""
+    import time
+    from dashboard.manager import DashboardManager
+    from core import conversation_bus as cb_module
+
+    original = cb_module.conversation_bus
+    bus = ConversationBus(max_history=10)
+    cb_module.conversation_bus = bus
+    manager = DashboardManager()
+    manager._jarvis_engine = type("Engine", (), {"handle_command": lambda self, text: None})()
+    # Keep the real router but do not include another router in the test app.
+    route = next(
+        route for route in manager.router.routes
+        if getattr(route, "path", "") == "/dashboard/chat/send"
+    )
+    endpoint = route.endpoint
+    try:
+        message = type("Message", (), {"text": "search crex"})()
+        asyncio.run(endpoint(message))
+        # The HTTP handler starts execution on a worker; publishing user input
+        # happens synchronously before that thread starts.
+        assert any(t["role"] == "user" and t["text"] == "search crex"
+                   for t in bus.recent())
+    finally:
+        cb_module.conversation_bus = original

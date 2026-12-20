@@ -821,6 +821,15 @@ class ProactiveScheduler:
         # otherwise the buddy stays silent during all productive work, which is
         # exactly when a talking buddy should be present. bypass_attention lets it
         # through while still honoring the cooldown/ignore-tracker in _fire.
+        # A check-in that asks a question opens a conversational thread: register
+        # it so a short "yes" is answered as chat instead of hitting the
+        # dangling-yes guard ("I'm not sure what to do right now").
+        if line.rstrip().endswith("?"):
+            try:
+                from core.dialogue_continuity import continuity_engine
+                continuity_engine.set_awaiting_input(line)
+            except Exception:
+                pass
         self._fire("companion_chat", line, Priority.LOW,
                    suggestion_key="companion_chat", bypass_attention=True)
 

@@ -125,6 +125,9 @@ def test_actionable_detection():
     ("switch to vs code",      "focus_app"),
     ("hey jarvis, open spotify", "open_app"),
     ("can you play some jazz", "play_song"),
+    ("search crex",            "open_url"),
+    ("search crex live",       "open_url"),
+    ("search youtube for python", "open_url"),
 ])
 def test_rescue_general_families(text, intent):
     from cognition.command_intent import classify_command
@@ -135,6 +138,34 @@ def test_rescue_general_families(text, intent):
 def test_polite_prefix_is_stripped():
     from cognition.command_intent import normalize_request
     assert normalize_request("Hey Jarvis, could you please open chrome?") == "open chrome"
+
+
+def test_search_crex_uses_known_website():
+    from cognition.command_intent import classify_command
+    out = classify_command("search crex")
+    assert out["intent"] == "open_url"
+    assert out["entities"]["url"] == "https://crex.live"
+
+
+def test_search_crex_live_is_a_known_site():
+    from cognition.command_intent import classify_command
+    out = classify_command("search crex live")
+    assert out["entities"]["url"] == "https://crex.live"
+
+
+def test_open_website_crex_cleans_target_and_requests_browser():
+    from cognition.command_parser import CommandParser
+    parsed = CommandParser.parse_open("open website crex")
+    assert parsed["app"] == "crex"
+    assert parsed["force_browser"] is True
+    assert parsed["skip_files"] is True
+    assert parsed["want_app"] is False  # a web request, not an app request
+
+
+def test_crex_is_a_canonical_web_app():
+    from execution.system_actions import SystemActions
+    assert SystemActions.WEB_APPS["crex"] == "https://crex.live"
+
 
 def test_media_action_aliases():
     from cognition.command_intent import classify_command

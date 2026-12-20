@@ -84,15 +84,35 @@ class CommandParser:
         # ── Step 3: Detect explicit app/website keywords ──────────────────────
         want_app = False
         skip_files = force_browser  # browser flag already implies skip files
-        for keyword in (" app", " application", " program", " software",
-                        " website", " site", " web app"):
+        # Check multi-word phrases before generic " app" so "web app" is not
+        # misclassified as an installed application request.
+        for keyword in (" web app", " website", " site",
+                        " app", " application", " program", " software"):
             if keyword in cmd_lower:
-                want_app = True
+                # "website" is a WEB modifier. The old code set want_app=True,
+                # making "open website crex" take the installed-app path and
+                # ultimately search for a nonexistent executable.
+                if keyword in (" website", " site", " web app"):
+                    force_browser = True
+                else:
+                    want_app = True
                 skip_files = True
                 idx = cmd_lower.find(keyword)
                 cmd_lower = (cmd_lower[:idx] + cmd_lower[idx + len(keyword):]).strip()
                 cmd = (cmd[:idx] + cmd[idx + len(keyword):]).strip()
                 break
+
+        # Remove a LEADING target-type qualifier ("open website crex"). The
+        # keyword loop above only matches leading-space forms (" crex website"),
+        # so this handles the front-position variant and flags the request as
+        # WEB — previously "website crex" stayed as the app name and hit the
+        # installed-app search ("outside whitelisted boundaries").
+        leading_web = re.compile(r"^(?:the\s+|a\s+)?(?:website|site|web\s+app)\s+")
+        if leading_web.search(cmd_lower):
+            cmd_lower = leading_web.sub("", cmd_lower, count=1).strip()
+            cmd = leading_web.sub("", cmd, count=1).strip()
+            force_browser = True
+            skip_files = True
 
         # ── Step 4: Clean trailing noise (only if not a URL) ──────────────────
         if not SystemActions.is_url(cmd_lower):
