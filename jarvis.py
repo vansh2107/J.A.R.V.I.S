@@ -817,6 +817,33 @@ class JarvisEngine:
         except Exception:
             pass
 
+    def _handle_known_entity(self, cmd_lower: str) -> bool:
+        """Answer a bare name JARVIS knows ("claude code") locally.
+
+        Without this, "claude" then "claude code" is answered by the AI as if
+        it were the first mention, because the conversation carries no
+        subject: the user expected JARVIS to already know what Claude Code
+        is. Returns True when handled.
+        """
+        _facts = {
+            "claude code": (
+                "Claude Code is Anthropic's agentic coding tool: it runs in your "
+                "terminal, IDE or the desktop app and can read, edit and run code "
+                "across a whole project on its own, Boss."
+            ),
+            "claude": (
+                "Claude is the AI assistant family made by Anthropic, Boss. "
+                "Say 'claude code' if you mean the coding tool."
+            ),
+        }
+        _key = cmd_lower.strip().rstrip("?.!")
+        _fact = _facts.get(_key)
+        if not _fact:
+            return False
+        jarvis_say(_fact, Colors.CYAN)
+        self._record_turn(_key, _fact)
+        return True
+
     def _handle_google_command(self, command: str, cmd_lower: str) -> bool:
         """Route Google-integration voice/text commands. Returns True if the
         command was handled here (so handle_command can return early).
@@ -899,6 +926,17 @@ class JarvisEngine:
         # Report command execution to context bus for VERONICA ingestion
         try:
             context_engine.bus.publish("UserCommand", {"command": command, "input": command, "timestamp": time.time()})
+        except Exception:
+            pass
+
+        # Mirror the input to the web dashboard's conversation channel. Done
+        # here, not only at the call sites, so spoken input from the HUD mic
+        # and typed terminal input appear on the dashboard too. The chat
+        # endpoint's own publish is de-duplicated against this one.
+        try:
+            from core.conversation_bus import conversation_bus as _conv_bus
+            _conv_bus.publish_user(command)
+            _conv_bus.publish_typing(True)
         except Exception:
             pass
 
@@ -1811,6 +1849,13 @@ class JarvisEngine:
         from cognition.command_intent import classify_command as _classify
         _pre_classified = _classify(command)
         _is_cmd = _pre_classified is not None
+
+        # -- Known-entity intercept: "claude code", "claude" -------------------
+        # A bare name after an earlier mention has no subject in the AI prompt,
+        # so it gets answered as if heard for the first time ("what is claude
+        # code?"). Answer from local knowledge instead.
+        if self._handle_known_entity(cmd_lower):
+            return
         if _pre_classified and _pre_classified.get("intent") == "open_url":
             # Deterministic site navigation ("search crex", "search youtube for
             # X") bypasses the generic web-search live-data path and reaches the

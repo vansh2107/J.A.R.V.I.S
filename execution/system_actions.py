@@ -320,14 +320,18 @@ class SystemActions:
     @staticmethod
     def focus_app(target: str) -> bool:
         """# UPDATED: Robust window focusing using Title and Process Name."""
-        target = target.lower().strip()
+        # "switch to claude" arrives as "cloud" from speech recognition.
+        target = SystemActions.resolve_target(target).lower().strip()
+        # A bare "code" means the editor, and a plain substring match would
+        # also hit "Claude Code". Match VS Code specifically instead.
+        bare_code = target == "code"
         found = False
 
         def callback(hwnd, extra):
             nonlocal found
             if not win32gui.IsWindowVisible(hwnd): return
             title = win32gui.GetWindowText(hwnd).lower()
-            
+
             # Check Process Name as well
             proc_name = ""
             try:
@@ -335,8 +339,13 @@ class SystemActions:
                 proc_name = psutil.Process(pid).name().lower()
             except: pass
 
-            # Match by title or process name
-            if target in title or target in proc_name:
+            if bare_code:
+                matched = proc_name == "code.exe" or (
+                    "visual studio code" in title and "claude" not in title)
+            else:
+                # Match by title or process name
+                matched = target in title or target in proc_name
+            if matched:
                 try:
                     # Windows Focus Stealing Bypass
                     pyautogui.press('alt') 
@@ -348,6 +357,41 @@ class SystemActions:
 
         win32gui.EnumWindows(callback, None)
         return found
+
+    # App-name tokens SpeechRecognition commonly returns for an editor name.
+    _APP_TOKEN_ALIASES = {
+        "code": "vs code", "vscode": "vs code", "claude": "claude",
+    }
+
+    @staticmethod
+    def resolve_target(target: str) -> str:
+        """Canonical app/site name for a spoken target.
+
+        Speech recognition is phonetically sloppy: "claude" arrives as
+        "cloud", "claude code" as "cloud code". Without this, "switch to
+        claude" focused nothing and "open Cloud desktop" opened a
+        nonexistent app. Only exact known names are rewritten: unknown
+        targets are returned untouched so real apps called "Cloud" survive.
+        """
+        t = (target or "").lower().strip()
+        if not t:
+            return t
+        known = set(SystemActions.WEB_APPS) | set(SystemActions.WINDOWS_APPS)
+        if t in known:
+            return t
+        # "claude code" / "cloud code" → claude, "vs code" stays vs code.
+        if t.endswith(" code") and t not in ("vs code", "visual studio code"):
+            head = t[:-5].strip()
+            if head in ("claude", "cloud", "clawed", "clod"):
+                return "claude"
+        # "Cloud desktop" / "claude desktop" → claude (no app is named
+        # "... desktop"; the desktop app is still the claude target).
+        if t.endswith(" desktop") and t[:-8].strip() in ("claude", "cloud", "clawed", "clod"):
+            return "claude"
+        homophones = {"cloud": "claude", "clawed": "claude", "clod": "claude"}
+        if t in homophones and homophones[t] in known:
+            return homophones[t]
+        return t
 
     @staticmethod
     def find_file(query: str) -> Tuple[bool, str]:
@@ -751,6 +795,15 @@ class SystemActions:
             jarvis_say("I don't have anything to reopen, Boss.", Colors.YELLOW)
             return
 
+        # ── STEP 1.5: Canonicalize the target ─────────────────────────────────
+        # Speech recognition returns "cloud" for "claude" and "cloud code"
+        # for "claude code"; without this they search for a nonexistent app.
+        _canonical = SystemActions.resolve_target(target_lower)
+        if _canonical != target_lower:
+            logging.debug(f"open_app: {target_lower!r} canonicalized → {_canonical!r}")
+            target = _canonical
+            target_lower = _canonical
+
         # ── STEP 2: Direct URL ────────────────────────────────────────────────
         if SystemActions.is_url(target_lower):
             url = SystemActions.normalize_url(target)
@@ -1058,9 +1111,27 @@ class SystemActions:
         if is_tab_intent:
             return SystemActions._close_tab_only(target_clean)
         
-        # CASE 2: APP-LEVEL INTENT (explicit "browser"/"app" keyword OR is a browser name)
-        if is_app_intent or is_browser:
+        # CASE 2: APP-LEVEL INTENT (explicit "browser"/"app" keyword)
+        if is_app_intent:
             return SystemActions._close_app_only(search_name, target_clean)
+
+        # CASE 2b: A bare browser name ("close brave") means the current TAB.
+        # The user is looking at a page, not asking to kill the whole browser;
+        # "close brave browser" (app keyword) still closes the app.
+        if is_browser:
+            ok, msg = SystemActions._close_tab_only(target_clean)
+            if ok:
+                return ok, msg
+            # No matching tab by title: close whatever tab is focused.
+            try:
+                hwnd = win32gui.GetForegroundWindow()
+                if hwnd:
+                    pyautogui.hotkey('ctrl', 'w')
+                    time.sleep(0.2)
+                    return True, f"{target_clean} (focused tab)"
+            except Exception as e:
+                logging.debug(f"close_app focused-tab fallback failed: {e}")
+            return False, f"No {target_clean} tab found"
         
         # CASE 3: WEB-LEVEL INTENT (explicit "web" keyword)
         if is_web_intent:

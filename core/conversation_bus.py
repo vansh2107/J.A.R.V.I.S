@@ -30,15 +30,26 @@ Lock = threading.Lock
 class ConversationBus:
     """In-process pub/sub for conversation turns, with a bounded replay buffer."""
 
+    # An identical user turn published twice within this many seconds is a
+    # double echo (the call site AND handle_command both mirroring input),
+    # not the user saying the same thing twice.
+    _DEDUPE_WINDOW = 2.0
+
     def __init__(self, max_history: int = 200):
         self._lock = Lock()
         self._subscribers: List[Callable[[Dict], None]] = []
         self._history: Deque[Dict] = deque(maxlen=max_history)
+        self._last_user: Dict = {}
 
     # ── Publishing ──────────────────────────────────────────────────────────
 
     def publish_user(self, text: str) -> None:
-        self._publish({"role": "user", "text": str(text), "ts": time.time()})
+        now = time.time()
+        if (self._last_user.get("text") == str(text)
+                and now - self._last_user.get("ts", 0.0) < self._DEDUPE_WINDOW):
+            return
+        self._last_user = {"text": str(text), "ts": now}
+        self._publish({"role": "user", "text": str(text), "ts": now})
 
     def publish_jarvis(self, text: str) -> None:
         self._publish({"role": "jarvis", "text": str(text), "ts": time.time()})

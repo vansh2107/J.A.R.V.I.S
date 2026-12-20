@@ -683,11 +683,19 @@ class SecureExecutionSandbox:
                 app_name = params.get("app", "")
                 if not app_name:
                     return False
-                
-                # Direct taskkill execution strictly parameter listed
-                log.info(f"Sandbox: Executing taskkill for app: {app_name}")
-                subprocess.Popen(["taskkill", "/F", "/IM", f"{app_name}.exe"], shell=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True
+
+                # Delegate to the intent-aware closer instead of a raw
+                # `taskkill <name>.exe`. The old path killed nothing for
+                # friendly names ("file explorer" is explorer.exe) and knew
+                # nothing about tabs, browsers or protected processes.
+                log.info(f"Sandbox: Delegating close_app for target: {app_name}")
+                try:
+                    from execution.system_actions import SystemActions
+                    ok, _msg = SystemActions.close_app(app_name)
+                    return bool(ok)
+                except Exception as exc:
+                    log.error(f"Sandbox: close_app delegation failed: {exc}")
+                    return False
 
             elif action_type == "play_song":
                 song = params.get("song", "")
