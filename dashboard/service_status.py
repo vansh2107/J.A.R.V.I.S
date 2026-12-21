@@ -172,6 +172,7 @@ def get_service_status(engine: Any = None) -> Dict[str, Any]:
         "event_bus": _bus_status(),
         "gmail": _google_status("gmail"),
         "calendar": _google_status("calendar"),
+        "tasks": _google_status("tasks"),
         "browser": _browser_status(),
         "environment": _env_status(engine),
         "veronica": _veronica_status(engine),

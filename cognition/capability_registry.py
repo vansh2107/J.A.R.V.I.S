@@ -1,0 +1,365 @@
+"""Universal Natural Language Capability Registry & Execution Dispatcher.
+
+Provides one shared, structured catalog of JARVIS's existing execution
+capabilities so semantic intents returned by ``IntentRouter`` (or deterministic
+pre-parsers) can be validated, authorized, and dispatched uniformly without
+adding per-service regex collections to ``jarvis.py``.
+
+Design rules:
+- Existing execution modules remain responsible for performing actions.
+- Privileged/destructive actions are NEVER executed directly here; they must
+  still pass through ``SecureExecutionSandbox`` approval/token gates.
+- Missing required parameters return ``status="needs_info"`` with a focused
+  clarification prompt instead of guessing or fabricating results.
+- Every dispatch returns a structured ``ExecutionResult``.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+log = logging.getLogger("jarvis.capabilities")
+
+
+@dataclass(frozen=True)
+class CapabilitySpec:
+    """Declarative metadata for a single executable intent."""
+
+    intent: str
+    capability: str
+    description: str
+    required_params: Tuple[str, ...] = ()
+    optional_params: Tuple[str, ...] = ()
+    requires_confirmation: bool = False
+    missing_param_prompt: str = ""
+
+
+@dataclass
+class ExecutionResult:
+    """Structured result returned from universal capability dispatch."""
+
+    ok: bool
+    status: str  # "success" | "failed" | "partial" | "pending" | "needs_info" | "unhandled"
+    message: str
+    capability: str = ""
+    intent: str = ""
+    data: Dict[str, Any] = field(default_factory=dict)
+
+
+# Authoritative catalog of capabilities covered by universal NL routing.
+CAPABILITY_CATALOG: Tuple[CapabilitySpec, ...] = (
+    # Google Workspace
+    CapabilitySpec(
+        intent="list_tasks",
+        capability="google_tasks",
+        description="List or summarize the user's Google Tasks / to-do items.",
+        optional_params=("filter",),
+    ),
+    CapabilitySpec(
+        intent="add_task",
+        capability="google_tasks",
+        description="Add a new task to Google Tasks.",
+        required_params=("task_title",),
+        optional_params=("due",),
+        missing_param_prompt="What task should I add, Boss?",
+    ),
+    CapabilitySpec(
+        intent="read_email",
+        capability="google_gmail",
+        description="Check, list, or summarize unread emails in Gmail.",
+        optional_params=("detail",),
+    ),
+    CapabilitySpec(
+        intent="list_calendar",
+        capability="google_calendar",
+        description="List or summarize upcoming Google Calendar events / schedule.",
+        optional_params=("days",),
+    ),
+    CapabilitySpec(
+        intent="search_contacts",
+        capability="google_contacts",
+        description="Look up a person's email or phone number in Google Contacts.",
+        required_params=("query",),
+        missing_param_prompt="Who should I look up in your contacts, Boss?",
+    ),
+    CapabilitySpec(
+        intent="find_drive_file",
+        capability="google_drive",
+        description="Search for a file in Google Drive.",
+        required_params=("query",),
+        missing_param_prompt="Which file should I search for on Drive, Boss?",
+    ),
+    CapabilitySpec(
+        intent="youtube_channel",
+        capability="google_youtube",
+        description="Fetch statistics for the user's YouTube channel.",
+    ),
+    # System / Info / Execution
+    CapabilitySpec(
+        intent="get_weather",
+        capability="system_weather",
+        description="Get current weather or forecast for a location.",
+        optional_params=("location",),
+    ),
+    CapabilitySpec(
+        intent="get_system_info",
+        capability="system_info",
+        description="Report current time, date, CPU, RAM, or battery status.",
+        optional_params=("info_type",),
+    ),
+    CapabilitySpec(
+        intent="system_health",
+        capability="self_healing",
+        description="Run read-only self-diagnostics and report service health.",
+    ),
+    CapabilitySpec(
+        intent="find_file",
+        capability="file_search",
+        description="Search local files on the user's computer.",
+        required_params=("query",),
+        missing_param_prompt="Which file should I look for on your computer, Boss?",
+    ),
+    CapabilitySpec(
+        intent="list_scheduled",
+        capability="scheduler",
+        description="List scheduled JARVIS tasks.",
+    ),
+    CapabilitySpec(
+        intent="media_control",
+        capability="media_control",
+        description="Control active media playback (pause, resume, next, previous).",
+        required_params=("action",),
+        missing_param_prompt="Should I pause, resume, skip, or go back, Boss?",
+    ),
+    CapabilitySpec(
+        intent="translate",
+        capability="translator",
+        description="Translate text into a target language.",
+        required_params=("text", "language"),
+        missing_param_prompt="What text should I translate and into which language, Boss?",
+    ),
+)
+
+_SPEC_BY_INTENT: Dict[str, CapabilitySpec] = {spec.intent: spec for spec in CAPABILITY_CATALOG}
+
+
+def get_spec(intent: str) -> Optional[CapabilitySpec]:
+    """Return the CapabilitySpec for an intent name, or None."""
+    return _SPEC_BY_INTENT.get((intent or "").strip())
+
+
+def list_capabilities() -> List[CapabilitySpec]:
+    """Return all registered capability specifications."""
+    return list(CAPABILITY_CATALOG)
+
+
+def _extract_param(entities: Dict[str, Any], key: str) -> str:
+    val = entities.get(key)
+    if val is None and key == "query":
+        val = entities.get("query_text") or entities.get("name") or entities.get("file") or entities.get("contact")
+    if val is None and key == "task_title":
+        val = entities.get("title") or entities.get("task") or entities.get("text")
+    if val is None and key == "language":
+        val = entities.get("target_language") or entities.get("lang")
+    return str(val).strip() if val is not None else ""
+
+
+def dispatch_semantic_intent(
+    ai_data: Dict[str, Any],
+    *,
+    google_services: Any = None,
+    system_actions: Any = None,
+    media_controller: Any = None,
+    scheduler_engine: Any = None,
+    translator: Any = None,
+    self_healing_mod: Any = None,
+    confidence_threshold: int = 60,
+    custom_handlers: Optional[Dict[str, Callable[[Dict[str, Any]], ExecutionResult]]] = None,
+) -> Optional[ExecutionResult]:
+    """Validate and dispatch a semantic intent produced by ``IntentRouter``.
+
+    Returns:
+        - ``ExecutionResult`` if the intent belongs to ``CAPABILITY_CATALOG``
+          (including ``needs_info`` when parameters are missing or ``failed``
+          when the underlying service errors).
+        - ``None`` if the intent is not handled by this registry (so normal
+          sandbox / chat / query routing proceeds unchanged).
+    """
+    if not isinstance(ai_data, dict):
+        return None
+    intent = str(ai_data.get("intent") or "").strip()
+    spec = get_spec(intent)
+    if spec is None:
+        return None
+
+    confidence = int(ai_data.get("confidence", 0) or 0)
+    if confidence < confidence_threshold:
+        return None
+
+    entities = ai_data.get("entities") or {}
+    if not isinstance(entities, dict):
+        entities = {}
+
+    # Validate required parameters before executing anything.
+    missing = [p for p in spec.required_params if not _extract_param(entities, p)]
+    if missing:
+        prompt = spec.missing_param_prompt or f"Please specify {', '.join(missing)}, Boss."
+        return ExecutionResult(
+            ok=False,
+            status="needs_info",
+            message=prompt,
+            capability=spec.capability,
+            intent=spec.intent,
+            data={"missing": missing},
+        )
+
+    if custom_handlers and intent in custom_handlers:
+        return custom_handlers[intent](entities)
+
+    try:
+        return _execute_builtin(
+            spec,
+            entities,
+            google_services=google_services,
+            system_actions=system_actions,
+            media_controller=media_controller,
+            scheduler_engine=scheduler_engine,
+            translator=translator,
+            self_healing_mod=self_healing_mod,
+        )
+    except Exception as exc:
+        log.error("Capability %s (%s) execution failed: %s", spec.capability, spec.intent, exc)
+        return ExecutionResult(
+            ok=False,
+            status="failed",
+            message=f"I couldn't complete {spec.intent.replace('_', ' ')}: {exc}",
+            capability=spec.capability,
+            intent=spec.intent,
+        )
+
+
+def _execute_builtin(
+    spec: CapabilitySpec,
+    entities: Dict[str, Any],
+    *,
+    google_services: Any,
+    system_actions: Any,
+    media_controller: Any,
+    scheduler_engine: Any,
+    translator: Any,
+    self_healing_mod: Any,
+) -> ExecutionResult:
+    intent = spec.intent
+
+    # Google Workspace
+    if intent in ("list_tasks", "add_task", "read_email", "list_calendar", "search_contacts", "find_drive_file", "youtube_channel"):
+        if google_services is None:
+            from integrations.google.service import google_services as _default_gs
+            google_services = _default_gs
+
+        if intent == "list_tasks":
+            msg = google_services.list_tasks()
+        elif intent == "add_task":
+            title = _extract_param(entities, "task_title")
+            due = _extract_param(entities, "due") or None
+            msg = google_services.add_task(title, due=due)
+        elif intent == "read_email":
+            msg = google_services.unread_email_summary()
+        elif intent == "list_calendar":
+            msg = google_services.calendar_summary()
+        elif intent == "search_contacts":
+            msg = google_services.search_contacts(_extract_param(entities, "query"))
+        elif intent == "find_drive_file":
+            msg = google_services.find_drive_file(_extract_param(entities, "query"))
+        else:
+            msg = google_services.youtube_channel()
+
+        failed = isinstance(msg, str) and msg.lower().startswith("sorry boss,")
+        return ExecutionResult(
+            ok=not failed,
+            status="failed" if failed else "success",
+            message=str(msg),
+            capability=spec.capability,
+            intent=intent,
+        )
+
+    # Weather / System Info / File Search
+    if intent in ("get_weather", "get_system_info", "find_file"):
+        if system_actions is None:
+            from execution.system_actions import SystemActions as _default_sa
+            system_actions = _default_sa
+
+        if intent == "get_weather":
+            loc = _extract_param(entities, "location")
+            msg = system_actions.get_weather_info(loc)
+            return ExecutionResult(ok=True, status="success", message=str(msg), capability=spec.capability, intent=intent)
+
+        if intent == "get_system_info":
+            info_type = _extract_param(entities, "info_type").lower() or "time"
+            if info_type in ("date", "day"):
+                msg = system_actions.get_time_info("date")
+            else:
+                msg = system_actions.get_time_info("time")
+            return ExecutionResult(ok=True, status="success", message=str(msg), capability=spec.capability, intent=intent)
+
+        ok, msg = system_actions.find_file(_extract_param(entities, "query"))
+        return ExecutionResult(
+            ok=bool(ok),
+            status="success" if ok else "failed",
+            message=str(msg),
+            capability=spec.capability,
+            intent=intent,
+        )
+
+    # Self-healing diagnostics
+    if intent == "system_health":
+        if self_healing_mod is None:
+            from core import self_healing as _default_sh
+            self_healing_mod = _default_sh
+        status = self_healing_mod.get_status()
+        services = status.get("services") or {}
+        res = status.get("resources") or {}
+        lines = [
+            f"System: {'SAFE MODE' if status.get('safe_mode') else 'NORMAL'}",
+            f"CPU: {res.get('cpu', 0)}%  RAM: {res.get('ram', 0)}%",
+        ]
+        for svc, info in services.items():
+            lines.append(f"{svc}: {str((info or {}).get('status', 'unknown')).upper()}")
+        return ExecutionResult(
+            ok=True,
+            status="success",
+            message="\n".join(lines),
+            capability=spec.capability,
+            intent=intent,
+            data=status,
+        )
+
+    # Scheduler listing
+    if intent == "list_scheduled":
+        if scheduler_engine is None:
+            from orchestration.scheduler import SchedulerEngine as _default_sch
+            scheduler_engine = _default_sch
+        tasks = scheduler_engine.list_tasks()
+        msg = "Scheduled tasks:\n" + "\n".join(f"- {t}" for t in tasks) if tasks else "No scheduled tasks found, Boss."
+        return ExecutionResult(ok=True, status="success", message=msg, capability=spec.capability, intent=intent, data={"tasks": tasks})
+
+    # Media control
+    if intent == "media_control":
+        if media_controller is None:
+            from execution.media_controller import MediaController as _default_mc
+            media_controller = _default_mc
+        action = _extract_param(entities, "action").lower()
+        ok, msg = media_controller.execute_control(action)
+        return ExecutionResult(ok=bool(ok), status="success" if ok else "failed", message=str(msg), capability=spec.capability, intent=intent)
+
+    # Translation
+    if intent == "translate":
+        if translator is None:
+            from integrations.translator import Translator as _default_tr
+            translator = _default_tr
+        msg = translator.translate(_extract_param(entities, "text"), _extract_param(entities, "language"))
+        return ExecutionResult(ok=bool(msg), status="success" if msg else "failed", message=str(msg or "Translation failed."), capability=spec.capability, intent=intent)
+
+    return ExecutionResult(ok=False, status="unhandled", message="", capability=spec.capability, intent=intent)

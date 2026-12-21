@@ -26,17 +26,20 @@ class MediaSearcher:
     """Handles searching and playing media with Auto-Play capability."""
     
     @staticmethod
-    def play_song(query: str, platform: str = "youtube", browser_exec: str = None):
+    def play_song(query: str, platform: str = "youtube", browser_exec: str = None, output: Optional[Any] = None):
         """# UPDATED: Searches and plays a song with True Tab Reuse (No new tabs)."""
+        from config import Config
+        from core.output import NullOutputSink
+
+        sink = output if output is not None else NullOutputSink()
         # # NEW: Detect 'new tab' request
         query_lower = query.lower()
         force_new = any(kw in query_lower for kw in ["new tab", "another tab", "fresh tab", "new window"])
         
         # 1. Clean Query: Remove browser, platform and control keywords
         clean_query = query_lower
-        from jarvis import SUPPORTED_BROWSERS, SUPPORTED_PLATFORMS
-        browsers = SUPPORTED_BROWSERS
-        platforms = SUPPORTED_PLATFORMS
+        browsers = Config.SUPPORTED_BROWSERS
+        platforms = Config.SUPPORTED_PLATFORMS
         modifiers = ["on", "in", "using", "with"]
         new_tab_keywords = ["new tab", "another tab", "fresh tab", "new window"]
         
@@ -90,8 +93,7 @@ class MediaSearcher:
         found, hwnd, media_type = SystemActions.find_media_window()
         
         if found and not force_new:
-            import jarvis
-            jarvis.jarvis_say(f"Reusing existing {media_type.capitalize()} session, Boss.", Colors.CYAN)
+            sink.say(f"Reusing existing {media_type.capitalize()} session, Boss.", Colors.CYAN)
             if SystemActions.focus_app(media_type):
                 time.sleep(0.6) # Wait for window to stabilize
                 
@@ -119,8 +121,7 @@ class MediaSearcher:
         
         # 4. Fallback: Open in new tab
         if force_new:
-            import jarvis
-            jarvis.jarvis_say("Opening in new tab, Boss.", Colors.CYAN)
+            sink.say("Opening in new tab, Boss.", Colors.CYAN)
 
         browser_app = SystemActions.BROWSERS.get(browser_exec, browser_exec) if browser_exec else "default browser"
         logging.debug(f"Executing '{clean_query}' on {platform.upper()} using {browser_app}")

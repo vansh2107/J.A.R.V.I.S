@@ -41,11 +41,13 @@ class IntentRouter:
             return api_key, "https://api.x.ai/v1/chat/completions", "grok-beta"
 
     @staticmethod
-    def _ollama_fallback(text: str, is_intent: bool = True):
+    def _ollama_fallback(text: str, is_intent: bool = True, output: Optional[Any] = None):
         """# NEW: Fallback to local Ollama if Groq/Grok limits reached."""
         try:
-            import jarvis
-            jarvis.jarvis_say("Local engine (Ollama) engaged...", Colors.YELLOW)
+            from core.output import NullOutputSink
+
+            sink = output if output is not None else NullOutputSink()
+            sink.say("Local engine (Ollama) engaged...", Colors.YELLOW)
             url = "http://localhost:11434/api/generate"
             
             fallback_model = os.getenv("OLLAMA_FALLBACK_MODEL", "tinyllama")

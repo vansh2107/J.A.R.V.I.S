@@ -39,22 +39,22 @@ _STATE_COLORS = {
 
 
 def _jarvis_speak(text: str, blocking: bool = True):
-    """Delegate TTS to JARVIS's speak() function."""
+    """Delegate TTS to JARVIS's speech engine (without importing jarvis.py)."""
     try:
-        import jarvis as _j
+        from core.speech_engine import speak as _speak
         if blocking:
-            _j.speak(text)
+            _speak(text)
         else:
-            threading.Thread(target=_j.speak, args=(text,), daemon=True).start()
+            threading.Thread(target=_speak, args=(text,), daemon=True).start()
     except Exception:
         print(f"[VISION] {text}")
 
 
 def _jarvis_listen() -> Optional[str]:
-    """Delegate STT to JARVIS's VoiceManager.capture_voice_input()."""
+    """Delegate STT to VoiceManager.capture_voice_input() (without importing jarvis.py)."""
     try:
-        import jarvis as _j
-        return _j.VoiceManager.capture_voice_input()
+        from interfaces.voice_manager import VoiceManager
+        return VoiceManager.capture_voice_input()
     except Exception:
         return None
 
@@ -69,7 +69,7 @@ class VisionAgent:
     - Ctrl+L for voice input in terminal
     """
 
-    def __init__(self, verbose: bool = True, voice_enabled: bool = True):
+    def __init__(self, verbose: bool = True, voice_enabled: bool = True, hud=None):
         self.verbose = verbose
         self.voice_enabled = voice_enabled
 
@@ -82,21 +82,14 @@ class VisionAgent:
         # Persistent action history across ALL commands in a session
         self._session_history: list[str] = []
 
-        # Shared JarvisHUD reference — resolved lazily from jarvis module
-        self._hud = None
+        # Shared JarvisHUD reference — injected by the composition root
+        self._hud = hud
 
-        self.log("Voice: using JARVIS speak() + VoiceManager")
+        self.log("Voice: using core.speech_engine + VoiceManager")
         self.log(f"Voice input: {'enabled' if voice_enabled else 'disabled'}")
 
     def _get_hud(self):
-        """Lazily resolve the shared JarvisHUD instance."""
-        if self._hud is not None:
-            return self._hud
-        try:
-            import jarvis as _jarvis_mod
-            self._hud = getattr(_jarvis_mod, "shared_hud", None)
-        except Exception:
-            pass
+        """Return the injected JarvisHUD instance, or None if unavailable."""
         return self._hud
 
     # ------------------------------------------------------------------ #

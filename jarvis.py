@@ -1096,18 +1096,21 @@ class JarvisEngine:
             return True
 
         # ── Tasks ────────────────────────────────────────────────────────────
-        if _re.match(r"^(task|tasks|my tasks|to-?do|to-?dos|todo)\b", cmd_lower):
+        if _re.match(
+            r"^(?:(?:show|get|list|check|fetch|read)\s+)?(?:my\s+)?(?:google\s+)?(?:task|tasks|to-?do|to-?dos|todo)\b",
+            cmd_lower,
+        ):
             add_m = _re.match(r"^(?:add )?(?:task|to-?do|todo)\s+(?:to\s+)?(.+)$", cmd_lower)
             # "add task buy milk" / "task add buy milk"
             add_m2 = _re.match(r"^task\s+add\s+(.+)$", cmd_lower)
             title = None
             if add_m2:
                 title = add_m2.group(1)
-            elif add_m and not any(w in cmd_lower for w in ("list", "show", "complete", "done", "delete", "my tasks")):
+            elif add_m and not any(w in cmd_lower for w in ("list", "show", "complete", "done", "delete", "my tasks", "google tasks")):
                 title = add_m.group(1)
             if title:
                 _speak(_gservices.add_task(title.strip()))
-            elif any(w in cmd_lower for w in ("list", "show", "detail")):
+            elif any(w in cmd_lower for w in ("list", "show", "detail", "get", "fetch", "check")):
                 _speak(_gservices.list_tasks())
             else:
                 _speak(_gservices.tasks_summary())
@@ -1200,7 +1203,7 @@ class JarvisEngine:
                     _sys.path.insert(0, _root_dir)
                 from vision.agent import VisionAgent
                 if self._vision_agent is None:
-                    self._vision_agent = VisionAgent(voice_enabled=False)
+                    self._vision_agent = VisionAgent(voice_enabled=False, hud=shared_hud)
                     self._vision_agent.start()
                     jarvis_say("Vision system activated.", Colors.CYAN)
                 self._vision_agent.run_task(task)
@@ -1326,7 +1329,7 @@ class JarvisEngine:
                     browser  = self.memory.last_browser  if self.memory else "brave"
                     resp = f"Playing '{name}' again, Boss."
                     jarvis_say(resp, Colors.CYAN)
-                    MediaSearcher.play_song(name, platform=platform, browser_exec=browser)
+                    MediaSearcher.play_song(name, platform=platform, browser_exec=browser, output=default_output_sink)
                     self._record_turn(command, resp)
                     return
                 # Fall through to normal routing if nothing to play
@@ -1654,7 +1657,7 @@ class JarvisEngine:
                 resp = f"Playing {_play_query}, Boss."
                 jarvis_say(resp, Colors.CYAN)
                 try:
-                    MediaSearcher.play_song(_play_query, platform=_platform, browser_exec=_browser)
+                    MediaSearcher.play_song(_play_query, platform=_platform, browser_exec=_browser, output=default_output_sink)
                     if self.memory:
                         self.memory.last_platform = _platform
                         self.memory.last_browser  = _browser
@@ -2180,6 +2183,42 @@ class JarvisEngine:
                 logging.debug(f"Pre-parsed as {_pre['intent']}; skipping AI router")
                 ai_data = _pre
             else:
+                from cognition.execution_planner import (
+                    ExecutionOrchestrator,
+                    is_multi_step_candidate,
+                    plan_multi_step,
+                )
+                if is_multi_step_candidate(command):
+                    _plan = plan_multi_step(command)
+                    if _plan is not None:
+                        _plan_res = ExecutionOrchestrator.execute_plan(
+                            _plan,
+                            dispatch_kwargs={
+                                "google_services": _gservices,
+                                "system_actions": SystemActions,
+                                "media_controller": MediaController,
+                                "scheduler_engine": SchedulerEngine,
+                                "self_healing_mod": self_healing,
+                            },
+                        )
+                        _pcol = (
+                            Colors.GREEN
+                            if _plan_res.ok
+                            else (
+                                Colors.YELLOW
+                                if _plan_res.status in ("partial", "needs_info", "pending")
+                                else Colors.RED
+                            )
+                        )
+                        jarvis_say(_plan_res.message, _pcol)
+                        self._record_turn(command, _plan_res.message)
+                        JarvisLogger.log_action({
+                            "command": command,
+                            "intent": "multi_step_plan",
+                            "status": _plan_res.status,
+                            "success": _plan_res.ok,
+                        })
+                        return
                 ai_data = IntentRouter.route(command)
 
                 # Safety net: when the AI answers "chat"/"fallback" for input
@@ -2303,12 +2342,36 @@ class JarvisEngine:
                 "success":      live_ok or bool(opened),
             })
         elif action_to_take:
+            from cognition.capability_registry import dispatch_semantic_intent
+            _cap_res = dispatch_semantic_intent(
+                action_to_take,
+                google_services=_gservices,
+                system_actions=SystemActions,
+                media_controller=MediaController,
+                scheduler_engine=SchedulerEngine,
+                self_healing_mod=self_healing,
+            )
+            if _cap_res is not None:
+                _col = Colors.GREEN if _cap_res.ok else (Colors.YELLOW if _cap_res.status == "needs_info" else Colors.RED)
+                jarvis_say(_cap_res.message, _col)
+                self._record_turn(command, _cap_res.message)
+                JarvisLogger.log_action({
+                    "command": command,
+                    "intent": _cap_res.intent,
+                    "capability": _cap_res.capability,
+                    "status": _cap_res.status,
+                    "success": _cap_res.ok,
+                })
+                return
+
             from core.sandbox import SecureExecutionSandbox
 
             # Default-deny fail-closed handler: privileged actions are never
             # silently auto-approved. Interactive confirmations use single-use
             # approval tokens via dialogue_continuity.propose_action().
             SecureExecutionSandbox.set_approval_handler(lambda act, p: False)
+            SecureExecutionSandbox.set_screenshot_handler(_take_screenshot)
+            SecureExecutionSandbox.set_output_sink(default_output_sink)
 
             # Compile dynamic intent to safe parameter dictionaries
             intent_name, clean_params = SecureExecutionSandbox.compile_intent(action_to_take)

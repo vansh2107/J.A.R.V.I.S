@@ -91,8 +91,8 @@ class ExecutionEngine:
                 if not text:
                     return False, "No speech text specified"
                 try:
-                    import jarvis as _jarvis
-                    _jarvis.speak(str(text))
+                    from core.speech_engine import speak as _speak
+                    _speak(str(text))
                 except Exception as speak_err:
                     logger.warning(f"Speech step failed: {speak_err}")
                 bus.publish(Event(

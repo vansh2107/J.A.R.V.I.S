@@ -160,7 +160,7 @@ class IntentClassifier:
 
         # ── Known installed app (LocalAppCache hit) ───────────────────────────
         try:
-            from jarvis import LocalAppCache
+            from memory.app_cache import LocalAppCache
             if LocalAppCache.find(tgt_lower):
                 return Intent.APP, 0.90
         except Exception:
@@ -168,7 +168,7 @@ class IntentClassifier:
 
         # ── Known Windows app ─────────────────────────────────────────────────
         try:
-            from jarvis import SystemActions
+            from execution.system_actions import SystemActions
             if tgt_lower in SystemActions.WINDOWS_APPS:
                 return Intent.APP, 0.92
         except Exception:
@@ -226,7 +226,7 @@ def _ensure_web_app_names() -> None:
     if _WEB_APP_NAMES:
         return
     try:
-        from jarvis import SystemActions
+        from execution.system_actions import SystemActions
         _WEB_APP_NAMES = set(SystemActions.WEB_APPS.keys())
     except Exception:
         pass
@@ -379,7 +379,7 @@ class BrowserLauncher:
     def open_url(cls, url: str, browser_name: Optional[str] = None) -> None:
         """Open URL in the specified browser, falling back to system default."""
         try:
-            from jarvis import SystemActions
+            from execution.system_actions import SystemActions
             SystemActions.open_url(url, browser_name)
         except Exception:
             from core.sandbox import SecureExecutionSandbox
@@ -392,7 +392,7 @@ class BrowserLauncher:
         """Open a known web app by name."""
         _ensure_web_app_names()
         try:
-            from jarvis import SystemActions
+            from execution.system_actions import SystemActions
             if name in SystemActions.WEB_APPS:
                 url = SystemActions.WEB_APPS[name]
                 cls.open_url(url, browser_name)
@@ -458,7 +458,6 @@ class LauncherOrchestrator:
         # It calls jarvis_say() internally, so we just need to return a result dict.
         try:
             from execution.system_actions import SystemActions
-            from jarvis import jarvis_say
         except Exception as e:
             return {
                 "success": False, "intent": Intent.UNKNOWN, "confidence": 0.0,
@@ -503,7 +502,7 @@ class LauncherOrchestrator:
     @staticmethod
     def _launch_web(tgt: str, tgt_lower: str, browser_name: Optional[str], confidence: float) -> dict:
         try:
-            from jarvis import SystemActions
+            from execution.system_actions import SystemActions
         except Exception as e:
             return {"success": False, "intent": Intent.WEB, "confidence": confidence,
                     "message": str(e), "feedback": "Import error."}
@@ -563,7 +562,7 @@ class LauncherOrchestrator:
                     confidence: float, memory) -> dict:
         # Check WEB_APPS first — some "apps" are web-only (ChatGPT, Instagram, etc.)
         try:
-            from jarvis import SystemActions
+            from execution.system_actions import SystemActions
             if tgt_lower in SystemActions.WEB_APPS:
                 url = SystemActions.WEB_APPS[tgt_lower]
                 BrowserLauncher.open_url(url, browser_name)

@@ -477,6 +477,8 @@ class SecureExecutionSandbox:
     })
 
     _approval_callback: Optional[Callable[[str, Dict[str, Any]], bool]] = None
+    _screenshot_handler: Optional[Callable[[], Any]] = None
+    _output_sink: Optional[Any] = None
     _approval_tokens: Dict[str, Tuple[str, str, float]] = {}
     _approval_tokens_lock = __import__("threading").Lock()
     _APPROVAL_TOKEN_TTL = 120.0
@@ -485,6 +487,16 @@ class SecureExecutionSandbox:
     def set_approval_handler(cls, callback: Optional[Callable[[str, Dict[str, Any]], bool]]) -> None:
         """Register the user interactive approval checker for privileged commands."""
         cls._approval_callback = callback
+
+    @classmethod
+    def set_screenshot_handler(cls, handler: Optional[Callable[[], Any]]) -> None:
+        """Register the screenshot callable injected by the composition root."""
+        cls._screenshot_handler = handler
+
+    @classmethod
+    def set_output_sink(cls, sink: Optional[Any]) -> None:
+        """Register the OutputSink forwarded to delegated actions such as play_song."""
+        cls._output_sink = sink
 
     @classmethod
     def requires_approval(cls, action_type: str, params: Dict[str, Any]) -> bool:
@@ -806,9 +818,19 @@ class SecureExecutionSandbox:
                 )
                 try:
                     from execution.media_search import MediaSearcher
-                    MediaSearcher.play_song(
-                        song, platform=platform, browser_exec=browser
-                    )
+                    if cls._output_sink is not None:
+                        MediaSearcher.play_song(
+                            song,
+                            platform=platform,
+                            browser_exec=browser,
+                            output=cls._output_sink,
+                        )
+                    else:
+                        MediaSearcher.play_song(
+                            song,
+                            platform=platform,
+                            browser_exec=browser,
+                        )
                     return True
                 except Exception as exc:
                     log.error(f"Sandbox: play_song delegation failed: {exc}")
@@ -844,10 +866,12 @@ class SecureExecutionSandbox:
                 return False
 
             elif action_type == "screenshot":
-                # Routed via safe internal screenshot libraries
+                # Routed via injected screenshot handler (no jarvis.py import)
                 log.info("Sandbox: Triggering screenshot action...")
-                from jarvis import _take_screenshot
-                _take_screenshot()
+                if cls._screenshot_handler is None:
+                    log.warning("Sandbox: screenshot handler not configured.")
+                    return False
+                cls._screenshot_handler()
                 return True
 
         except Exception as e:

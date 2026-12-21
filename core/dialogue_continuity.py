@@ -75,9 +75,10 @@ class DialogueContinuityEngine:
         # stale question from a previous session can never claim a later "yes".
         self._awaiting_ttl: float = 300.0
 
-        # Sliding history window
+        # Sliding history window (30 entries = 15 user+assistant turns so short
+        # commands between questions do not evict active conversation context).
         self.history: List[ConversationTurn] = []
-        self.max_history = 10
+        self.max_history = 30
         self.context_metadata: Dict[str, Any] = {}
         self.last_interaction_time: float = time.time()
         self.timeout_threshold: float = 300.0  # Context decays after 5 minutes

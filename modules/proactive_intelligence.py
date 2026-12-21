@@ -993,14 +993,14 @@ class ProactiveScheduler:
 
         # Color by priority
         try:
-            import jarvis as _j
+            from utilities.colors import Colors
             color_map = {
-                Priority.CRITICAL: _j.Colors.RED,
-                Priority.HIGH:     _j.Colors.YELLOW,
-                Priority.MEDIUM:   _j.Colors.CYAN,
-                Priority.LOW:      _j.Colors.MAGENTA,
+                Priority.CRITICAL: Colors.RED,
+                Priority.HIGH:     Colors.YELLOW,
+                Priority.MEDIUM:   Colors.CYAN,
+                Priority.LOW:      Colors.MAGENTA,
             }
-            color = color_map.get(priority, _j.Colors.CYAN)
+            color = color_map.get(priority, Colors.CYAN)
             self._say(message, color)
         except Exception:
             self._say(message, "")
