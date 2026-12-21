@@ -348,9 +348,17 @@ class StartupOrchestrator:
     def _stage_booting(self) -> None:
         """
         Silent core initialization.
-        Wait for context engine first poll and persistent memory load.
+        Starts the web dashboard first (it must be up before any dialogue),
+        then waits for the context engine's first poll and persistent memory.
         No output — all systems initialize silently.
         """
+        # The dashboard is availability infrastructure: it opens before the
+        # greeting and briefing so the user sees system online, clock and
+        # service states while the assistant is still warming up. Everything
+        # else (presence, automation, collectors, VERONICA) initializes in
+        # the BACKGROUND stage without delaying the UI.
+        self._start_dashboard()
+
         # Wait for context engine first poll (up to 6s)
         deadline = time.time() + 6.0
         while time.time() < deadline:
@@ -367,6 +375,24 @@ class StartupOrchestrator:
 
         bus.publish("CoreInitialized", {}, priority=EventPriority.MEDIUM,
                     source="boot_orchestrator")
+
+    def _start_dashboard(self) -> None:
+        """Bring the web dashboard up as early as possible; never fatal."""
+        engine = self._engine
+        if engine is None:
+            return
+        try:
+            from dashboard import DashboardManager
+            if getattr(engine, "dashboard_manager", None) is None:
+                engine.dashboard_manager = DashboardManager(port=8080)
+                # Give the dashboard a reference to the engine so the web chat
+                # UI can route typed messages into handle_command.
+                engine.dashboard_manager._jarvis_engine = engine
+                engine.dashboard_manager.start()
+                logging.debug("BootOrchestrator: Operational Dashboard UI started on port 8080.")
+        except Exception as exc:
+            # A dashboard failure must never prevent the assistant from booting.
+            logging.debug(f"BootOrchestrator: Could not start Operational Dashboard: {exc}")
 
     # ── STAGE 2: GREETING ────────────────────────────────────────────────
 
@@ -644,18 +670,9 @@ class StartupOrchestrator:
                 logging.debug(f"BootOrchestrator: Could not load Ecosystem Health Manager: {exc}")
 
             # Initialize Operational Dashboard
-            try:
-                from dashboard import DashboardManager
-                if not hasattr(engine, "dashboard_manager") or engine.dashboard_manager is None:
-                    if engine:
-                        engine.dashboard_manager = DashboardManager(port=8080)
-                        # Give the dashboard a reference to the engine so the
-                        # web chat UI can route typed messages into handle_command.
-                        engine.dashboard_manager._jarvis_engine = engine
-                        engine.dashboard_manager.start()
-                        logging.debug("BootOrchestrator: Operational Dashboard UI started on port 8080.")
-            except ImportError as exc:
-                logging.debug(f"BootOrchestrator: Could not load Operational Dashboard: {exc}")
+            # (already started in the BOOTING stage so the UI is available
+            # before the greeting and briefing; this is a no-op safety net)
+            self._start_dashboard()
 
             # WhatsApp monitor — starts HERE, never during __init__
             wa = getattr(engine, "whatsapp_intelligence", None)
@@ -696,28 +713,45 @@ class StartupOrchestrator:
                 import threading as _t
                 import asyncio as _asyncio
                 from veronica import orchestrator
-                
+
+                # Keep the loop so shutdown can stop it in an orderly way
+                # instead of leaving VERONICA's tasks running into interpreter
+                # teardown (which surfaced as "cannot schedule new futures after
+                # shutdown" from its observation batch writes).
+                _veronica_loop = _asyncio.new_event_loop()
+                engine._veronica_loop = _veronica_loop
+
                 def _boot_veronica():
-                    _loop = _asyncio.new_event_loop()
-                    _asyncio.set_event_loop(_loop)
-                    
+                    _asyncio.set_event_loop(_veronica_loop)
+
                     # Set the event loop in the central event bus so async handlers run safely
                     from event_bus import bus as _central_bus
-                    _central_bus.set_async_loop(_loop)
-                    
+                    _central_bus.set_async_loop(_veronica_loop)
+
                     # Run orchestrator initialization inside the new event loop
-                    _loop.run_until_complete(orchestrator.initialize())
-                    
                     try:
-                        _loop.run_forever()
+                        _veronica_loop.run_until_complete(orchestrator.initialize())
+                    except Exception as exc:
+                        logging.debug(f"BootOrchestrator: VERONICA initialization failed: {exc}")
+                        return
+
+                    try:
+                        _veronica_loop.run_forever()
                     except Exception as e:
                         logging.debug(f"BootOrchestrator: VERONICA loop terminated: {e}")
-                
-                _t.Thread(
+                    finally:
+                        try:
+                            _veronica_loop.run_until_complete(orchestrator.shutdown())
+                        except Exception as e:
+                            logging.debug(f"BootOrchestrator: VERONICA shutdown error: {e}")
+
+                _veronica_thread = _t.Thread(
                     target=_boot_veronica,
                     daemon=True,
                     name="VERONICACognitiveEngine",
-                ).start()
+                )
+                engine._veronica_thread = _veronica_thread
+                _veronica_thread.start()
                 logging.debug("BootOrchestrator: VERONICA Cognitive Subsystem thread spawned.")
             except Exception as exc:
                 logging.debug(f"BootOrchestrator: Could not load VERONICA Subsystem: {exc}")

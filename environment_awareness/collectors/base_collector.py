@@ -34,7 +34,7 @@ class BaseCollector:
         self.logger.info(f"Stopped {self.name} collector")
 
     def _run(self):
-        while not self._stop_event.is_set():
+        while not self._stop_event.is_set() and not getattr(bus, "is_shut_down", False):
             try:
                 self.collect()
                 self.health.last_poll = time.time()
@@ -43,9 +43,10 @@ class BaseCollector:
                 self.health.error_count += 1
                 self.health.last_error = str(e)
                 self.logger.error(f"Error in {self.name}: {e}\n{traceback.format_exc()}")
-                # Fail independently but report health
-                bus.publish(EnvTopics.COLLECTOR_HEALTH, self.health.__dict__)
-            
+                # Fail independently but report health (never into a retired bus)
+                if not getattr(bus, "is_shut_down", False):
+                    bus.publish(EnvTopics.COLLECTOR_HEALTH, self.health.__dict__)
+
             self._stop_event.wait(self.poll_interval)
 
     def collect(self):

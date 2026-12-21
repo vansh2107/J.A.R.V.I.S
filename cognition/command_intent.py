@@ -127,6 +127,17 @@ _SEARCH_SITE_RE = re.compile(
     r"^(?:search|look\s+up|find)\s+(?:on\s+|in\s+)?(.+?)"
     r"(?:\s+for\s+(.+))?$"
 )
+
+# Browser qualifiers that may trail a search target: "search youtube in brave
+# in a new tab". Stripped BEFORE the target is matched against WEB_APPS, so the
+# browser never becomes part of the site name, and carried in the intent's
+# entities so the sandbox launches that exact browser.
+_SEARCH_BROWSER_RE = re.compile(
+    r"\s+(?:in|on|with|using)\s+(?:the\s+)?(brave|chrome|edge|firefox|opera)"
+    r"(?:\s+(?:browser|in\s+(?:a\s+)?(?:new|another)\s+tab))?\s*$",
+    re.I,
+)
+_NEW_TAB_RE = re.compile(r"\s+(?:in\s+)?(?:a\s+)?(?:new|another|fresh)\s+tab\s*$", re.I)
 # Site-specific search URL templates. Known sites without an entry open their
 # home page directly; unknown non-site search targets use Google Search.
 _SITE_SEARCH_URLS = {
@@ -352,14 +363,43 @@ def classify_command(text: str) -> Optional[Dict]:
     # ── Window / app management ───────────────────────────────────────────
     m = _OPEN_RE.match(low)
     if m:
+        app = m.group(2).strip()
+        # "open youtube in brave" names a browser, not an app called
+        # "youtube in brave": carry it separately for the sandbox to honour.
+        entities = {"app": app}
+        bm = _SEARCH_BROWSER_RE.search(app)
+        if bm:
+            entities["app"] = app[:bm.start()].strip()
+            entities["browser"] = bm.group(1).lower()
         return {"type": "command", "intent": "open_app",
-                "entities": {"app": m.group(2).strip()}, "confidence": 75}
+                "entities": entities, "confidence": 75}
 
     # ── Site search: "search youtube [for X]" navigates, never live data ───
     m = _SEARCH_SITE_RE.match(low)
     if m:
         target = m.group(1).strip()
         query = (m.group(2) or "").strip()
+
+        # Pull an explicit browser out of the target ("youtube in brave") so it
+        # is honoured instead of being glued to the site name, and drop a
+        # trailing "in a new tab" (a tab is how every URL opens anyway).
+        browser = ""
+        while True:
+            bm = _SEARCH_BROWSER_RE.search(target)
+            if not bm:
+                break
+            browser = bm.group(1).lower()
+            target = target[:bm.start()].strip()
+        target = _NEW_TAB_RE.sub("", target).strip()
+        # The same qualifier can trail the query: "search youtube for lofi in brave".
+        if query and not browser:
+            qm = _SEARCH_BROWSER_RE.search(query)
+            if qm:
+                browser = qm.group(1).lower()
+                query = query[:qm.start()].strip()
+        if query:
+            query = _NEW_TAB_RE.sub("", query).strip()
+
         from execution.system_actions import SystemActions
         # Known web apps are canonical and cover crex/youtube/google/etc.
         if target in SystemActions.WEB_APPS:
@@ -369,17 +409,21 @@ def classify_command(text: str) -> Optional[Dict]:
             home_url = SystemActions.normalize_url(target)
             template = _SITE_SEARCH_URLS.get("google", "https://www.google.com/search?q={}")
         else:
-            # Unknown target: "search python tutorials" is a Google search;
-            # "search crex" is caught above through WEB_APPS.
+            # Unknown target: "search python tutorials" is a Google search for
+            # the whole phrase; "search crex" is caught above through WEB_APPS.
             home_url = "https://www.google.com"
             template = "https://www.google.com/search?q={}"
+            query = f"{target} {query}".strip() if query else target
         if query:
             from urllib.parse import quote_plus
             url = template.format(quote_plus(query))
         else:
             url = home_url
+        entities = {"url": url}
+        if browser:
+            entities["browser"] = browser
         return {"type": "command", "intent": "open_url",
-                "entities": {"url": url}, "confidence": 82}
+                "entities": entities, "confidence": 82}
 
     m = _CLOSE_RE.match(low)
     if m:

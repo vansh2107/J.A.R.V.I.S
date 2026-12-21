@@ -853,6 +853,17 @@ class JarvisEngine:
         out of quota, so claiming it as the one in use would be a guess.
         """
         _low = cmd_lower.strip().rstrip("?.!")
+        # A question about another product's model or effort setting ("which
+        # effort level should I use, ultracode or max", "should I use Fable or
+        # Opus") is not about this machine's setup: answering it with my own
+        # provider line tells the user nothing about what they asked.
+        _mentions_other_product = any(
+            w in _low for w in ("ultracode", "effort", "claude", "anthropic",
+                                "opus", "sonnet", "haiku", "fable", "openai",
+                                "gpt", "gemini", "llama")
+        )
+        if _mentions_other_product:
+            return False
         # Only questions about THIS setup are answered locally; a general
         # "which model is best for coding" is a real question for the chat AI.
         _is_model_q = "model" in _low and any(
@@ -1936,11 +1947,14 @@ class JarvisEngine:
         # let the LLM improvise an action (e.g. invent a YouTube link and a plan
         # when the user just said "yes" to a question JARVIS couldn't actually
         # fulfil). Instead, ask for clarification honestly.
-        from utilities.confirm_phrases import is_affirmative, is_negative
+        from utilities.confirm_phrases import is_affirmative, is_negative, is_soft_ack
         _norm_cmd = _norm_phrase(cmd_lower)
-        if is_affirmative(_norm_cmd) or is_negative(_norm_cmd):
+        _is_short_reply = (is_affirmative(_norm_cmd) or is_negative(_norm_cmd)
+                           or is_soft_ack(_norm_cmd))
+        if _is_short_reply:
             # If JARVIS asked an open-ended question (proactive check-in), a
-            # short reply is conversation, not a dangling confirmation.
+            # short reply ("yes", "no", "good", "nothing") is conversation, not
+            # a dangling confirmation or a fresh greeting.
             try:
                 from core.dialogue_continuity import continuity_engine
                 _awaiting_reply = continuity_engine.take_awaiting_reply(cmd_lower)
@@ -1949,6 +1963,14 @@ class JarvisEngine:
             if _awaiting_reply:
                 jarvis_say(_awaiting_reply, Colors.CYAN)
                 self._record_turn(command, _awaiting_reply)
+                return
+            if is_soft_ack(_norm_cmd):
+                # A soft acknowledgement with no question pending is not a
+                # command: do not let a greeting handler answer it with
+                # "Hello! How can I help you today?" as if the thread reset.
+                msg = "Standing by, Boss. What would you like me to do?"
+                jarvis_say(msg, Colors.CYAN)
+                self._record_turn(command, msg)
                 return
             _verb = "do" if is_affirmative(_norm_cmd) else "skip"
             msg = (f"I'm not sure what to {_verb} right now, Boss — "
@@ -2132,6 +2154,12 @@ class JarvisEngine:
 
     def stop(self):
         self.running = False
+        # Repeated shutdown calls are safe: the main loop's finally block and
+        # a KeyboardInterrupt can both land here, and every step below must
+        # happen exactly once.
+        if getattr(self, "_stopped", False):
+            return
+        self._stopped = True
         # Stop the vision screen monitor if it was ever started, so screen
         # capture does not continue after shutdown.
         if self._vision_agent is not None:
@@ -2139,6 +2167,44 @@ class JarvisEngine:
                 self._vision_agent.stop()
             except Exception as e:
                 logging.error(f"Error stopping vision agent: {e}")
+
+        # Shutdown order matters: producers first, then the event bus, then
+        # anything that depends on the bus. Collectors and background loops
+        # must be stopped before the executor is retired, otherwise they
+        # publish into a dead pool ("cannot schedule new futures after
+        # shutdown").
+        env = getattr(self, "environment_awareness", None)
+        if env is not None:
+            try:
+                env.stop()
+            except Exception as e:
+                logging.error(f"Error stopping environment awareness: {e}")
+
+        # VERONICA runs on its own asyncio loop in a daemon thread. Stop that
+        # loop (which shuts the orchestrator down) before the event bus goes,
+        # so its queue worker cannot submit database writes after teardown.
+        vloop = getattr(self, "_veronica_loop", None)
+        if vloop is not None and vloop.is_running():
+            try:
+                vloop.call_soon_threadsafe(vloop.stop)
+            except Exception as e:
+                logging.error(f"Error stopping VERONICA loop: {e}")
+        vthread = getattr(self, "_veronica_thread", None)
+        if vthread is not None and vthread.is_alive():
+            vthread.join(timeout=5.0)
+
+        dash = getattr(self, "dashboard_manager", None)
+        if dash is not None:
+            try:
+                dash.stop()
+            except Exception as e:
+                logging.error(f"Error stopping dashboard: {e}")
+
+        try:
+            from event_bus import bus as _bus
+            _bus.shutdown(wait=False)
+        except Exception as e:
+            logging.error(f"Error shutting down event bus: {e}")
 
 def live_input(prompt):
     """# UPDATED: Custom Windows input with live syntax highlighting and Voice Support."""
@@ -2308,4 +2374,12 @@ if __name__ == "__main__":
                     time.sleep(2)  # Brief pause for voice to finish
                     break
     except KeyboardInterrupt:
-        jarvis.stop()
+        pass
+    finally:
+        # Every exit path must tear the background systems down in order
+        # (collectors -> dashboard -> event bus), otherwise collector threads
+        # keep publishing into an executor the interpreter already retired.
+        try:
+            jarvis.stop()
+        except Exception as _e:
+            logging.error(f"Error during shutdown: {_e}")

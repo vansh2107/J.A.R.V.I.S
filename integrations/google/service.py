@@ -18,7 +18,17 @@ from . import gmail, calendar_api, contacts, docs, drive_sheets, tasks, youtube_
 
 
 def _fail(exc: Exception, label: str) -> str:
+    """Turn a Google failure into a spoken line that names the real cause.
+
+    An expired/revoked consent is not a network problem: saying "couldn't
+    reach" hid it forever. GoogleAuthError carries an actionable reason, so
+    it is spoken as such; everything else stays a generic apology.
+    """
+    from .auth import GoogleAuthError
     logging.debug(f"Google {label} error: {exc}", exc_info=True)
+    if isinstance(exc, GoogleAuthError):
+        return (f"Sorry Boss, {label.replace('your ', '')} needs a fresh Google sign-in: "
+                f"{exc.reason}.")
     return f"Sorry Boss, I couldn't reach {label} just now."
 
 

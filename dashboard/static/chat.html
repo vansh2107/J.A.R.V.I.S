@@ -43,6 +43,7 @@
     padding: 14px 20px;
     border-bottom: 1px solid var(--border);
     background: linear-gradient(180deg, rgba(25,227,227,0.06), transparent);
+    flex-wrap: wrap;
   }
   .arc {
     width: 26px; height: 26px; border-radius: 50%;
@@ -57,6 +58,33 @@
   .status { margin-left: auto; font-size: 11px; color: var(--muted); letter-spacing: 1px; }
   .status .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
   .status.online .dot { background: var(--user); box-shadow: 0 0 8px var(--user); }
+
+  /* Boot-time status strip: visible from the first second, before any dialogue */
+  .status-strip {
+    display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: baseline;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(25,227,227,0.03);
+    font-size: 11px; letter-spacing: 1px; color: var(--muted);
+  }
+  .status-strip .clock {
+    font-family: "Share Tech Mono", monospace;
+    font-size: 22px; color: var(--cyan); letter-spacing: 3px;
+    text-shadow: 0 0 12px rgba(25,227,227,0.35);
+  }
+  .status-strip .date { color: var(--text); opacity: .75; }
+  .status-strip .system-state { color: var(--gold); }
+  .services { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-left: auto; }
+  .svc { display: flex; align-items: center; gap: 6px; }
+  .svc .svc-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--muted);
+  }
+  .svc.online .svc-dot { background: var(--user); box-shadow: 0 0 6px var(--user); }
+  .svc.degraded .svc-dot { background: var(--gold); box-shadow: 0 0 6px var(--gold); }
+  .svc.error .svc-dot,
+  .svc.authentication_required .svc-dot { background: #ff6b6b; box-shadow: 0 0 6px #ff6b6b; }
+  .svc.initializing .svc-dot { background: var(--cyan); animation: blink 1.2s infinite; }
+  .svc .svc-state { color: var(--text); opacity: .6; font-size: 10px; }
 
   #log {
     flex: 1;
@@ -157,6 +185,13 @@
     <div class="title"><span class="cyan">J.A.R.V.I.S</span> // CONSOLE</div>
     <div class="status" id="status"><span class="dot"></span>OFFLINE</div>
   </header>
+
+  <div class="status-strip">
+    <span class="clock" id="clock">--:--:--</span>
+    <span class="date" id="clock-date"></span>
+    <span class="system-state" id="system-state">SYSTEM INITIALIZING</span>
+    <span class="services" id="services"></span>
+  </div>
 
   <div id="log"></div>
   <div id="typing" class="typing" hidden><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span> JARVIS is typing…</div>
@@ -269,6 +304,61 @@
     ws.onerror = () => ws.close();
   }
   connect();
+
+  // ── Live clock + service status ───────────────────────────────────────────
+  // The dashboard opens before boot finishes, so the clock ticks locally from
+  // the first frame and the service panel is refreshed from /dashboard/status
+  // (which reports real subsystem health, not object existence).
+  const clockEl = document.getElementById("clock");
+  const clockDateEl = document.getElementById("clock-date");
+  const systemStateEl = document.getElementById("system-state");
+  const servicesEl = document.getElementById("services");
+  let clockSkewMs = 0;  // server time minus browser time
+
+  function tickClock() {
+    const now = new Date(Date.now() + clockSkewMs);
+    clockEl.textContent = now.toLocaleTimeString([], { hour12: false });
+  }
+  setInterval(tickClock, 1000);
+  tickClock();
+
+  function renderServices(data) {
+    if (!data) return;
+    systemStateEl.textContent = "SYSTEM " + (data.state || "INITIALIZING");
+    const services = data.services || {};
+    servicesEl.innerHTML = "";
+    Object.keys(services).forEach((name) => {
+      const svc = services[name] || {};
+      const state = String(svc.state || "OFFLINE").toLowerCase();
+      const row = document.createElement("span");
+      row.className = "svc " + state;
+      row.title = (svc.detail || "");
+      const dot = document.createElement("span");
+      dot.className = "svc-dot";
+      const label = document.createElement("span");
+      label.textContent = name.toUpperCase();
+      const stateEl = document.createElement("span");
+      stateEl.className = "svc-state";
+      stateEl.textContent = svc.state || "";
+      row.appendChild(dot); row.appendChild(label); row.appendChild(stateEl);
+      servicesEl.appendChild(row);
+    });
+  }
+
+  async function refreshStatus() {
+    try {
+      const r = await fetch("/dashboard/status", { cache: "no-store" });
+      const data = await r.json();
+      // Server clock is authoritative; correct drift without jumping back.
+      if (data.time) {
+        clockSkewMs = new Date(data.time).getTime() - Date.now();
+      }
+      if (data.date) clockDateEl.textContent = data.date.toUpperCase();
+      renderServices(data);
+    } catch (e) { /* server not up yet: local clock keeps ticking */ }
+  }
+  refreshStatus();
+  setInterval(refreshStatus, 5000);
 
   // ── Send a message ────────────────────────────────────────────────────────
   async function send() {

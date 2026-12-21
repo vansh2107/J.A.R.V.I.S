@@ -65,6 +65,14 @@ class DashboardManager:
             except FileNotFoundError:
                 return HTMLResponse(content="<h1>Dashboard UI not found.</h1>", status_code=404)
 
+        # ── Service status (dashboard opens before boot finishes) ────────────
+        # The UI polls this for the clock and per-service health, so it is
+        # accurate from the first second and updates as boot progresses.
+        @self.router.get("/status")
+        async def dashboard_status():
+            from .service_status import get_service_status
+            return get_service_status(getattr(self, "_jarvis_engine", None))
+
         # ── Conversation chat (user inputs + JARVIS replies only) ────────────
         # Live-streams the CLI dialogue over WebSocket. Internal logs / VERONICA
         # / env events never reach this channel — only core.conversation_bus.
@@ -79,6 +87,11 @@ class DashboardManager:
                     await websocket.send_json(turn)
             except Exception as e:
                 logger.debug(f"chat replay failed: {e}")
+            # Tell the fresh tab the system is online and where things stand.
+            try:
+                await websocket.send_json({"role": "status", "text": "JARVIS online", "ts": __import__("time").time()})
+            except Exception:
+                pass
             try:
                 while True:
                     # Client→server messages are ignored here; input arrives via

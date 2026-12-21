@@ -81,6 +81,12 @@ class CommandParser:
                     cmd = cmd[:len(cmd_lower)].strip()
                     break
 
+        # "in a new tab" / "in new tab" is how every URL opens anyway: strip it
+        # so it never becomes part of the target ("youtube in a new tab").
+        _new_tab = re.compile(r"\s+(?:in\s+|on\s+)?(?:a\s+)?(?:new|another|fresh)\s+tab\s*$", re.I)
+        cmd = _new_tab.sub("", cmd).strip()
+        cmd_lower = cmd.lower()
+
         # ── Step 3: Detect explicit app/website keywords ──────────────────────
         want_app = False
         skip_files = force_browser  # browser flag already implies skip files

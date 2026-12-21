@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import dataclasses
 import inspect
 import itertools
@@ -78,8 +79,16 @@ class EventBus:
         self._dispatch_thread: Optional[threading.Thread] = None
         self._dispatch_alive = threading.Event()
         self._shutdown = False
+        # Set once shutdown() has begun: no new event is accepted from here on.
+        self._closed = False
+        # Events published while the executor is gone are counted rather than
+        # silently vanishing without a trace.
+        self._dropped_after_shutdown = 0
 
         os.makedirs(os.path.dirname(self.log_file) or ".", exist_ok=True)
+        # Last resort: if the process exits without an explicit shutdown, stop
+        # the pool so its non-daemon worker threads cannot hang interpreter exit.
+        atexit.register(self.shutdown)
 
     def set_async_loop(self, loop: Optional[asyncio.AbstractEventLoop]) -> None:
         """Register the main asyncio loop so async handlers can be scheduled safely."""
@@ -141,14 +150,81 @@ class EventBus:
             )
 
         self._ensure_dispatcher()
-        self._executor.submit(self._log_event, ev)
 
+        dropped = False
         with self._lock:
-            cbs = [t[2] for t in self._subs.get(ev.event_type, [])]
-            cbs.extend(t[2] for t in self._subs.get("*", []))
+            if self._closed:
+                # The application is shutting down: no new handler work is
+                # started, and the late publish is counted instead of raising.
+                self._dropped_after_shutdown += 1
+                dropped = True
+                cbs = []
+            else:
+                cbs = [t[2] for t in self._subs.get(ev.event_type, [])]
+                cbs.extend(t[2] for t in self._subs.get("*", []))
+                try:
+                    self._executor.submit(self._log_event, ev)
+                except RuntimeError:
+                    # The pool was retired underneath us (e.g. interpreter
+                    # teardown): same as a closed bus, never a traceback.
+                    self._closed = True
+                    self._dropped_after_shutdown += 1
+                    dropped = True
+                    cbs = []
+
+        if dropped:
+            logging.debug(
+                "EventBus: dropped event %s after shutdown (%d total)",
+                ev.event_type,
+                self._dropped_after_shutdown,
+            )
+            return ev.event_id
 
         self._pq.put((ev.priority.value, next(self._seq), ev, cbs))
         return ev.event_id
+
+    @property
+    def is_shut_down(self) -> bool:
+        return self._closed
+
+    @property
+    def dropped_after_shutdown(self) -> int:
+        return self._dropped_after_shutdown
+
+    def shutdown(self, wait: bool = False, timeout: float = 5.0) -> None:
+        """Stop accepting work, drain what is queued, and retire the pool once.
+
+        Safe to call from any thread and any number of times. Collectors or
+        other publishers that fire afterwards get a no-op instead of the
+        ``RuntimeError: cannot schedule new futures after shutdown`` traceback.
+        Callers that own the bus should first stop the producers (collectors,
+        background loops), then call this to drain and retire the executor.
+        """
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._shutdown = True
+        self._dispatch_alive.clear()
+
+        thread = self._dispatch_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+        # Anything still queued can no longer be delivered; count it.
+        while True:
+            try:
+                self._pq.get_nowait()
+                self._dropped_after_shutdown += 1
+            except queue.Empty:
+                break
+
+        # Let handler work already running in the pool finish before it goes
+        # away, but never block the caller indefinitely.
+        try:
+            self._executor.shutdown(wait=wait)
+        except Exception:
+            pass
+        logging.debug("EventBus: shut down (%d events dropped after shutdown)", self._dropped_after_shutdown)
 
     def _ensure_dispatcher(self) -> None:
         with self._lock:
@@ -189,7 +265,15 @@ class EventBus:
                     "EventBus: async handler skipped (no loop) for %s", event.event_type
                 )
             return
-        self._executor.submit(self._safe_dispatch, callback, event)
+        with self._lock:
+            if self._shutdown:
+                return
+            try:
+                self._executor.submit(self._safe_dispatch, callback, event)
+            except RuntimeError:
+                # Pool retired concurrently with this dispatch; dropping the
+                # delivery is the correct shutdown behaviour, not a crash.
+                logging.debug("EventBus: dispatch skipped after shutdown for %s", event.event_type)
 
     @staticmethod
     def _wrap_callback(callback: Callable[..., Any]) -> Callable[[Event], None]:

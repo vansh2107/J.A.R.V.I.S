@@ -44,5 +44,7 @@ class MediaCollector(BaseCollector):
             return result
 
     def collect(self):
+        if getattr(bus, "is_shut_down", False):
+            return
         state = self.get_media_state()
         bus.publish("env.raw.media", state)
