@@ -28,9 +28,11 @@ class JarvisLearner:
     """# NEW: Simple rule-based learning to improve JARVIS defaults."""
     
     @staticmethod
-    def update_preferences_from_logs(memory: JarvisMemory):
+    def update_preferences_from_logs(memory: JarvisMemory, output: Optional[Any] = None):
         """# NEW: Analyzes logs to detect usage patterns and update memory preferences."""
-        from jarvis import jarvis_say
+        from core.output import NullOutputSink
+
+        sink = output if output is not None else NullOutputSink()
         try:
             if not os.path.exists(JarvisLogger.LOG_FILE): return
             
@@ -44,7 +46,7 @@ class JarvisLearner:
             if len(last_browsers) == 5 and len(set(last_browsers)) == 1:
                 new_pref = last_browsers[0]
                 if memory.last_browser != new_pref:
-                    jarvis_say(f"Learning: Setting preferred browser to {new_pref.capitalize()}", Colors.YELLOW)
+                    sink.say(f"Learning: Setting preferred browser to {new_pref.capitalize()}", Colors.YELLOW)
                     memory.last_browser = new_pref
                     memory.save_memory()
 
@@ -53,7 +55,7 @@ class JarvisLearner:
             if platforms:
                 most_common = Counter(platforms).most_common(1)[0][0]
                 if memory.last_platform != most_common:
-                    jarvis_say(f"Learning: Adapting preferred platform to {most_common.capitalize()}", Colors.YELLOW)
+                    sink.say(f"Learning: Adapting preferred platform to {most_common.capitalize()}", Colors.YELLOW)
                     memory.last_platform = most_common
                     memory.save_memory()
                     

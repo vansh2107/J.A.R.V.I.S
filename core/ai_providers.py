@@ -6,21 +6,17 @@ drafts, vision) goes through this module so that a rate limit, quota error,
 or outage on one provider transparently falls over to the next.
 
 Provider priority (default order):
-    1. FreeLLMAPI   (local primary — http://127.0.0.1:31415)
-    2. NVIDIA NIM   (nvapi- keys)
-    3. Groq         (gsk_ keys)
-    4. xAI          (any other XAI_API_KEY value)
+    1. NVIDIA NIM   (default provider — nvapi- keys)
+    2. Groq         (gsk_ keys)
+    3. xAI          (any other XAI_API_KEY value)
 
 Env configuration (all optional; unset providers are skipped):
-    FREELLMAPI_BASE_URL       — e.g. http://127.0.0.1:31415
-    FREELLMAPI_API_KEY        — Bearer key for FreeLLMAPI
-    FREELLMAPI_MODEL          — optional model override
     NVIDIA_API_KEY            — NVIDIA NIM key (nvapi-...)
     NVIDIA_MODEL              — text model override
     NVIDIA_VISION_MODEL       — vision model override
     GROQ_API_KEY / GROQ_API_KEY_1..9 — Groq keys (first usable one wins)
     GROQ_MODEL                — text model override
-    AI_PROVIDER_ORDER         — comma-separated subset/order, e.g. "freellmapi,nvidia,groq"
+    AI_PROVIDER_ORDER         — comma-separated subset/order, e.g. "groq,nvidia"
 """
 
 from __future__ import annotations
@@ -42,21 +38,9 @@ def _groq_keys() -> List[str]:
 
 def _provider_specs() -> Dict[str, Dict[str, Any]]:
     """Build provider specs lazily so .env loaded after import is respected."""
-    freellmapi_key = os.getenv("FREELLMAPI_API_KEY")
-    freellmapi_base = os.getenv("FREELLMAPI_BASE_URL", "http://127.0.0.1:31415").rstrip("/")
-    if not freellmapi_base.endswith("/v1/chat/completions"):
-        freellmapi_endpoint = f"{freellmapi_base}/v1/chat/completions"
-    else:
-        freellmapi_endpoint = freellmapi_base
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     xai_key = os.getenv("XAI_API_KEY")
     return {
-        "freellmapi": {
-            "endpoint": freellmapi_endpoint,
-            "text_model": os.getenv("FREELLMAPI_MODEL", "auto"),
-            "vision_model": os.getenv("FREELLMAPI_VISION_MODEL", os.getenv("FREELLMAPI_MODEL", "auto")),
-            "keys": [freellmapi_key] if freellmapi_key else [],
-        },
         "nvidia": {
             "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
             # Verified working 2026-12: nemotron-3.5-lightning-30b-a3b (HTTP 200).
@@ -101,7 +85,7 @@ def _provider_order() -> List[str]:
     if order_env:
         order = [p.strip().lower() for p in order_env.split(",") if p.strip()]
     else:
-        order = ["freellmapi", "nvidia", "groq", "xai"]  # FreeLLMAPI primary when configured
+        order = ["nvidia", "groq", "xai"]  # NVIDIA is the default provider
     specs = PROVIDERS()
     return [p for p in order if p in specs and specs[p]["keys"]]
 

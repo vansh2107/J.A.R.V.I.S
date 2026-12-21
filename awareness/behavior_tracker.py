@@ -99,9 +99,16 @@ class BehaviorTracker:
         BehaviorTracker.daily_insight(memory, last_logout_time=last_logout_time)
     
     @staticmethod
-    def start_time_analysis(memory: JarvisMemory):
+    def _sink(output=None):
+        if output is not None:
+            return output
+        from core.output import NullOutputSink
+        return NullOutputSink()
+
+    @staticmethod
+    def start_time_analysis(memory: JarvisMemory, output=None):
         """Analyze if user started early, late, or on time."""
-        from jarvis import jarvis_say
+        sink = BehaviorTracker._sink(output)
         base = BehaviorTracker.time_to_minutes(memory.base_start_time)
         now = BehaviorTracker.current_time_in_minutes()
         diff = now - base  # positive = late, negative = early
@@ -110,37 +117,37 @@ class BehaviorTracker:
         upper_bound = base + 60  # 1 hour late
         
         if now < lower_bound:
-            jarvis_say("Boss, you're too early. The system wasn't expecting you yet.", Colors.YELLOW)
+            sink.say("Boss, you're too early. The system wasn't expecting you yet.", Colors.YELLOW)
         elif now > upper_bound:
-            jarvis_say("Boss, you're too late. Quite a delayed entrance.", Colors.YELLOW)
+            sink.say("Boss, you're too late. Quite a delayed entrance.", Colors.YELLOW)
         elif diff < 0:
-            jarvis_say(f"You are {abs(diff)} minutes early today, Boss. Punctual, almost.", Colors.CYAN)
+            sink.say(f"You are {abs(diff)} minutes early today, Boss. Punctual, almost.", Colors.CYAN)
         elif diff > 0:
-            jarvis_say(f"You are {diff} minutes late today, Boss. Noted.", Colors.CYAN)
+            sink.say(f"You are {diff} minutes late today, Boss. Noted.", Colors.CYAN)
         else:
-            jarvis_say("Right on time, Boss. That's new.", Colors.GREEN)
+            sink.say("Right on time, Boss. That's new.", Colors.GREEN)
     
     @staticmethod
-    def handle_daily_end(memory: JarvisMemory):
+    def handle_daily_end(memory: JarvisMemory, output=None):
         """Handle end-of-day logout - analyze sleep time."""
-        from jarvis import jarvis_say
+        sink = BehaviorTracker._sink(output)
         today = BehaviorTracker.get_today_date()
         
         # Prevent overwriting if already logged out today
         if memory.day_end_time and memory.last_active_date == today:
-            jarvis_say("Already logged your exit for today, Boss.", Colors.YELLOW)
+            sink.say("Already logged your exit for today, Boss.", Colors.YELLOW)
             return
         
         memory.day_end_time = BehaviorTracker.format_time_now()
         memory.save_memory()
         
         # Analyze sleep time
-        BehaviorTracker.sleep_time_analysis(memory)
+        BehaviorTracker.sleep_time_analysis(memory, output=sink)
     
     @staticmethod
-    def sleep_time_analysis(memory: JarvisMemory):
+    def sleep_time_analysis(memory: JarvisMemory, output=None):
         """Analyze if user is logging out early, late, or on time."""
-        from jarvis import jarvis_say
+        sink = BehaviorTracker._sink(output)
         base = BehaviorTracker.time_to_minutes(memory.base_sleep_time)
         now = BehaviorTracker.current_time_in_minutes()
         
@@ -155,13 +162,13 @@ class BehaviorTracker:
         diff = now_adjusted - base_adjusted  # positive = late, negative = early
         
         if now_adjusted >= base_adjusted + 30:  # 30+ minutes late
-            jarvis_say(f"Boss, it is very late. You are {diff} minutes past your sleep time. You should rest now.", Colors.RED)
+            sink.say(f"Boss, it is very late. You are {diff} minutes past your sleep time. You should rest now.", Colors.RED)
         elif diff > 0:
-            jarvis_say(f"You are {diff} minutes late for sleep, Boss. Don't make a habit of it.", Colors.YELLOW)
+            sink.say(f"You are {diff} minutes late for sleep, Boss. Don't make a habit of it.", Colors.YELLOW)
         elif diff < 0:
-            jarvis_say(f"You are {abs(diff)} minutes early for sleep, Boss. Unusual.", Colors.CYAN)
+            sink.say(f"You are {abs(diff)} minutes early for sleep, Boss. Unusual.", Colors.CYAN)
         else:
-            jarvis_say("Right on schedule for sleep, Boss.", Colors.GREEN)
+            sink.say("Right on schedule for sleep, Boss.", Colors.GREEN)
 
     @staticmethod
     def _increment(store: dict, key: str, memory: JarvisMemory) -> None:
@@ -220,9 +227,9 @@ class BehaviorTracker:
         return f"Opening {browser.capitalize()}, Boss."
     
     @staticmethod
-    def daily_insight(memory: JarvisMemory, last_logout_time: str = ""):
+    def daily_insight(memory: JarvisMemory, last_logout_time: str = "", output=None):
         """Show daily insight on first launch."""
-        from jarvis import jarvis_say
+        sink = BehaviorTracker._sink(output)
         favourite_song = BehaviorTracker.get_favourite_song(memory)
         preferred_browser = BehaviorTracker.get_preferred_browser(memory)
         song_count = sum(memory.music_preferences.values())
@@ -265,16 +272,16 @@ class BehaviorTracker:
 
         if insights:
             summary = ", ".join(insights)
-            jarvis_say(f"For context, Sir — {summary}.", Colors.CYAN)
+            sink.say(f"For context, Sir — {summary}.", Colors.CYAN)
     
     @staticmethod
-    def late_night_check(memory: JarvisMemory):
+    def late_night_check(memory: JarvisMemory, output=None):
         """Check if user is still active past midnight and warn them."""
-        from jarvis import jarvis_say
+        sink = BehaviorTracker._sink(output)
         now = BehaviorTracker.current_time_in_minutes()
         
         # After 00:30 (30 mins past midnight) and before 06:00
         if 30 <= now <= 360:
             end_already_logged = bool(memory.day_end_time)
             if not end_already_logged:
-                jarvis_say("Boss, it's past midnight and you're still here. You should sleep.", Colors.RED)
+                sink.say("Boss, it's past midnight and you're still here. You should sleep.", Colors.RED)

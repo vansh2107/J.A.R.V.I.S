@@ -702,7 +702,8 @@ class StartupOrchestrator:
                 from environment_awareness import EnvironmentManager
                 if not hasattr(engine, "environment_awareness") or engine.environment_awareness is None:
                     if engine:
-                        engine.environment_awareness = EnvironmentManager()
+                        from jarvis import default_output_sink as _output_sink
+                        engine.environment_awareness = EnvironmentManager(output=_output_sink)
                         engine.environment_awareness.start()
                         logging.debug("BootOrchestrator: Environment Awareness System started.")
             except ImportError as exc:

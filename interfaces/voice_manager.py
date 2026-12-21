@@ -24,13 +24,15 @@ class VoiceManager:
     """# NEW: Handles Speech-to-Text with manual confirmation."""
     
     @staticmethod
-    def capture_voice_input() -> Optional[str]:
+    def capture_voice_input(output: Optional[Any] = None) -> Optional[str]:
         """# NEW: Captures audio and converts to text without auto-execution."""
         try:
             import speech_recognition as sr
         except ImportError:
-            import jarvis
-            jarvis.jarvis_say("Speech recognition library not found. Please run: pip install SpeechRecognition PyAudio", Colors.RED)
+            from core.output import NullOutputSink
+
+            sink = output if output is not None else NullOutputSink()
+            sink.say("Speech recognition library not found. Please run: pip install SpeechRecognition PyAudio", Colors.RED)
             return None
 
         recognizer = sr.Recognizer()

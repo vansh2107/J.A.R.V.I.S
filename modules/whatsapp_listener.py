@@ -22,15 +22,26 @@ from winsdk.windows.ui.notifications.management import (
 
 # ── Speech helper ─────────────────────────────────────────────────────────────
 
-def _say(text: str) -> None:
-    """Route speech through JARVIS's synchronous TTS so it never overlaps."""
-    try:
-        from jarvis import jarvis_say_sync
-        jarvis_say_sync(text, "")
-    except Exception as exc:
-        # Absolute fallback — print only, no crash
-        print(f"JARVIS: {text}")
-        logging.debug(f"whatsapp_listener._say fallback: {exc}")
+_output_sink = None
+
+
+def set_output_sink(sink) -> None:
+    """Inject an OutputSink for synchronous speech notifications."""
+    global _output_sink
+    _output_sink = sink
+
+
+def _say(text: str, output=None) -> None:
+    """Route speech through an injected OutputSink so it never overlaps."""
+    sink = output if output is not None else _output_sink
+    if sink is not None:
+        try:
+            sink.say_sync(text, "")
+            return
+        except Exception as exc:
+            logging.debug(f"whatsapp_listener._say sink error: {exc}")
+    # Fallback — print only, no crash (does not import jarvis.py)
+    print(f"JARVIS: {text}")
 
 
 # ── Reply generator ───────────────────────────────────────────────────────────
@@ -146,8 +157,8 @@ async def monitor_loop() -> None:
                         # Run in a thread so the blocking AI call doesn't freeze
                         # the async event loop.
                         try:
-                            from jarvis import WhatsAppIntelligence
                             import threading as _threading
+                            from awareness.whatsapp_intelligence import WhatsAppIntelligence
                             _threading.Thread(
                                 target=WhatsAppIntelligence.handle_new_message,
                                 args=(sender, 1, message),

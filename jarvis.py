@@ -272,6 +272,20 @@ def jarvis_say(text: str, color: str = "", voice: str = "male"):
     speak(safe_text, voice)
 
 
+class JarvisOutputSink:
+    """Concrete OutputSink owned by the jarvis.py composition root."""
+
+    def say(self, text: str, color: str = "", *, voice: str = "male") -> None:
+        jarvis_say(text, color, voice=voice)
+
+    def say_sync(self, text: str, color: str = "", *, voice: str = "male") -> None:
+        jarvis_say_sync(text, color, voice=voice)
+
+
+# Default OutputSink instance for JarvisEngine to inject into subsystems.
+default_output_sink = JarvisOutputSink()
+
+
 def _wait_for_tts_drain(timeout: float = 90.0) -> None:
     """Block the calling thread until the speech queue is empty and TTS is idle."""
     _se.wait_for_tts_drain(timeout)
@@ -586,6 +600,7 @@ class JarvisEngine:
         install_guard()
 
         self.memory = JarvisMemory.get_instance()
+        self.output_sink = default_output_sink
         # NEW: Set global rate limiter for static AI classes
         global rate_limiter
         rate_limiter = RateLimiter(self.memory)
@@ -1221,7 +1236,7 @@ class JarvisEngine:
                 return
             try:
                 if self._friday_agent is None:
-                    self._friday_agent = FridayAgent()
+                    self._friday_agent = FridayAgent(output=default_output_sink)
                     self._friday_agent.start_sync()
                     jarvis_say("FRIDAY system activated.", Colors.CYAN)
                 # Log the raw task before dispatch so it appears in JARVIS logs
@@ -1446,7 +1461,7 @@ class JarvisEngine:
         
         # # NEW: Check for logout command (behavior tracking)
         if BehaviorTracker.is_logout_command(cmd_lower):
-            BehaviorTracker.handle_daily_end(self.memory)
+            BehaviorTracker.handle_daily_end(self.memory, output=default_output_sink)
             persistent_memory.on_shutdown(self.memory)
             jarvis_say("System going offline, good night Boss.", Colors.GREEN)
             self.running = False
@@ -2389,7 +2404,7 @@ class JarvisEngine:
             if _suggestion:
                 jarvis_say(format_suggestion(_suggestion), Colors.MAGENTA)
 
-        JarvisLearner.update_preferences_from_logs(self.memory)
+        JarvisLearner.update_preferences_from_logs(self.memory, output=default_output_sink)
 
     def start(self):
         self.running = True

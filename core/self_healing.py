@@ -864,7 +864,7 @@ class SelfHealingEngine:
             if memory and getattr(memory, "youtube_channels", []):
 
                 def _yt_factory() -> threading.Thread:
-                    from jarvis import YouTubeSubscriptions  # lazy import
+                    from awareness.youtube_subscriptions import YouTubeSubscriptions  # lazy import
                     _mem = getattr(self._jarvis_engine, "memory", None)
                     if _mem is None:
                         raise RuntimeError("JarvisEngine memory not available")
@@ -1032,11 +1032,14 @@ class SelfHealingEngine:
         except Exception:
             pass
 
-        try:
-            from jarvis import jarvis_say  # lazy import — avoids circular dependency
-            jarvis_say(message)
-        except Exception:
-            logging.warning(f"SelfHealingEngine [notify]: {message}")
+        sink = getattr(self._jarvis_engine, "output_sink", None) if self._jarvis_engine is not None else None
+        if sink is not None:
+            try:
+                sink.say(message)
+                return
+            except Exception as exc:
+                logging.warning(f"SelfHealingEngine [notify sink error]: {exc}")
+        logging.warning(f"SelfHealingEngine [notify]: {message}")
 
     # ── Public Helpers ─────────────────────────────────────────────────────
 

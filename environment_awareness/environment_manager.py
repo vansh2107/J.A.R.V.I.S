@@ -59,11 +59,13 @@ from .collectors.input_collector import InputCollector
 
 class EnvironmentManager:
     """Main entry point for the Environment Awareness subsystem (Step 2)."""
-    def __init__(self):
+    def __init__(self, output=None):
         # Suppress verbose background logging to declutter the terminal
         logging.getLogger("EnvAwareness").setLevel(logging.WARNING)
         
         self.logger = logging.getLogger("EnvAwareness.Manager")
+        from core.output import NullOutputSink
+        self.output = output if output is not None else NullOutputSink()
         self.state_aggregator = StateAggregator()
         
         # Engines
@@ -133,17 +135,12 @@ class EnvironmentManager:
         }
 
     def _on_system_speak(self, event):
-        """Passes autonomous and adaptive responses to the JARVIS voice engine."""
+        """Passes autonomous and adaptive responses to the injected OutputSink."""
         message = event.payload.get("message")
         if not message:
             return
-        
-        try:
-            from jarvis import jarvis_say_sync
-            from utilities.colors import Colors
-            jarvis_say_sync(message, Colors.CYAN)
-        except ImportError:
-            self.logger.error("Could not import jarvis_say_sync from jarvis.py")
+        from utilities.colors import Colors
+        self.output.say_sync(message, Colors.CYAN)
 
     def start(self):
         self.logger.info("Initializing FINAL EVOLUTION: JARVIS Cognitive Ecosystem")

@@ -31,7 +31,7 @@ from typing import Any
 
 from friday_core.command_router import CommandRouter, ParsedCommand
 from friday_core.config import Config
-from friday_core.friday_voice import friday_jarvis_say
+from friday_core.friday_voice import friday_jarvis_say, set_output_sink
 from friday_core.websocket_server import FridayServer
 from friday_core.telemetry_store import telemetry_store
 
@@ -58,7 +58,10 @@ class FridayAgent:
         agent.stop_sync()            # called on JARVIS shutdown (optional)
     """
 
-    def __init__(self) -> None:
+    def __init__(self, output: Any = None) -> None:
+        if output is not None:
+            set_output_sink(output)
+        self.output_sink = output
         self.server  = FridayServer()
         self.router  = CommandRouter()
         self._loop:   asyncio.AbstractEventLoop | None = None
