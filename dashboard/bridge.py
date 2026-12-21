@@ -78,3 +78,4 @@ class RealtimeUpdateBridge:
         self._running = False
         if self._broadcast_task:
             self._broadcast_task.cancel()
+            self._broadcast_task = None

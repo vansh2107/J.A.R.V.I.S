@@ -6,7 +6,7 @@ Decouples creation from consumption and prevents circular references.
 from __future__ import annotations
 import inspect
 import threading
-from typing import Any, Callable, Dict, Type, TypeVar, Union
+from typing import Any, Callable, Dict, Optional, Type, TypeVar, Union
 
 T = TypeVar("T")
 

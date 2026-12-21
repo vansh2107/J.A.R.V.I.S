@@ -19,11 +19,12 @@ import pytest
 
 import config  # noqa: F401  (pins sys.modules['config'] before cv2 imports)
 
-
 # ── 1-3. Event bus lifecycle ─────────────────────────────────────────────────
+
 
 def test_publish_after_shutdown_does_not_raise(tmp_path):
     from event_bus import EventBus
+
     bus = EventBus(log_file=str(tmp_path / "events" / "h.jsonl"))
     delivered = []
     bus.subscribe("late", delivered.append)
@@ -37,6 +38,7 @@ def test_publish_after_shutdown_does_not_raise(tmp_path):
 
 def test_repeated_shutdown_is_safe(tmp_path):
     from event_bus import EventBus
+
     bus = EventBus(log_file=str(tmp_path / "events" / "h.jsonl"))
     bus.shutdown()
     bus.shutdown()
@@ -46,6 +48,7 @@ def test_repeated_shutdown_is_safe(tmp_path):
 
 def test_concurrent_publish_and_shutdown_never_crashes(tmp_path):
     from event_bus import EventBus
+
     bus = EventBus(log_file=str(tmp_path / "events" / "h.jsonl"))
     bus.subscribe("*", lambda ev: None)
     errors = []
@@ -70,6 +73,7 @@ def test_concurrent_publish_and_shutdown_never_crashes(tmp_path):
 def test_publish_during_shutdown_from_threads_is_safe(tmp_path):
     """Shutdown racing with an active publish loop must not raise anywhere."""
     from event_bus import EventBus
+
     bus = EventBus(log_file=str(tmp_path / "events" / "h.jsonl"))
     bus.subscribe("x", lambda ev: None)
     stop = threading.Event()
@@ -94,13 +98,18 @@ def test_publish_during_shutdown_from_threads_is_safe(tmp_path):
 
 # ── 4. explicit browser routing ──────────────────────────────────────────────
 
-@pytest.mark.parametrize("text", [
-    "search youtube in brave",
-    "search youtube in brave in new tab",
-    "search youtube in brave in a new tab",
-])
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "search youtube in brave",
+        "search youtube in brave in new tab",
+        "search youtube in brave in a new tab",
+    ],
+)
 def test_search_youtube_in_brave_honours_browser(text):
     from cognition.command_intent import classify_command
+
     out = classify_command(text)
     assert out is not None and out["intent"] == "open_url", (text, out)
     assert out["entities"]["url"] == "https://www.youtube.com"
@@ -109,6 +118,7 @@ def test_search_youtube_in_brave_honours_browser(text):
 
 def test_search_youtube_for_query_in_brave():
     from cognition.command_intent import classify_command
+
     out = classify_command("search youtube for lofi in brave")
     assert out["entities"]["browser"] == "brave"
     assert "lofi" in out["entities"]["url"]
@@ -117,6 +127,7 @@ def test_search_youtube_for_query_in_brave():
 def test_brave_survives_sandbox_compilation():
     from cognition.command_intent import classify_command
     from core.sandbox import SecureExecutionSandbox
+
     cmd = classify_command("search youtube in brave in new tab")
     intent, params = SecureExecutionSandbox.compile_intent(cmd)
     assert intent == "open_url"
@@ -125,12 +136,14 @@ def test_brave_survives_sandbox_compilation():
 
 def test_open_youtube_in_brave_carries_browser():
     from cognition.command_intent import classify_command
+
     out = classify_command("open youtube in brave")
     assert out["entities"] == {"app": "youtube", "browser": "brave"}
 
 
 def test_unknown_search_target_searches_instead_of_opening_home():
     from cognition.command_intent import classify_command
+
     out = classify_command("search python tutorials")
     assert out["entities"]["url"].startswith("https://www.google.com/search?q=")
     assert "python" in out["entities"]["url"]
@@ -138,6 +151,7 @@ def test_unknown_search_target_searches_instead_of_opening_home():
 
 def test_parse_open_strips_new_tab_suffix():
     from cognition.command_parser import CommandParser
+
     parsed = CommandParser.parse_open("open youtube in brave in a new tab")
     assert parsed["app"].strip() == "youtube"
     assert parsed["browser"] == "brave"
@@ -145,24 +159,32 @@ def test_parse_open_strips_new_tab_suffix():
 
 # ── 5. dashboard status ─────────────────────────────────────────────────────
 
+
 def test_dashboard_status_reports_services_and_clock():
     from dashboard.service_status import get_service_status
+
     status = get_service_status(None)
     assert status["clock"] and status["date"]
     services = status["services"]
-    for name in ("dashboard", "event_bus", "gmail", "calendar", "browser",
-                 "environment", "veronica"):
+    for name in ("dashboard", "event_bus", "gmail", "calendar", "browser", "environment", "veronica"):
         assert name in services
         assert services[name]["state"] in (
-            "INITIALIZING", "ONLINE", "OFFLINE", "DEGRADED",
-            "AUTHENTICATION_REQUIRED", "ERROR", "SHUTTING_DOWN",
+            "INITIALIZING",
+            "ONLINE",
+            "OFFLINE",
+            "DEGRADED",
+            "AUTHENTICATION_REQUIRED",
+            "ERROR",
+            "SHUTTING_DOWN",
         )
 
 
 def test_dashboard_status_is_reachable_before_boot_finishes():
     """The status endpoint must not depend on the engine being fully built."""
     from fastapi.testclient import TestClient
+
     from dashboard.manager import DashboardManager
+
     dm = DashboardManager(port=0)
     client = TestClient(dm.app)
     resp = client.get("/dashboard/status")
@@ -172,9 +194,11 @@ def test_dashboard_status_is_reachable_before_boot_finishes():
 
 # ── 6. Google auth failure is diagnosed ─────────────────────────────────────
 
+
 def test_google_auth_error_speaks_the_reason():
     from integrations.google.auth import GoogleAuthError
     from integrations.google.service import _fail
+
     msg = _fail(GoogleAuthError("gmail", "the saved Google permission has expired"), "your Gmail")
     assert "couldn't reach" not in msg
     assert "sign-in" in msg.lower()
@@ -183,6 +207,7 @@ def test_google_auth_error_speaks_the_reason():
 
 def test_google_auth_error_never_includes_secrets():
     from integrations.google.auth import GoogleAuthError
+
     err = GoogleAuthError("calendar", "permission revoked")
     text = str(err)
     assert "token" not in text.lower() or "revoked" in text

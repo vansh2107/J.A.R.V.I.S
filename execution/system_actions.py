@@ -98,20 +98,45 @@ class SystemActions:
                 if not SecureExecutionSandbox.is_safe_path(path, SecureExecutionSandbox.OPEN_APP_POLICY):
                     logging.error(f"open_url: blocked unsafe browser path {path!r}")
                     jarvis_say("Access denied, Boss. The browser path is outside whitelisted boundaries.", Colors.RED)
-                    return
+                    return False
                 # Chromium based browsers usually open in new tab by default if already running.
                 cmd = [path, "--autoplay-policy=no-user-gesture-required", url]
-                subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-                return
-        
-        # Fallback to webbrowser
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
+                except OSError as exc:
+                    # Launch failure (missing exe, blocked by policy): report it
+                    # instead of failing silently — callers announce this action.
+                    logging.error(f"open_url: failed to launch {browser_name}: {exc}")
+                    return False
+                # Brief settle check: a browser that dies instantly (profile
+                # lock, corrupt install) must not be reported as opened.
+                try:
+                    proc.wait(timeout=0.4)
+                    if proc.returncode not in (0, None):
+                        logging.warning(
+                            f"open_url: {browser_name} exited immediately "
+                            f"(code {proc.returncode}) — tab may not have opened"
+                        )
+                        return False
+                except subprocess.TimeoutExpired:
+                    pass  # still running: normal for a browser
+                return True
+            logging.warning(f"open_url: browser '{browser_name}' executable not found")
+
+        # Fallback to webbrowser. Return the verified result: new=2 always
+        # spawns a request, so the return value reflects whether the OS
+        # accepted it — never claim a navigation that was not dispatched.
         # new=2: open in new tab if possible. new=0: same window if possible.
-        webbrowser.open(url, new=2 if force_new else 0)
+        try:
+            return bool(webbrowser.open(url, new=2 if force_new else 0))
+        except Exception as exc:
+            logging.error(f"open_url: webbrowser fallback failed for {url!r}: {exc}")
+            return False
 
     @staticmethod
     def _find_local_path(executable: str) -> Optional[str]:

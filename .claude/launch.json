@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "jarvis-dashboard",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-c", "import sys; sys.path.insert(0, '.'); from dashboard.manager import DashboardManager; m = DashboardManager(port=8080); m.start(); import time; time.sleep(3600)"],
+      "port": 8080
+    }
+  ]
+}

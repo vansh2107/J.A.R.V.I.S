@@ -35,10 +35,12 @@ class _FakeContinuousManager:
 
 # ── VoiceInputManager.start_continuous / stop_continuous ───────────────────
 
+
 @pytest.fixture()
 def manager(monkeypatch):
     from modules.voice_input import VoiceInputManager
-    VoiceInputManager._instance = None          # fresh singleton per test
+
+    VoiceInputManager._instance = None  # fresh singleton per test
     mgr = VoiceInputManager()
     phrases = iter(["open chrome", "pause the music"])
 
@@ -136,7 +138,7 @@ def test_waits_for_tts_before_listening(manager, monkeypatch):
     monkeypatch.setattr(manager, "_do_capture", capture)
     manager.start_continuous(on_result=lambda _t: None)
     time.sleep(0.3)
-    assert "capture" not in order          # still speaking → never listens
+    assert "capture" not in order  # still speaking → never listens
     busy.clear()
     deadline = time.time() + 5
     while "capture" not in order and time.time() < deadline:
@@ -146,9 +148,11 @@ def test_waits_for_tts_before_listening(manager, monkeypatch):
 
 # ── Dashboard endpoints ───────────────────────────────────────────────────────
 
+
 @pytest.fixture()
 def dashboard(monkeypatch):
     from fastapi.testclient import TestClient
+
     import modules.voice_input as vi
     from dashboard.manager import DashboardManager
 
@@ -189,12 +193,13 @@ def test_recognised_speech_routes_into_engine(dashboard):
 
 def test_toggle_refused_when_engine_missing(monkeypatch):
     from fastapi.testclient import TestClient
+
     import modules.voice_input as vi
     from dashboard.manager import DashboardManager
 
     fake = _FakeContinuousManager()
     monkeypatch.setattr(vi, "voice_manager", fake)
-    client = TestClient(DashboardManager(port=8098).app)   # no _jarvis_engine
+    client = TestClient(DashboardManager(port=8098).app)  # no _jarvis_engine
     r = client.post("/dashboard/voice/toggle").json()
     assert r["ok"] is False
     assert fake.is_continuous is False
@@ -202,6 +207,7 @@ def test_toggle_refused_when_engine_missing(monkeypatch):
 
 def test_mic_busy_reports_failure(monkeypatch):
     from fastapi.testclient import TestClient
+
     import modules.voice_input as vi
     from dashboard.manager import DashboardManager
 

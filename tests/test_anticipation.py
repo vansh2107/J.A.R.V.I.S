@@ -17,11 +17,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from modules import proactive_intelligence as pi
 from modules import anticipation
-
+from modules import proactive_intelligence as pi
 
 # ── anticipation.next_event_soon ─────────────────────────────────────────────
+
 
 def _iso_in(minutes: int) -> str:
     return (datetime.now().astimezone() + timedelta(minutes=minutes)).isoformat()
@@ -33,8 +33,10 @@ def test_next_event_soon_returns_nearest_within_window():
         {"id": "e2", "summary": "Soon", "start": _iso_in(8)},
         {"id": "e3", "summary": "Sooner", "start": _iso_in(3)},
     ]
-    with patch.object(anticipation, "_calendar_events_for_test", create=True), \
-         patch("integrations.google.calendar_api.list_events", return_value=events):
+    with (
+        patch.object(anticipation, "_calendar_events_for_test", create=True),
+        patch("integrations.google.calendar_api.list_events", return_value=events),
+    ):
         ev_id, summary, mins = anticipation.next_event_soon(within_minutes=15)
     assert ev_id == "e3"
     assert summary == "Sooner"
@@ -60,6 +62,7 @@ def test_next_event_soon_ignores_past_events():
 
 # ── anticipation.tasks_due_today ─────────────────────────────────────────────
 
+
 def test_tasks_due_today_filters_completed_and_future():
     today = datetime.now().date()
     yesterday = (today - timedelta(days=1)).isoformat()
@@ -83,9 +86,10 @@ def test_tasks_due_today_degrades_on_error():
 
 # ── anticipation.low_disk_space ──────────────────────────────────────────────
 
+
 def test_low_disk_space_flags_low_and_caches():
     anticipation._DISK_CACHE.update({"ts": 0.0, "value": None})
-    fake = MagicMock(free=2 * 1024 ** 3)  # 2 GB free
+    fake = MagicMock(free=2 * 1024**3)  # 2 GB free
     with patch("shutil.disk_usage", return_value=fake) as du:
         first = anticipation.low_disk_space(threshold_gb=5.0)
         second = anticipation.low_disk_space(threshold_gb=5.0)  # cached
@@ -97,7 +101,7 @@ def test_low_disk_space_flags_low_and_caches():
 
 def test_low_disk_space_none_when_plenty():
     anticipation._DISK_CACHE.update({"ts": 0.0, "value": None})
-    fake = MagicMock(free=500 * 1024 ** 3)
+    fake = MagicMock(free=500 * 1024**3)
     with patch("shutil.disk_usage", return_value=fake):
         assert anticipation.low_disk_space(threshold_gb=5.0) is None
     anticipation._DISK_CACHE.update({"ts": 0.0, "value": None})
@@ -105,18 +109,27 @@ def test_low_disk_space_none_when_plenty():
 
 # ── anticipation.rain_expected ──────────────────────────────────────────────
 
+
 def test_rain_expected_warns_on_rain():
-    with patch.dict(os.environ, {"DEFAULT_CITY": "Ahmedabad"}), \
-         patch("execution.system_actions.SystemActions.get_weather_info",
-               return_value="Ahmedabad: light rain, 24C"):
+    with (
+        patch.dict(os.environ, {"DEFAULT_CITY": "Ahmedabad"}),
+        patch(
+            "execution.system_actions.SystemActions.get_weather_info",
+            return_value="Ahmedabad: light rain, 24C",
+        ),
+    ):
         msg = anticipation.rain_expected()
     assert msg and "umbrella" in msg.lower()
 
 
 def test_rain_expected_none_when_clear():
-    with patch.dict(os.environ, {"DEFAULT_CITY": "Ahmedabad"}), \
-         patch("execution.system_actions.SystemActions.get_weather_info",
-               return_value="Ahmedabad: clear sky, 30C"):
+    with (
+        patch.dict(os.environ, {"DEFAULT_CITY": "Ahmedabad"}),
+        patch(
+            "execution.system_actions.SystemActions.get_weather_info",
+            return_value="Ahmedabad: clear sky, 30C",
+        ),
+    ):
         assert anticipation.rain_expected() is None
 
 
@@ -126,6 +139,7 @@ def test_rain_expected_none_without_city():
 
 
 # ── Scheduler: deduped announcements ────────────────────────────────────────
+
 
 def _fresh_scheduler():
     spoken = []
@@ -138,11 +152,13 @@ def _run_anticipation(sched, *, event=None, mail=None, tasks=None, disk=None, ra
     for k in ("calendar", "mail", "tasks", "disk", "weather"):
         sched._last_fired.pop(f"pull_{k}", None)
     snap = MagicMock(workflow="idle", idle=True, cpu=10, ram=20, media_playing=False)
-    with patch("modules.anticipation.next_event_soon", return_value=event), \
-         patch("modules.anticipation.new_important_mail", return_value=mail or []), \
-         patch("modules.anticipation.tasks_due_today", return_value=tasks or []), \
-         patch("modules.anticipation.low_disk_space", return_value=disk), \
-         patch("modules.anticipation.rain_expected", return_value=rain):
+    with (
+        patch("modules.anticipation.next_event_soon", return_value=event),
+        patch("modules.anticipation.new_important_mail", return_value=mail or []),
+        patch("modules.anticipation.tasks_due_today", return_value=tasks or []),
+        patch("modules.anticipation.low_disk_space", return_value=disk),
+        patch("modules.anticipation.rain_expected", return_value=rain),
+    ):
         sched._tick_anticipation(snap)
 
 
@@ -164,10 +180,13 @@ def test_mail_announces_newest_and_dedupes():
 def test_mail_only_announces_fresh_ids():
     sched, spoken = _fresh_scheduler()
     _run_anticipation(sched, mail=[{"id": "m1", "from": "A", "subject": "one"}])
-    _run_anticipation(sched, mail=[
-        {"id": "m1", "from": "A", "subject": "one"},
-        {"id": "m2", "from": "B", "subject": "two"},
-    ])
+    _run_anticipation(
+        sched,
+        mail=[
+            {"id": "m1", "from": "A", "subject": "one"},
+            {"id": "m2", "from": "B", "subject": "two"},
+        ],
+    )
     # second call should mention B but not repeat A
     assert any("B" in s for s in spoken)
     assert sum("one" in s for s in spoken) == 1
@@ -192,17 +211,20 @@ def test_pull_throttle_prevents_repeated_api_calls():
     sched, _ = _fresh_scheduler()
     snap = MagicMock()
     # Mock EVERY source: an unmocked pull would hit the live Google API.
-    with patch("modules.anticipation.next_event_soon", return_value=None) as m, \
-         patch("modules.anticipation.new_important_mail", return_value=[]), \
-         patch("modules.anticipation.tasks_due_today", return_value=[]), \
-         patch("modules.anticipation.low_disk_space", return_value=None), \
-         patch("modules.anticipation.rain_expected", return_value=None):
+    with (
+        patch("modules.anticipation.next_event_soon", return_value=None) as m,
+        patch("modules.anticipation.new_important_mail", return_value=[]),
+        patch("modules.anticipation.tasks_due_today", return_value=[]),
+        patch("modules.anticipation.low_disk_space", return_value=None),
+        patch("modules.anticipation.rain_expected", return_value=None),
+    ):
         sched._tick_anticipation(snap)
         sched._tick_anticipation(snap)  # within 60s -> no second pull
     assert m.call_count == 1
 
 
 # ── Scheduler: focus batching + flush ───────────────────────────────────────
+
 
 def test_medium_deferred_in_focus_then_flushed():
     sched, spoken = _fresh_scheduler()
@@ -247,6 +269,7 @@ def test_no_flush_while_still_focused():
 
 # ── IgnoreTracker: learning persists across instances ──────────────────────
 
+
 def test_ignore_learning_persists(tmp_path, monkeypatch):
     store = tmp_path / "learning.json"
     monkeypatch.setattr(pi.IgnoreTracker, "_STORE_PATH", str(store))
@@ -275,6 +298,7 @@ def test_accepts_reduce_cooldown(tmp_path, monkeypatch):
 
 
 # ── Status surface ─────────────────────────────────────────────────────────
+
 
 def test_status_includes_mode_and_attention():
     sched, _ = _fresh_scheduler()

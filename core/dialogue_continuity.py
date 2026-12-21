@@ -128,6 +128,24 @@ class DialogueContinuityEngine:
                     self.state = DialogueState.IDLE
                 self._save_state()
 
+    def record_assistant_turn(self, text: str, kind: str = "chat") -> None:
+        """Record an assistant-initiated utterance (proactive line, check-in)
+        in the conversation history. Without this the history contains only
+        user turns, so a follow-up like "you" after "What are we tackling
+        next?" has no assistant message to resolve against."""
+        with self._lock:
+            turn = ConversationTurn(speaker="jarvis", text=text, intent=kind)
+            self.history.append(turn)
+            if len(self.history) > self.max_history:
+                self.history.pop(0)
+            self.last_interaction_time = time.time()
+            self._save_state()
+
+    def recent_history(self, limit: int = 10) -> List[Tuple[str, str]]:
+        """Recent turns as (speaker, text) pairs, oldest first."""
+        with self._lock:
+            return [(t.speaker, t.text) for t in self.history[-limit:]]
+
     def take_awaiting_reply(self, text: str) -> Optional[str]:
         """If an open question is pending and `text` is a short reply to it,
         consume the pending question and return a conversational response.
@@ -349,6 +367,17 @@ class DialogueContinuityEngine:
                     self._awaiting_ttl = data.get("awaiting_ttl", self._awaiting_ttl)
                     self.context_metadata = data.get("context_metadata", {})
                     self.last_interaction_time = data.get("last_interaction_time", time.time())
+                    # Restore the sliding history window: it used to be lost on
+                    # every restart, so a follow-up right after boot had no
+                    # thread to resolve against.
+                    for t in (data.get("history") or [])[-self.max_history:]:
+                        if isinstance(t, dict) and t.get("text"):
+                            self.history.append(ConversationTurn(
+                                speaker=t.get("speaker", "user"),
+                                text=t["text"],
+                                intent=t.get("intent"),
+                                timestamp=t.get("timestamp", 0.0) or 0.0,
+                            ))
                     # A question from a past session (older than its ttl) is
                     # stale: drop it so a later short reply is never answered
                     # as if it belonged to this conversation.
@@ -376,6 +405,11 @@ class DialogueContinuityEngine:
                 "awaiting_ttl": self._awaiting_ttl,
                 "context_metadata": self.context_metadata,
                 "last_interaction_time": self.last_interaction_time,
+                "history": [
+                    {"speaker": t.speaker, "text": t.text,
+                     "intent": t.intent, "timestamp": t.timestamp}
+                    for t in self.history
+                ],
             }
             with open(temp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)

@@ -12,40 +12,86 @@ from unittest.mock import patch
 
 import pytest
 
-from utilities.confirm_phrases import normalize, is_affirmative, is_negative, is_send
-
+from utilities.confirm_phrases import is_affirmative, is_negative, is_send, normalize
 
 # ── Normalizer ────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("raw,expected", [
-    ("Yes.", "yes"),
-    ("YES!", "yes"),
-    ("  yeah  ", "yeah"),
-    ("Yes, please", "yes please"),
-    ("Send it!", "send it"),
-    ("yes ,  send", "yes send"),
-    ("Do it.", "do it"),
-    ("", ""),
-    ("Nope.", "nope"),
-])
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("Yes.", "yes"),
+        ("YES!", "yes"),
+        ("  yeah  ", "yeah"),
+        ("Yes, please", "yes please"),
+        ("Send it!", "send it"),
+        ("yes ,  send", "yes send"),
+        ("Do it.", "do it"),
+        ("", ""),
+        ("Nope.", "nope"),
+    ],
+)
 def test_normalize(raw, expected):
     assert normalize(raw) == expected
 
 
 # ── Affirmative / negative / send classification ──────────────────────────────
 
-AFFIRM = ["yes", "Yes.", "YES!", "yeah", "yep", "yup", "yea", "sure", "ok",
-          "okay", "alright", "all right", "do it", "Do it.", "send it",
-          "Send it!", "go ahead", "proceed", "definitely", "absolutely",
-          "for sure", "yes please", "yes, please", "ok do it", "run it",
-          "execute", "of course", "why not", "go for it", "sounds good", "confirm"]
+AFFIRM = [
+    "yes",
+    "Yes.",
+    "YES!",
+    "yeah",
+    "yep",
+    "yup",
+    "yea",
+    "sure",
+    "ok",
+    "okay",
+    "alright",
+    "all right",
+    "do it",
+    "Do it.",
+    "send it",
+    "Send it!",
+    "go ahead",
+    "proceed",
+    "definitely",
+    "absolutely",
+    "for sure",
+    "yes please",
+    "yes, please",
+    "ok do it",
+    "run it",
+    "execute",
+    "of course",
+    "why not",
+    "go for it",
+    "sounds good",
+    "confirm",
+]
 
-NEGATE = ["no", "No.", "nope", "nah", "cancel", "Cancel!", "skip it",
-          "forget it", "never mind", "nevermind", "dont", "don't", "abort",
-          "discard", "negative", "leave it", "no thanks"]
+NEGATE = [
+    "no",
+    "No.",
+    "nope",
+    "nah",
+    "cancel",
+    "Cancel!",
+    "skip it",
+    "forget it",
+    "never mind",
+    "nevermind",
+    "dont",
+    "don't",
+    "abort",
+    "discard",
+    "negative",
+    "leave it",
+    "no thanks",
+]
 
-SEND = ["send it", "send reply", "Send it!", "yes send", "send now",
-        "send this", "go ahead and send"]
+SEND = ["send it", "send reply", "Send it!", "yes send", "send now", "send this", "go ahead and send"]
 
 
 @pytest.mark.parametrize("p", AFFIRM)
@@ -77,8 +123,10 @@ def test_freeform_commands_are_not_confirmations():
 
 # ── Channel wiring: every channel agrees ──────────────────────────────────────
 
+
 def test_reference_resolver_confirms_affirmatives_when_pending():
-    from modules.action_context import ReferenceResolver, SessionContext, PendingAction, ActionType
+    from modules.action_context import ActionType, PendingAction, ReferenceResolver, SessionContext
+
     pending = PendingAction(type=ActionType.WHATSAPP_REPLY, target="Alice", payload={})
     ctx = SessionContext()
     for p in AFFIRM:
@@ -87,7 +135,8 @@ def test_reference_resolver_confirms_affirmatives_when_pending():
 
 
 def test_reference_resolver_cancels_negatives_when_pending():
-    from modules.action_context import ReferenceResolver, SessionContext, PendingAction, ActionType
+    from modules.action_context import ActionType, PendingAction, ReferenceResolver, SessionContext
+
     pending = PendingAction(type=ActionType.WHATSAPP_REPLY, target="Alice", payload={})
     ctx = SessionContext()
     for p in NEGATE:
@@ -97,6 +146,7 @@ def test_reference_resolver_cancels_negatives_when_pending():
 
 def test_dialogue_continuity_reads_affirmatives_and_negatives():
     from core.dialogue_continuity import DialogueContinuityEngine
+
     dc = DialogueContinuityEngine()
     for p in AFFIRM:
         cls, _ = dc.interpret_reply(p)
@@ -112,8 +162,9 @@ def test_whatsapp_consumes_send_and_cancel_variants():
     # which is unavailable in the test environment, so stub the jarvis module
     # with a no-op jarvis_say before exercising the channel.
     import sys
-    import types
     import time
+    import types
+
     from awareness.whatsapp_intelligence import WhatsAppIntelligence
 
     fake_jarvis = types.ModuleType("jarvis")

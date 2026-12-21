@@ -3,6 +3,7 @@ Action executor module.
 Translates AI decisions into actual mouse/keyboard actions on Windows.
 """
 
+import logging
 import os
 import subprocess
 import time

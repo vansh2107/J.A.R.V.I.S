@@ -430,7 +430,16 @@ class ProactiveScheduler:
     }
 
     def __init__(self, jarvis_say_fn: Callable, memory=None):
-        self._say         = jarvis_say_fn
+        # Wrap so EVERY spoken proactive line lands in conversation history:
+        # without it, a user reply to a proactive line ("you", "yes") has no
+        # assistant message to resolve against and gets a generic reset.
+        self._say_raw     = jarvis_say_fn
+
+        def _say(text, *args, **kwargs):
+            self._record_spoken(text)
+            return jarvis_say_fn(text, *args, **kwargs)
+
+        self._say         = _say
         self._memory      = memory
         self._attention   = AttentionManager()
         self._focus       = FocusTracker()
@@ -783,6 +792,9 @@ class ProactiveScheduler:
         self._say(summary, "")
         self._ignore.record_suggestion("deferred_flush")
 
+    # _record_spoken is invoked by the wrapped _say in __init__ for every
+    # spoken line; no separate call needed at fire sites.
+
     # ── Talking-buddy companion ───────────────────────────────────────────
 
     # Offline fallback templates — used when the AI router is unavailable.
@@ -812,6 +824,24 @@ class ProactiveScheduler:
             return
         if not self._can_fire("companion_chat"):
             return
+        # Do not nudge into an active conversation: if the user spoke recently
+        # or JARVIS already has a question/proposal pending, a check-in would
+        # hijack the thread (and "Still here, Boss..." right after a reply is
+        # noise). The 60s cooldown alone still fired minutes into a chat.
+        try:
+            from core.dialogue_continuity import continuity_engine
+            if continuity_engine.awaiting_input or continuity_engine.active_proposal:
+                return
+            # A turn (user or assistant) within the last 2 minutes means the
+            # conversation is live: a check-in would hijack the thread.
+            if continuity_engine.history:
+                last_turn = continuity_engine.history[-1]
+                if time.time() - last_turn.timestamp < 120.0:
+                    logging.debug("ProactiveIntelligence: companion chat skipped — "
+                                  "conversation active within the last 2 minutes")
+                    return
+        except Exception:
+            pass
         line = self._compose_chat_line(snap)
         if not line:
             return
@@ -974,6 +1004,19 @@ class ProactiveScheduler:
             self._say(message, color)
         except Exception:
             self._say(message, "")
+        # (The wrapped _say already records every spoken line into
+        # conversation history via _record_spoken — no duplicate here.)
+
+    def _record_spoken(self, message: str) -> None:
+        """Best-effort: put a spoken proactive line into conversation history
+        and register open questions as pending input."""
+        try:
+            from core.dialogue_continuity import continuity_engine
+            continuity_engine.record_assistant_turn(message, kind="proactive")
+            if message.rstrip().endswith("?"):
+                continuity_engine.set_awaiting_input(message)
+        except Exception:
+            pass
 
     def get_attention_state(self) -> str:
         return self._attention.get_state()

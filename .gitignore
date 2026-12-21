@@ -60,8 +60,29 @@ Logs/event_history.jsonl
 Logs/operational_memory.db
 Logs/veronica.db
 Logs/veronica.db-journal
+Logs/veronica.db-shm
+Logs/veronica.db-wal
 Logs/continuity_state.json
+Logs/proactive_learning.json
+Logs/snapshots.json
 Logs/test_reports/
+# Lowercase runtime directory (actual path written by the application)
+logs/memory.json
+logs/logs.json
+logs/routines.json
+logs/hud_position.json
+logs/sessions.json
+logs/*.tmp
+logs/event_history.jsonl
+logs/operational_memory.db
+logs/veronica.db
+logs/veronica.db-journal
+logs/veronica.db-shm
+logs/veronica.db-wal
+logs/continuity_state.json
+logs/proactive_learning.json
+logs/snapshots.json
+logs/test_reports/
 
 # ── JARVIS screenshots ────────────────────────────────────────────────────────
 screenshots/

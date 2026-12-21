@@ -1,66 +1,135 @@
-# J.A.R.V.I.S. Ecosystem Architecture
+# J.A.R.V.I.S. — Actual System Architecture
+
+> This document describes the **actual current implementation** at commit `cb3df80` + Phase 0 stabilization fixes — not a future target architecture.
 
 ## Overview
-J.A.R.V.I.S. is a distributed, multi-agent cognitive ecosystem. It transcends traditional single-loop chatbots by decoupling perception, cognition, and execution into distinct async-native subsystems. The architecture operates entirely on a pub/sub paradigm via a centralized `EventBus`, allowing subsystems to monitor, react, and automate across desktop and mobile form factors.
 
-## Core Design Philosophy
-1. **Asynchronous First:** No subsystem should block the main event loop. AI generation, desktop perception, and mobile sockets run in daemon threads or separate event loops.
-2. **Decoupled Intelligence:** Systems like `PresenceManager`, `MemoryManager`, and `AutomationEngine` operate purely by observing Event Bus traffic. They do not hold hard references to each other.
-3. **Resilience & Self-Healing:** The `HealthManager` monitors subsystem heartbeats and implements exponential backoff / circuit breakers to restore failed services automatically.
+J.A.R.V.I.S. is a single-process, multi-threaded Python desktop AI assistant for Windows (`jarvis-cognitive-ecosystem` v16.0.0) with ~232 non-test Python files (~40k LOC). Despite older descriptions calling it "distributed," all core subsystems run inside the same Python process as daemon threads (with `veronica/` running its own `asyncio` event loop on a dedicated daemon thread, and `dashboard/` running `uvicorn` on its own `asyncio` loop thread).
 
-## System Topology
+The system pairs **deterministic local execution** (apps, media, windows, files, weather, Google Workspace commands) with **multi-provider LLM routing** (NVIDIA NIM → Groq → xAI, with local Ollama fallback).
+
+## Actual Topology
 
 ```mermaid
-graph TD
-    subgraph Cognitive Layer
-        JARVIS[J.A.R.V.I.S. Core]
-        PRES[Presence Engine]
-        MEM[Operational Memory]
-        AUTO[Automation Planner]
+flowchart TD
+    subgraph IFACE["User Interfaces"]
+        CLI["Terminal CLI (jarvis.py __main__)"]
+        HUD["Tkinter HUD (jarvis_hud.py)"]
+        DASH["FastAPI Dashboard (dashboard/manager.py :8080)"]
+        CHATUI["dashboard/static/chat.html + index.html"]
+        VOICE["modules/voice_input.py (continuous STT)"]
     end
 
-    subgraph Perception Layer
-        VIS[VISION Desktop Node]
-        FRI[FRIDAY Mobile App]
+    subgraph CORE["Central Hub (Currently Tightly Coupled)"]
+        JARVIS["jarvis.py\nJarvisEngine + handle_command\n~2,620 LOC"]
+        BOOT["core/startup_orchestrator.py\n10-stage boot + speech_lock"]
+        GUARD["core/startup_guard.py\nboot-time jarvis_say wrapper"]
     end
 
-    subgraph Operational Layer
-        BUS[Universal Event Bus]
-        HLT[Health & Recovery]
-        HUD[Operational Dashboard]
+    subgraph ROUTING["Routing & AI"]
+        CI["cognition/command_intent.py\n(deterministic classifier)"]
+        CP["cognition/command_parser.py"]
+        IR["cognition/intent_router.py\n(LLM intent + Ollama fallback)"]
+        CM["interfaces/chat_manager.py"]
+        AIP["core/ai_providers.py\nNVIDIA -> Groq -> xAI"]
+        PR["core/prompt_registry.py\nconfig/prompts/prompts.json"]
     end
 
-    VIS -->|Desktop Telemetry| BUS
-    FRI -->|Mobile Telemetry| BUS
-    
-    BUS --> PRES
-    BUS --> MEM
-    BUS --> HLT
-    BUS --> HUD
-    
-    PRES -->|Presence State| BUS
-    MEM -->|Habits & Routines| BUS
-    
-    BUS --> AUTO
-    AUTO -->|Execution Signals| JARVIS
-    
-    JARVIS -->|Dispatch Commands| FRI
-    JARVIS -->|System Actions| VIS
+    subgraph EXEC["Execution & Integrations"]
+        SBX["core/sandbox.py\nTiered approval + URL/path policy"]
+        SYS["execution/system_actions.py"]
+        AE["execution/action_executor.py"]
+        QA["execution/query_automation.py"]
+        LNCH["modules/launcher.py"]
+        GOOG["integrations/google/*"]
+        VIS["vision/agent.py"]
+        FRI["FRIDAY/friday_core/*"]
+    end
+
+    subgraph STATE["State, Memory & Buses"]
+        EBUS["event_bus.py (bus)\nlogs/event_history.jsonl"]
+        CBUS["core/conversation_bus.py\nchat/typing/status only"]
+        DSTATE["core/dialogue_state.py"]
+        DCONT["core/dialogue_continuity.py\nlogs/continuity_state.json"]
+        ACTX["modules/action_context.py"]
+        JMEM["memory/persistent_memory.py\nJarvisMemory"]
+        PMEM["modules/persistent_memory.py\nSession/habit history"]
+        OPMEM["operational_memory/\nlogs/operational_memory.db"]
+    end
+
+    subgraph BG["Background Subsystems"]
+        CTX["modules/context_engine.py"]
+        PRO["modules/proactive_intelligence.py"]
+        ENV["environment_awareness/\n6 collectors + ~45 engines"]
+        VER["veronica/\nDI + async SQLite logs/veronica.db"]
+        HEAL["core/self_healing.py"]
+        HLT["health/"]
+    end
+
+    CHATUI --> DASH
+    DASH -->|raw _jarvis_engine ref| JARVIS
+    HUD -->|callback| JARVIS
+    VOICE -->|on_result -> handle_command| DASH
+    CLI --> JARVIS
+
+    BOOT -.->|deferred imports| JARVIS & ENV & VER & DASH & HLT
+    GUARD -.->|monkey-patches jarvis_say| JARVIS
+
+    JARVIS --> CI & CP & IR & CM & SBX & SYS & QA & LNCH & GOOG & VIS & FRI
+    JARVIS --> DSTATE & DCONT & ACTX & CBUS & EBUS & JMEM & PMEM
+    IR --> AIP & PR
+    CM --> AIP
+    CM -.->|run_coroutine_threadsafe| VER
+
+    CTX --> EBUS
+    ENV --> EBUS
+    VER --> EBUS
+    HEAL --> EBUS
 ```
 
-## Subsystem Responsibilities
-- **Core Orchestrator (`jarvis.py`):** The terminal CLI and central dispatch. Handles natural language understanding, user intents, and executing physical shell/browser actions. A deterministic classifier (`cognition/command_intent.py`) double-checks the AI router so command-shaped requests are never answered as chat.
-- **VISION (`/VISION/`):** A daemonized process doing continuous OCR and screen analysis. Acts as the "eyes" of the assistant.
-- **FRIDAY (`/FRIDAY/`):** The Android companion app bridge. Connects via WebSockets to synchronize mobile notifications, battery, location, and relay commands.
-- **Cognitive Engines (`/presence/`, `/operational_memory/`, `/automation/`):** Together, these construct JARVIS's awareness. They convert raw noise (e.g. `chrome_opened`) into semantic insights (e.g. `User is Coding`).
-- **Proactive Intelligence (`/modules/proactive_intelligence.py`):** Attention-aware scheduler that decides *when* to speak and *what* is worth saying: breaks, system risk, anticipation (calendar, mail, tasks, disk, weather), companion chatter, and focus-batched alerts. OAuth-backed sources come from `modules/anticipation.py`.
-- **Google Integrations (`/integrations/google/`):** Gmail, Calendar, Contacts, Docs, Drive, Sheets, Tasks and YouTube behind one shared OAuth module, plus a natural-language command layer (`commands.py`) that executes email/calendar/task requests without fixed prefixes. Credentials and per-API tokens live under `secrets/` (gitignored).
-- **Voice Input (`modules/voice_input.py`):** One shared speech-to-text engine behind the HUD mic button and the dashboard VOICE button. Both toggle a continuous listening session; recognised phrases enter the same `handle_command` pipeline as typed input.
-- **Operational Layer (`/health/`, `/dashboard/`):** Monitors the health of all subsystems and exposes a live Web UI. `/dashboard/` is the operational HUD; `/dashboard/chat` is the conversation console (dialogue only, with speech and a VOICE toggle at `/dashboard/voice/toggle`), fed by `core/conversation_bus.py`.
+*Dashed lines indicate deferred (in-function) imports or runtime monkey-patching used to avoid top-level circular `ImportError`s.*
 
-## Execution Lifecycle
-1. **Boot (`startup_orchestrator.py`):** Loads subsystems in strict stages. Starts background threads, mounts FastAPI routers for FRIDAY and HUD, and initializes the Event Bus.
-2. **Telemetry Ingest:** VISION and FRIDAY stream JSON to the Event Bus continuously.
-3. **Cognitive Distillation:** The Presence Engine resolves current state. Operational Memory logs it.
-4. **Proactive Planning:** If the Automation Planner detects a condition match (e.g., `presence == "meeting_mode"`), it compiles an Execution Plan and fires commands.
-5. **Execution:** The `ActionExecutor` parses commands and modifies the host OS or sends WebSocket payloads to the phone.
+## Key Architectural Characteristics
+
+### What Works Well
+- **Multi-provider AI failover** (`core/ai_providers.py`): lazy env resolution, priority rotation (NVIDIA → Groq → xAI), cooldowns on transient errors, and proper distinction between transient HTTP 400 ("degraded") and schema HTTP 400.
+- **Dedicated conversation channel** (`core/conversation_bus.py`): cleanly isolates user/assistant turns from hundreds of internal telemetry events.
+- **Centralized Google OAuth** (`integrations/google/auth.py` + `service.py` + `commands.py`): one OAuth client, per-API tokens, actionable `GoogleAuthError`, silent-only background refresh unless `GOOGLE_INTERACTIVE_AUTH=1`.
+- **Tiered execution sandbox** (`core/sandbox.py`): URL/path policy enforcement, single-use approval tokens bound to exact `(action_type, params)`, default-deny handler installed by `jarvis.py`.
+- **Deterministic command rescue** (`cognition/command_intent.py`): catches imperative commands locally before calling the LLM and rescues misclassified AI output.
+- **Isolated `veronica/` subsystem**: own DI container, lifecycle manager, interfaces, and WAL-mode SQLite database (`logs/veronica.db`).
+
+### Known Structural Debt (Not Yet Refactored)
+- **Inverted hub (`jarvis.py`):** 25 modules import back into `jarvis.py` via deferred imports, creating a **41-module strongly connected cycle** across combined (top-level + deferred) imports (0 top-level cycles).
+- **God modules:** `jarvis.py` (`JarvisEngine`, `handle_command`), `execution/system_actions.py`, `jarvis_hud.py`, `core/self_healing.py`, `modules/proactive_intelligence.py`, `execution/action_executor.py`.
+- **Duplicate state & abstractions:**
+  - Two conversation histories (`core/dialogue_state.py` and `core/dialogue_continuity.py`) synced manually by `JarvisEngine._record_turn()`.
+  - Six confirmation mechanisms (`dialogue_continuity`, `action_ctx`, `WhatsAppIntelligence`, `_pending_task_delete`, `automation_engine.pending_confirmations`, `google.commands`).
+  - Two desktop/idle/media pollers (`modules/context_engine.py` vs `environment_awareness/collectors/*`).
+  - Two health/recovery layers (`core/self_healing.py` vs `health/`, plus unused `core/lifecycle_manager.py`).
+  - Legacy shadow files in `modules/` creating 14 duplicate class names across the repository.
+- **Speculative scaffolding:** `environment_awareness/` contains ~45 engines (many 12–25-line stubs) instantiated on every boot; `EnvironmentManager.stop()` only stops 3 of them.
+- **Incomplete shutdown wiring:** `JarvisEngine.stop()` stops Vision, `environment_awareness`, `veronica`, `dashboard`, and `event_bus` (and `--run` now calls `stop()` in `finally:`), but `proactive_intelligence`, `context_engine`, `self_healing`, `whatsapp_intelligence`, `youtube_watcher`, `voice_manager`, and `speech_engine` lack unified teardown.
+- **Scattered configuration:** 58 environment variables read across 15+ files instead of one typed settings module.
+
+## Runtime Persistence Footprint
+
+| Store | Path | Owner | Notes |
+|---|---|---|---|
+| Event history | `logs/event_history.jsonl` | `event_bus.py` | Rotated at 20,000 lines (keeps last 10,000); line count seeded at startup |
+| Continuity state | `logs/continuity_state.json` | `core/dialogue_continuity.py` | Atomic temp-file replace; stores history + `awaiting_input` |
+| Sessions / habits | `logs/sessions.json` | `modules/persistent_memory.py` | Session timeline & resume state |
+| Action logs | `logs/logs.json` | `utilities/logger.py` | Structured command history |
+| HUD position | `logs/hud_position.json` | `jarvis_hud.py` | Saved Tkinter window coords |
+| Proactive learning | `logs/proactive_learning.json` | `modules/proactive_intelligence.py` | Ignore/accept counts |
+| Operational memory | `logs/operational_memory.db` | `operational_memory/store.py` | SQLite events, associations, temporal stats |
+| VERONICA memory | `logs/veronica.db` (+ `-wal`/`-shm`) | `veronica/db.py` | SQLite WAL mode; also supports Postgres via `VERONICA_DB_URL` |
+| Snapshots | `logs/snapshots.json` | `core/self_healing.py` | Crash-recovery snapshots |
+
+## Related Documentation
+- [docs/DATA_FLOW.md](DATA_FLOW.md) — request & shutdown flows
+- [docs/MODULES.md](MODULES.md) — detailed module ownership
+- [docs/API_CONTRACTS.md](API_CONTRACTS.md) — interface contracts
+- [docs/DEVELOPMENT_RULES.md](DEVELOPMENT_RULES.md) — coding rules
+- [docs/TESTING.md](TESTING.md) — testing and linting
+- Existing subsystem notes: [Jarvis.md](Jarvis.md), [EventBus.md](EventBus.md), [CognitiveSystems.md](CognitiveSystems.md), [FRIDAY.md](FRIDAY.md), [Vision.md](Vision.md), [EXAMPLES.md](EXAMPLES.md)

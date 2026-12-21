@@ -106,9 +106,25 @@ class QueryAutomation:
                 return domain
         return "general"
 
+    # intent_type values that justify the live-web-search / platform path.
+    # "explanation" (and anything unknown) must be answered by the AI layer:
+    # a conceptual or comparison question has no verifiable live data, so
+    # routing it to search produced "Couldn't verify live data" dead ends and
+    # unrelated browser tabs (e.g. Stack Overflow for a Claude-effort question).
+    # "entertainment" keeps the platform path (YouTube/Spotify tabs) — that is
+    # content consumption, pre-existing behavior this fix must not change.
+    LIVE_INTENT_TYPES = {"real_time", "factual", "entertainment"}
+
     @staticmethod
     def should_automate(ai_data: Dict) -> bool:
-        """Entry gate — unchanged confidence threshold logic."""
+        """Entry gate — the live-data/platform path requires CURRENT information.
+
+        Confidence alone is not enough: any information-seeking question gets
+        type="query" from the router, including reasoning and comparison
+        questions the AI can answer directly. The router's own intent_type
+        and open_platforms signals are honored here so those questions reach
+        the chat AI instead of live web search.
+        """
         if not ai_data:
             return False
         if ai_data.get("type", "").lower() != "query":
@@ -118,18 +134,47 @@ class QueryAutomation:
         if ai_data.get("confidence", 0) < QueryAutomation.CONFIDENCE_THRESHOLD:
             logging.debug(f"QueryAutomation: Confidence too low ({ai_data.get('confidence')}% < {QueryAutomation.CONFIDENCE_THRESHOLD}%)")
             return False
+        intent_type = (ai_data.get("intent_type") or "").strip().lower()
+        if intent_type == "explanation":
+            # Conceptual understanding — the AI can answer this; searching
+            # adds nothing and forces browser tabs for a reasoning question.
+            logging.debug("QueryAutomation: explanation query answered by the AI layer")
+            return False
+        if intent_type not in QueryAutomation.LIVE_INTENT_TYPES:
+            # Missing/unknown intent_type: fall back to the live-data keyword
+            # heuristics instead of silently assuming conversation, so a real
+            # "what's the news today" is never downgraded when the model is
+            # sloppy about intent_type.
+            from integrations.search_api import SearchManager
+            query_text = (ai_data.get("entities") or {}).get("query_text", "")
+            needs_live = SearchManager.needs_realtime(query_text) if query_text else False
+            logging.debug(f"QueryAutomation: unknown intent_type, needs_realtime={needs_live}")
+            return needs_live
+        # real_time / factual: respect the router's open_platforms=False only
+        # for stable facts (an explanation-style answer is sufficient and no
+        # browser is wanted); real_time always keeps the platform path.
+        if intent_type == "factual" and ai_data.get("open_platforms") is False:
+            logging.debug("QueryAutomation: stable factual query answered inline")
+            return False
         return True
 
     @staticmethod
-    def execute_automation(ai_data: Dict, memory=None):
+    def execute_automation(ai_data: Dict, memory=None) -> Dict[str, Any]:
         """Execute platform automation using 4-tier intent classification.
-        
+
         Flow:
           1. Read intent_type from AI output (fallback: infer from query_category)
           2. Detect domain from query_text keywords
           3. Look up INTENT_PLATFORM_MAP[intent_type][domain]
           4. If open_platforms == False → skip browser, AI answer only
           5. Open ≤2 platforms with contextual JARVIS feedback
+
+        Returns a truthful result dict:
+          {"opened": [platform keys actually launched],
+           "failed": [platform keys whose launch failed],
+           "skipped_reason": str or None}
+        Callers MUST NOT announce platforms as opening unless "opened" is
+        non-empty, and must report "skipped_reason" when nothing was opened.
         """
 
         entities    = ai_data.get("entities", {})
@@ -138,8 +183,12 @@ class QueryAutomation:
         location    = entities.get("location", "")
 
         if not query_text:
-            return
+            # Silent dead end removed: an empty query_text used to return
+            # without a word, after the caller had already announced sources.
+            logging.warning("execute_automation: no query_text in ai_data — nothing to open")
+            return {"opened": [], "failed": [], "skipped_reason": "no query text"}
 
+        import jarvis
         from jarvis import shared_hud, resolve_browser, _encode_query
 
         shared_hud.activate(query=query_text, platforms=[])
@@ -230,6 +279,8 @@ class QueryAutomation:
             "spotify_search":       "Spotify",
         }
         
+        platforms_failed: List[str] = []
+
         if open_platforms and platform_keys:
             shared_hud.update_platforms([PLATFORM_LABELS.get(k, k) for k in platform_keys])
             shared_hud.set_progress(50)
@@ -238,22 +289,45 @@ class QueryAutomation:
             for i, key in enumerate(platform_keys):
                 url_template = QueryAutomation.PLATFORMS.get(key)
                 if not url_template:
+                    platforms_failed.append(key)
                     continue
                 # Static URLs (no {} placeholder) are used as-is
                 url = url_template.format(encoded) if "{}" in url_template else url_template
-                SystemActions.open_url(url, browser_name=browser)
-                platforms_opened.append(key)
+                # open_url now reports whether the navigation was dispatched;
+                # a platform that fails to launch is recorded, not counted.
+                try:
+                    ok = SystemActions.open_url(url, browser_name=browser)
+                except Exception as exc:
+                    logging.error(f"execute_automation: open_url({url!r}) errored: {exc}")
+                    ok = False
+                if ok:
+                    platforms_opened.append(key)
+                else:
+                    platforms_failed.append(key)
                 if i < len(platform_keys) - 1:
                     time.sleep(0.5)  # brief delay between tabs
+        elif open_platforms and not platform_keys:
+            # The router asked for platforms but the intent map resolved to an
+            # empty list (e.g. factual/default). This used to end the turn with
+            # zero tabs and no word said — now the caller is told.
+            logging.info(f"execute_automation: no platforms mapped for {intent_type}/{domain}")
+            return {
+                "opened": [], "failed": [],
+                "skipped_reason": f"no platforms mapped for {intent_type}/{domain}",
+            }
 
-        # ── 9. Contextual JARVIS feedback ─────────────────────────────────────
+        # ── 9. Contextual JARVIS feedback (only for what actually opened) ─────
         if platforms_opened:
             labels = " and ".join(PLATFORM_LABELS.get(k, k) for k in platforms_opened)
             import jarvis
             jarvis.jarvis_say(f"Opening {labels} for that, Boss.", Colors.GREEN)
+        if platforms_failed and not platforms_opened:
+            logging.warning(
+                "execute_automation: all platform launches failed: %s", platforms_failed
+            )
         # (no feedback when open_platforms=False — AI answer already shown above)
 
-        # ── 10. Log ────────────────────────────────────────────────────────────
+        # ── 10. Log — success reflects verified launches, not intent ──────────
         JarvisLogger.log_action({
             "intent":           "query_automation",
             "query":            query_text,
@@ -261,11 +335,15 @@ class QueryAutomation:
             "intent_type":      intent_type,
             "domain":           domain,
             "platforms_opened": platforms_opened,
+            "platforms_failed": platforms_failed,
             "open_platforms":   open_platforms,
             "confidence":       ai_data.get("confidence", 0),
             "browser":          browser,
-            "success":          True,
+            "success":          bool(platforms_opened) or not open_platforms,
         })
 
         shared_hud.set_progress(100)
         shared_hud.update_status("COMPLETE", "#00ff99")
+
+        return {"opened": platforms_opened, "failed": platforms_failed,
+                "skipped_reason": None}

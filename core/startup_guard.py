@@ -63,7 +63,7 @@ def _infer_priority(text: str, color: str) -> int:
     return 5  # default: low priority
 
 
-def _guarded_jarvis_say(text: str, color: str = "") -> None:
+def _guarded_jarvis_say(text: str, color: str = "", voice: str = "male") -> None:
     """
     Replacement for jarvis_say() during startup.
     Defers output to startup_orchestrator instead of speaking immediately.
@@ -73,7 +73,7 @@ def _guarded_jarvis_say(text: str, color: str = "") -> None:
     if startup_orchestrator.is_boot_complete():
         # Boot done — use original function directly
         if _original_jarvis_say:
-            _original_jarvis_say(text, color)
+            _original_jarvis_say(text, color, voice)
         return
 
     # Determine caller for logging
@@ -92,7 +92,7 @@ def _guarded_jarvis_say(text: str, color: str = "") -> None:
     # even during boot — they are too important to defer
     if priority <= 1:
         if _original_jarvis_say:
-            _original_jarvis_say(text, color)
+            _original_jarvis_say(text, color, voice)
         return
 
     # Defer everything else

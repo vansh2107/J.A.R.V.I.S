@@ -469,12 +469,92 @@ class SecureExecutionSandbox:
         }
     }
 
+    # Audio controls are low-risk and immediately reversible; they execute
+    # without a multi-turn confirmation prompt. All other system_action verbs
+    # (lock, sleep, shutdown) and close_app require explicit user approval.
+    _LOW_RISK_SYSTEM_VERBS = frozenset({
+        "mute", "unmute", "volume_up", "volume_down", "set_volume",
+    })
+
     _approval_callback: Optional[Callable[[str, Dict[str, Any]], bool]] = None
+    _approval_tokens: Dict[str, Tuple[str, str, float]] = {}
+    _approval_tokens_lock = __import__("threading").Lock()
+    _APPROVAL_TOKEN_TTL = 120.0
 
     @classmethod
-    def set_approval_handler(cls, callback: Callable[[str, Dict[str, Any]], bool]) -> None:
+    def set_approval_handler(cls, callback: Optional[Callable[[str, Dict[str, Any]], bool]]) -> None:
         """Register the user interactive approval checker for privileged commands."""
         cls._approval_callback = callback
+
+    @classmethod
+    def requires_approval(cls, action_type: str, params: Dict[str, Any]) -> bool:
+        """Return True when an action requires explicit user confirmation.
+
+        Reversible audio controls under ``system_action`` are explicitly
+        classified low-risk so direct commands like "mute" or "volume down"
+        keep working in one turn. Destructive/session-disruptive verbs
+        (``lock``, ``sleep``, ``shutdown``), ``close_app``, and any unknown
+        action always fail closed and require explicit approval.
+        """
+        meta = cls.OS_ACTION_REGISTRY.get(action_type)
+        if meta is None:
+            return True
+        if not meta.get("privileged", True):
+            return False
+        if action_type == "system_action":
+            verb = str(params.get("action", "")).strip()
+            if verb in cls._LOW_RISK_SYSTEM_VERBS:
+                return False
+        return True
+
+    @classmethod
+    def _canonical_params(cls, params: Dict[str, Any]) -> str:
+        import json
+        return json.dumps(params or {}, sort_keys=True, default=str)
+
+    @classmethod
+    def issue_approval_token(
+        cls,
+        action_type: str,
+        params: Dict[str, Any],
+        ttl: float = _APPROVAL_TOKEN_TTL,
+    ) -> str:
+        """Issue a single-use approval token bound to one exact action & params."""
+        import time
+        import uuid
+
+        token = uuid.uuid4().hex
+        now = time.time()
+        expires_at = now + ttl
+        sig = cls._canonical_params(params)
+        with cls._approval_tokens_lock:
+            # Prune expired entries opportunistically.
+            expired = [k for k, (_a, _p, exp) in cls._approval_tokens.items() if exp <= now]
+            for k in expired:
+                cls._approval_tokens.pop(k, None)
+            cls._approval_tokens[token] = (action_type, sig, expires_at)
+        return token
+
+    @classmethod
+    def _consume_approval_token(
+        cls,
+        token: Optional[str],
+        action_type: str,
+        params: Dict[str, Any],
+    ) -> bool:
+        """Verify and consume a single-use approval token. Never reusable."""
+        if not token:
+            return False
+        import time
+
+        now = time.time()
+        sig = cls._canonical_params(params)
+        with cls._approval_tokens_lock:
+            entry = cls._approval_tokens.pop(token, None)
+        if entry is None:
+            return False
+        tok_action, tok_sig, expires_at = entry
+        return tok_action == action_type and tok_sig == sig and expires_at > now
 
     @classmethod
     def compile_intent(cls, intent_data: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
@@ -587,7 +667,13 @@ class SecureExecutionSandbox:
         return True
 
     @classmethod
-    def execute_action(cls, action_type: str, params: Dict[str, Any]) -> bool:
+    def execute_action(
+        cls,
+        action_type: str,
+        params: Dict[str, Any],
+        *,
+        approval_token: Optional[str] = None,
+    ) -> bool:
         """
         Safe Subprocess Executor: Executes compiled, validated action payloads
         strictly using lists and shell-less execution parameters.
@@ -596,18 +682,24 @@ class SecureExecutionSandbox:
         if not cls.validate_action(action_type, params):
             raise SecurityPolicyError(f"Action '{action_type}' failed pre-execution safety checks.")
 
-        registry_meta = cls.OS_ACTION_REGISTRY[action_type]
-
-        # 2. Permission Approval check
-        if registry_meta["privileged"]:
-            if cls._approval_callback is not None:
-                approved = cls._approval_callback(action_type, params)
-                if not approved:
-                    log.info(f"Sandbox Permission System: Privileged action '{action_type}' rejected by user.")
+        # 2. Permission Approval check (tiered: low-risk audio verbs allowed;
+        #    lock/sleep/shutdown, close_app, and any future privileged action
+        #    require either a single-use approval token bound to the exact
+        #    action+params or an explicit approval handler returning True).
+        if cls.requires_approval(action_type, params):
+            token_ok = cls._consume_approval_token(approval_token, action_type, params)
+            if not token_ok:
+                if cls._approval_callback is not None:
+                    approved = bool(cls._approval_callback(action_type, params))
+                    if not approved:
+                        log.info(f"Sandbox Permission System: Privileged action '{action_type}' rejected.")
+                        return False
+                else:
+                    log.warning(
+                        f"Sandbox Permission System: Privileged action '{action_type}' "
+                        "blocked because no approval handler or valid token was provided."
+                    )
                     return False
-            else:
-                log.warning(f"Sandbox Permission System: Privileged action '{action_type}' blocked because no approval handler is registered.")
-                return False
 
         # 3. Secure Execution Registry Dispatcher
         try:

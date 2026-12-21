@@ -79,7 +79,16 @@ class ChatManager:
                 "You are JARVIS, a helpful, professional AI assistant. "
                 "Answer every question directly and confidently. "
                 "If you lack exact current real-time data, state what is missing honestly "
-                "and provide your best factual estimate without hallucinating. Always be useful."
+                "and provide your best factual estimate without hallucinating. Always be useful. "
+                "The conversation history below includes YOUR previous messages, including "
+                "proactive check-ins you initiated. Short or ambiguous messages ("
+                "\"you\", \"why\", \"that\", \"okay\", \"fix yourself\", \"do that\") are replies "
+                "to your most recent message: interpret them in that context instead of "
+                "resetting to a generic greeting. If the referent is genuinely unclear even "
+                "with the history, ask one brief natural clarification. "
+                "When the user tells you to fix or check yourself, that refers to your own "
+                "recently discussed problems — respond about your own state, and only claim "
+                "you did something if it was actually done."
             )
 
             # Inject memory summary if provided
@@ -115,13 +124,25 @@ class ChatManager:
 
             messages = [{"role": "system", "content": system_content}]
 
-            # Inject conversation history
+            # Inject conversation history. Turns are recorded as pairs, but a
+            # proactive line ("Still here, Boss...") has no user turn — emit
+            # assistant-only turns too, or the thread the user is replying to
+            # is invisible and short replies get generic greetings.
             if context and context.get("history"):
-                for turn in context["history"][-6:]:
-                    if turn.get("user"):
-                        messages.append({"role": "user", "content": turn["user"]})
-                    if turn.get("jarvis"):
-                        messages.append({"role": "assistant", "content": turn["jarvis"]})
+                for turn in context["history"][-8:]:
+                    user_txt = (turn.get("user") or "").strip()
+                    jarvis_txt = (turn.get("jarvis") or "").strip()
+                    if user_txt:
+                        messages.append({"role": "user", "content": user_txt})
+                    if jarvis_txt:
+                        messages.append({"role": "assistant", "content": jarvis_txt})
+
+            # Assistant-initiated lines with no user turn (proactive check-ins)
+            # are carried separately so they still anchor short replies.
+            if context and context.get("assistant_only"):
+                for line in context["assistant_only"][-3:]:
+                    if line:
+                        messages.append({"role": "assistant", "content": line})
 
             messages.append({"role": "user", "content": text})
 

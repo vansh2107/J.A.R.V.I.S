@@ -12,12 +12,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# ── .env resolution (root → friday/ fallback) ────────────────────────────────
-_this_dir  = Path(__file__).resolve().parent   # friday/
-_root_dir  = _this_dir.parent                  # project root
+# ── .env resolution (repo root → FRIDAY/ → friday_core/ fallback) ───────────
+_this_dir  = Path(__file__).resolve().parent   # FRIDAY/friday_core/
+_root_dir  = _this_dir.parent.parent           # repository root
 
-_root_env   = _root_dir  / ".env"
-_friday_env = _this_dir  / ".env"
+_root_env   = _root_dir / ".env"
+_friday_env = _this_dir.parent / ".env"
 
 if _root_env.exists():
     load_dotenv(_root_env)

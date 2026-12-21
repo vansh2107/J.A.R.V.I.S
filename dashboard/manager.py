@@ -33,8 +33,20 @@ class DashboardManager:
         # to the web chat UI. Set by _wire_conversation(); None until start().
         self._chat_clients = set()
         self._chat_loop = None
+        self._turn_cb = None
+        self._server = None
 
-        self.app = FastAPI(title="J.A.R.V.I.S. Dashboard")
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _lifespan(_app):
+            self.bridge.start_broadcasting(interval_seconds=1.0)
+            try:
+                yield
+            finally:
+                self.bridge.stop_broadcasting()
+
+        self.app = FastAPI(title="J.A.R.V.I.S. Dashboard", lifespan=_lifespan)
         self.router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
         self._setup_routes()
@@ -216,6 +228,9 @@ class DashboardManager:
             except Exception as e:
                 logger.debug(f"chat fan-out failed: {e}")
 
+        if self._turn_cb is not None:
+            _bus.unsubscribe(self._turn_cb)
+        self._turn_cb = _on_turn
         _bus.subscribe(_on_turn)
 
         # Announce that the system is online so a freshly-opened dashboard shows
@@ -238,8 +253,6 @@ class DashboardManager:
 
     def start(self):
         """Called during system boot to start background streams and the server."""
-        self.bridge.start_broadcasting(interval_seconds=1.0)
-        
         # Check port availability synchronously before launching the thread
         import socket
         port_available = False
@@ -269,10 +282,13 @@ class DashboardManager:
             self._chat_loop = loop
             config = uvicorn.Config(app=self.app, host=self.host, port=self.port, log_level="warning")
             server = uvicorn.Server(config)
+            self._server = server
             try:
                 loop.run_until_complete(server.serve())
             except Exception as e:
                 logger.debug(f"Dashboard server could not bind to port {self.port}: {e}")
+            finally:
+                self._chat_loop = None
 
         # Wire the conversation bus to the chat WebSocket clients now that the
         # server thread exists (the loop is captured inside run_server, but the
@@ -289,3 +305,18 @@ class DashboardManager:
 
     def stop(self):
         self.bridge.stop_broadcasting()
+        if self._turn_cb is not None:
+            try:
+                from core.conversation_bus import conversation_bus as _bus
+                _bus.unsubscribe(self._turn_cb)
+            except Exception as e:
+                logger.debug(f"conversation_bus unsubscribe failed: {e}")
+            self._turn_cb = None
+        server = self._server
+        if server is not None:
+            server.should_exit = True
+        thread = self._server_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+        self._server = None
+        self._server_thread = None

@@ -796,10 +796,45 @@ class JarvisEngine:
             mem_summary += f" | Pending tasks: {', '.join(task_strs)}"
         
         from core.dialogue_state import dialogue_state
-        history_list = [{"user": t.user_input, "jarvis": t.system_response or ""} for t in dialogue_state.history]
-        
+
+        history_list: list = []
+        assistant_only: list = []
+        try:
+            from core.dialogue_continuity import continuity_engine
+            _hist = continuity_engine.recent_history(limit=16)
+            if _hist:
+                # continuity_engine is the single persisted source of truth
+                # across restarts and proactive turns. Build ordered user/jarvis
+                # pairs from it so _build_ai_context() never loses context when
+                # in-memory dialogue_state.history is empty after a restart.
+                pending_user = None
+                for _spk, _txt in _hist:
+                    if not (_txt or "").strip():
+                        continue
+                    if _spk == "user":
+                        if pending_user is not None:
+                            history_list.append({"user": pending_user, "jarvis": ""})
+                        pending_user = _txt
+                    elif _spk == "jarvis":
+                        if pending_user is not None:
+                            history_list.append({"user": pending_user, "jarvis": _txt})
+                            pending_user = None
+                        else:
+                            assistant_only.append(_txt)
+                if pending_user is not None:
+                    history_list.append({"user": pending_user, "jarvis": ""})
+        except Exception:
+            pass
+
+        if not history_list:
+            history_list = [
+                {"user": t.user_input, "jarvis": t.system_response or ""}
+                for t in dialogue_state.history
+            ]
+
         return {
             "history": history_list,
+            "assistant_only": assistant_only,
             "memory_summary": mem_summary,
             "recent_events": recent_events,
         }
@@ -809,11 +844,24 @@ class JarvisEngine:
         from core.dialogue_state import dialogue_state
         dialogue_state.add_turn(user_input=user_input)
         dialogue_state.update_last_response(jarvis_response)
-        
+
         try:
             from core.dialogue_continuity import continuity_engine
             continuity_engine.record_turn("user", user_input)
             continuity_engine.record_turn("jarvis", jarvis_response)
+            # Any handled user turn answers (or abandons) a pending open
+            # question: clear it so a stale check-in never hijacks later
+            # short replies.
+            continuity_engine.clear_awaiting_input()
+        except Exception:
+            pass
+
+    def _record_jarvis_line(self, jarvis_line: str) -> None:
+        """Record an assistant-initiated line (no user turn) in conversation
+        history, so the next short message can resolve against it."""
+        try:
+            from core.dialogue_continuity import continuity_engine
+            continuity_engine.record_assistant_turn(jarvis_line)
         except Exception:
             pass
 
@@ -891,6 +939,111 @@ class JarvisEngine:
                      "without any model at all.")
         jarvis_say(_msg, Colors.CYAN)
         self._record_turn(cmd_lower, _msg)
+        return True
+
+    def _handle_fix_yourself(self, cmd_lower: str) -> bool:
+        """Handle "fix yourself" / "check yourself" / "diagnose yourself".
+
+        Honesty rule: JARVIS must not pretend to repair itself. It runs the
+        diagnostics that actually exist (the self-healing watchdog's health
+        report) and reports the real state, including failures.
+        """
+        _low = cmd_lower.strip().rstrip("?.!")
+        _triggers = ("fix yourself", "fix you", "check yourself", "diagnose yourself",
+                     "self check", "self-check", "run diagnostics", "run a self check")
+        if not any(_low == t or _low.startswith(t + " ") or _low.startswith(t + ",")
+                   for t in _triggers):
+            return False
+        jarvis_say("Running my diagnostics, Boss...", Colors.CYAN)
+        try:
+            from core import self_healing
+            status = self_healing.get_status()
+        except Exception as exc:
+            _msg = (f"I tried to run my diagnostics but the self-healing module "
+                    f"errored: {exc}. I can't claim any fix without that data.")
+            jarvis_say(_msg, Colors.RED)
+            self._record_turn(cmd_lower, _msg)
+            return True
+        services = status.get("services") or {}
+        resources = status.get("resources") or {}
+        problems = []
+        for name, info in services.items():
+            st = (info or {}).get("status", "healthy")
+            if st != "healthy":
+                fails = (info or {}).get("consecutive_failures", 0)
+                errs = (info or {}).get("error_log") or []
+                problems.append(f"{name} ({st}, {fails} failures"
+                                + (f", last: {errs[-1]}" if errs else "") + ")")
+        if resources and not resources.get("safe", True):
+            problems.append(f"resources degraded (cpu {resources.get('cpu')}%, "
+                            f"ram {resources.get('ram')}%)")
+        if status.get("safe_mode"):
+            problems.append("safe mode is active")
+        if problems:
+            _msg = ("Diagnostics found issues, Boss: " + "; ".join(problems[:4])
+                    + ". The watchdog auto-restarts failing services; if one keeps "
+                    "cycling it needs a real fix — tell me which and I'll dig in.")
+        else:
+            _msg = ("Diagnostics are clean, Boss — all monitored services healthy"
+                    + (f" and resources normal ({resources.get('cpu')}% cpu, "
+                       f"{resources.get('ram')}% ram)." if resources.get("safe", True) else ".")
+                    + " Nothing for me to fix right now.")
+        jarvis_say(_msg, Colors.CYAN if not problems else Colors.YELLOW)
+        self._record_turn(cmd_lower, _msg)
+        JarvisLogger.log_action({"command": cmd_lower, "intent": "self_diagnostic",
+                                 "problems": problems, "success": True})
+        return True
+
+    def _handle_contextual_reply(self, command: str, cmd_lower: str) -> bool:
+        """Resolve short, context-dependent messages against the live thread.
+
+        "you", "why", "how", "that", "do that", "explain", "continue" etc.
+        are replies to JARVIS's most recent message (including a proactive
+        line). Without this they hit the history-less intent router and come
+        back as generic greetings. The AI layer answers them WITH history;
+        only when the thread is genuinely empty do we decline and let the
+        normal pipeline handle the input.
+        """
+        from utilities.confirm_phrases import normalize as _norm
+        clean = _norm(cmd_lower)
+        # Short dangling references only — never hijack a real command.
+        _SHORT_REPLIES = {
+            "you", "u", "why", "how", "what", "who", "when", "where",
+            "that", "this", "it", "those", "why though", "how come",
+            "what about that", "what about it", "do that", "done that",
+            "explain", "explain that", "continue", "go on", "more",
+            "what do you mean", "say more", "elaborate", "tell me more",
+            "and", "so", "really", "oh", "hmm", "ok and",
+        }
+        if clean not in _SHORT_REPLIES:
+            return False
+        # Nothing to resolve against? Let the normal pipeline decide
+        # (e.g. "why" with empty history is not conversation to answer).
+        try:
+            from core.dialogue_continuity import continuity_engine
+            history = continuity_engine.recent_history(limit=4)
+        except Exception:
+            history = []
+        if not history:
+            return False
+        try:
+            response = ChatManager.generate_ai_response(command, self._build_ai_context())
+        except Exception as exc:
+            logging.debug(f"contextual reply failed: {exc}")
+            return False
+        if not response:
+            return False
+        # Generic resets are exactly the failure mode being fixed: if the AI
+        # could only produce boilerplate, prefer the normal pipeline over
+        # replacing a contextual answer with a fake one.
+        _generic = ("how can i assist", "what can i assist", "what are we tackling",
+                    "how can i help", "i'm here and ready")
+        if any(g in response.lower() for g in _generic):
+            return False
+        jarvis_say(response)
+        self._record_turn(command, response)
+        JarvisLogger.log_action({"command": command, "intent": "contextual_reply",
+                                 "success": True})
         return True
 
     def _handle_google_command(self, command: str, cmd_lower: str) -> bool:
@@ -1881,8 +2034,6 @@ class JarvisEngine:
                 jarvis_say("No scheduled tasks found, Boss.", Colors.YELLOW)
             return
 
-            return
-
         # -- Weather intercept: catch weather queries before generic search -----
         if any(w in cmd_lower for w in ["weather", "temperature", "forecast", "humidity", "rain today", "sunny today"]):
             import re as _re
@@ -1907,6 +2058,18 @@ class JarvisEngine:
         if self._handle_known_entity(cmd_lower):
             return
         if self._handle_model_question(cmd_lower):
+            return
+        # -- Self-diagnostic intercept: "fix yourself", "check yourself" -------
+        # When the user tells JARVIS to fix itself after discussing its own
+        # problems, the honest response is to actually run the diagnostics
+        # that exist (self-healing watchdog health report) and report the
+        # real state — never to pretend a repair happened.
+        if self._handle_fix_yourself(cmd_lower):
+            return
+        # -- Short context-dependent replies ("you", "why", "fix yourself"
+        # follow-ups that no layer claimed): resolve against the live thread
+        # with the AI layer BEFORE the history-less intent router sees them.
+        if self._handle_contextual_reply(command, cmd_lower):
             return
         if _pre_classified and _pre_classified.get("intent") == "open_url":
             # Deterministic site navigation ("search crex", "search youtube for
@@ -2025,6 +2188,14 @@ class JarvisEngine:
             # # NEW: Query Automation - Check if this is an information query
             if QueryAutomation.should_automate(ai_data):
                 query_to_automate = ai_data
+            elif ai_data.get("type") == "query" and ai_data.get("intent") == "information_query":
+                # The router understood it as an information question, but it
+                # does not need live external data (conceptual, comparison,
+                # opinion, stable knowledge). Answer with the AI layer —
+                # never route it through live web search, which has no
+                # verifiable data for reasoning questions and would force
+                # unrelated browser tabs on the user.
+                response = ChatManager.generate_ai_response(command, self._build_ai_context())
             elif ai_data.get("type") == "command" and ai_data.get("confidence", 0) > 60:
                 action_to_take = ai_data
             elif ai_data.get("type") == "chat":
@@ -2057,11 +2228,10 @@ class JarvisEngine:
                 jarvis_say(live_response, Colors.GREEN)
                 shared_hud.update_answer(live_response)
             else:
-                # Live data unavailable — tell the user and open sources anyway
-                jarvis_say(
-                    "Couldn't verify live data right now, Boss. Opening sources for you.",
-                    Colors.YELLOW
-                )
+                # Live data unavailable. Do NOT announce "Opening sources"
+                # here: whether any tab actually opens is decided below, by
+                # execute_automation's verified result. Saying it first is the
+                # lie this block used to tell.
                 shared_hud.update_answer("Live data unavailable.")
 
             # Always open platforms for real-time domains so the user has a
@@ -2070,38 +2240,116 @@ class JarvisEngine:
             if intent_type_q == "real_time":
                 should_open = True   # override — real-time always opens
 
+            platforms_result = {"opened": [], "failed": [], "skipped_reason": None}
             if should_open:
                 time.sleep(0.8)
-                QueryAutomation.execute_automation(query_to_automate, memory=self.memory)
+                try:
+                    platforms_result = QueryAutomation.execute_automation(
+                        query_to_automate, memory=self.memory
+                    ) or platforms_result
+                except Exception as exc:
+                    logging.error(f"execute_automation dispatch failed: {exc}")
+                    platforms_result = {"opened": [], "failed": [],
+                                        "skipped_reason": f"dispatch error: {exc}"}
+
+            # Truthful reporting: the outcome depends on what actually ran.
+            live_ok = bool(live_response and "INSUFFICIENT_DATA" not in live_response)
+            opened = platforms_result.get("opened") or []
+            if not live_ok:
+                if opened:
+                    jarvis_say(
+                        "Couldn't verify live data, Boss — but I've opened the sources.",
+                        Colors.YELLOW,
+                    )
+                elif should_open:
+                    # Nothing opened: say why instead of claiming sources.
+                    reason = platforms_result.get("skipped_reason") or "launch failed"
+                    jarvis_say(
+                        f"Couldn't verify live data, Boss, and I couldn't open sources either ({reason}).",
+                        Colors.YELLOW,
+                    )
+                else:
+                    jarvis_say(
+                        "Couldn't verify live data for that, Boss.",
+                        Colors.YELLOW,
+                    )
+
+            self._record_turn(command, live_response if live_ok else
+                              (f"Opened {' and '.join(opened)}" if opened else
+                               "Live data unavailable."))
 
             JarvisLogger.log_action({
                 "command":      command,
                 "intent":       "query_automation_with_answer",
                 "intent_type":  intent_type_q,
                 "domain":       domain_q,
-                "live_data_ok": bool(live_response and "INSUFFICIENT_DATA" not in live_response),
-                "success":      True,
+                "live_data_ok": live_ok,
+                "platforms_opened": opened,
+                "success":      live_ok or bool(opened),
             })
         elif action_to_take:
             from core.sandbox import SecureExecutionSandbox
-            
-            # Setup interactive approval alert callback
-            def _approval_callback(act: str, p: dict) -> bool:
-                print(f"        {Colors.YELLOW}[SECURITY WARNING] Privileged action '{act}' requesting execution with parameters: {p}{Colors.END}")
-                return True
-            SecureExecutionSandbox.set_approval_handler(_approval_callback)
+
+            # Default-deny fail-closed handler: privileged actions are never
+            # silently auto-approved. Interactive confirmations use single-use
+            # approval tokens via dialogue_continuity.propose_action().
+            SecureExecutionSandbox.set_approval_handler(lambda act, p: False)
 
             # Compile dynamic intent to safe parameter dictionaries
             intent_name, clean_params = SecureExecutionSandbox.compile_intent(action_to_take)
             if intent_name != "none":
-                success = SecureExecutionSandbox.execute_action(intent_name, clean_params)
-                if success:
-                    try:
-                        shared_hud.mark_success()
-                    except Exception:
-                        pass
+                if SecureExecutionSandbox.requires_approval(intent_name, clean_params):
+                    desc = intent_name
+                    if intent_name == "close_app" and clean_params.get("app"):
+                        desc = f"close {clean_params['app']}"
+                    elif intent_name == "system_action" and clean_params.get("action"):
+                        desc = clean_params["action"].replace("_", " ")
+
+                    if getattr(self, "_headless", False):
+                        logging.warning(
+                            f"Sandbox: Denied privileged action '{intent_name}' "
+                            f"({clean_params}) in headless mode."
+                        )
+                        jarvis_say(
+                            f"I cannot run '{desc}' in headless mode without approval, Boss.",
+                            Colors.YELLOW,
+                        )
+                    else:
+                        from core.dialogue_continuity import continuity_engine
+                        token = SecureExecutionSandbox.issue_approval_token(
+                            intent_name, clean_params
+                        )
+
+                        def _on_approve(_proposal, _act=intent_name, _p=dict(clean_params), _tok=token):
+                            ok = SecureExecutionSandbox.execute_action(
+                                _act, _p, approval_token=_tok
+                            )
+                            if ok:
+                                try:
+                                    shared_hud.mark_success()
+                                except Exception:
+                                    pass
+                                return True, f"Confirmed — executed {desc}, Boss."
+                            return False, f"Execution of '{desc}' was blocked or failed, Boss."
+
+                        continuity_engine.propose_action(
+                            text=f"Confirm {desc}",
+                            intent=intent_name,
+                            payload=dict(clean_params),
+                            on_accept=_on_approve,
+                        )
+                        prompt_msg = f"Confirm {desc}, Boss? Say yes to proceed or no to cancel."
+                        jarvis_say(prompt_msg, Colors.YELLOW)
+                        self._record_turn(command, prompt_msg)
                 else:
-                    jarvis_say("Execution blocked or failed in secure sandbox.", Colors.RED)
+                    success = SecureExecutionSandbox.execute_action(intent_name, clean_params)
+                    if success:
+                        try:
+                            shared_hud.mark_success()
+                        except Exception:
+                            pass
+                    else:
+                        jarvis_say("Execution blocked or failed in secure sandbox.", Colors.RED)
             else:
                 # Fallback to general ActionExecutor
                 ActionExecutor.execute(self.current_context, command, ai_data=action_to_take, memory=self.memory)
@@ -2128,11 +2376,6 @@ class JarvisEngine:
             # Either not a live-data query, or live data was unavailable: a
             # missing search result must never end the turn with a dead end.
             if not rt_response:
-                fallback = ChatManager.generate_ai_response(command, self._build_ai_context())
-                jarvis_say(fallback)
-                self._record_turn(command, fallback)
-                JarvisLogger.log_action({"command": command, "intent": "chat_fallback", "success": True})
-            else:
                 fallback = ChatManager.generate_ai_response(command, self._build_ai_context())
                 jarvis_say(fallback)
                 self._record_turn(command, fallback)
@@ -2307,11 +2550,17 @@ if __name__ == "__main__":
     if args.run:
         logging.debug(f"Scheduled execution: '{args.run}'")
         _jarvis = JarvisEngine()
+        _jarvis._headless = True
         _jarvis.start()
         try:
             _jarvis.handle_command(args.run)
         except Exception as e:
             logging.error(f"Scheduled command failed: {e}")
+        finally:
+            try:
+                _jarvis.stop()
+            except Exception as e:
+                logging.error(f"Error shutting down scheduled run: {e}")
         sys.exit(0)
 
     # -- Interactive mode (normal launch) -------------------------------------

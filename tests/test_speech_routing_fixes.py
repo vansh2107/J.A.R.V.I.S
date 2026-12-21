@@ -13,14 +13,14 @@
 from __future__ import annotations
 
 import config  # noqa: F401  (pin before cv2/pyscreeze can shadow it)
-
 from core.conversation_bus import ConversationBus
-
 
 # ── 1. Target resolution ────────────────────────────────────────────────────
 
+
 def test_claude_homophones_resolve():
     from execution.system_actions import SystemActions
+
     assert SystemActions.resolve_target("cloud") == "claude"
     assert SystemActions.resolve_target("claude code") == "claude"
     assert SystemActions.resolve_target("cloud code") == "claude"
@@ -29,12 +29,14 @@ def test_claude_homophones_resolve():
 
 def test_unknown_targets_are_left_alone():
     from execution.system_actions import SystemActions
+
     assert SystemActions.resolve_target("brave") == "brave"
     assert SystemActions.resolve_target("vs code") == "vs code"
     assert SystemActions.resolve_target("my notes folder") == "my notes folder"
 
 
 # ── 2. Close routing ────────────────────────────────────────────────────────
+
 
 def test_sandbox_close_app_delegates_to_intent_aware_closer(monkeypatch):
     from core.sandbox import SecureExecutionSandbox
@@ -45,11 +47,11 @@ def test_sandbox_close_app_delegates_to_intent_aware_closer(monkeypatch):
     def fake_close(target):
         calls["target"] = target
         return True, "explorer (window)"
+
     monkeypatch.setattr(SystemActions, "close_app", staticmethod(fake_close))
     # close_app is privileged: the app registers an approval handler at
     # runtime (jarvis.py), so the test must provide one too.
-    monkeypatch.setattr(SecureExecutionSandbox, "_approval_callback",
-                        staticmethod(lambda act, p: True))
+    monkeypatch.setattr(SecureExecutionSandbox, "_approval_callback", staticmethod(lambda act, p: True))
 
     assert SecureExecutionSandbox.execute_action("close_app", {"app": "file explorer"}) is True
     assert calls["target"] == "file explorer"
@@ -59,10 +61,16 @@ def test_close_browser_name_closes_tab_not_app(monkeypatch):
     from execution.system_actions import SystemActions
 
     closed = {}
-    monkeypatch.setattr(SystemActions, "_close_tab_only",
-                        staticmethod(lambda t: (closed.setdefault("tab", t), (True, "brave (tab)"))[1]))
-    monkeypatch.setattr(SystemActions, "_close_app_only",
-                        staticmethod(lambda s, t: (closed.setdefault("app", t), (True, "app"))[1]))
+    monkeypatch.setattr(
+        SystemActions,
+        "_close_tab_only",
+        staticmethod(lambda t: (closed.setdefault("tab", t), (True, "brave (tab)"))[1]),
+    )
+    monkeypatch.setattr(
+        SystemActions,
+        "_close_app_only",
+        staticmethod(lambda s, t: (closed.setdefault("app", t), (True, "app"))[1]),
+    )
 
     assert SystemActions.close_app("brave")[0] is True
     assert closed.get("tab") == "brave"
@@ -85,23 +93,34 @@ def test_close_file_explorer_matches_windows_by_process(monkeypatch):
 
             def name(self):
                 return "explorer.exe"
+
     monkeypatch.setattr("execution.system_actions.psutil", FakePsutil, raising=False)
-    monkeypatch.setattr("execution.system_actions.win32process", type(
-        "WP", (), {"GetWindowThreadProcessId": staticmethod(lambda hwnd: (0, 1))}))
-    monkeypatch.setattr("execution.system_actions.win32gui", type(
-        "WG", (), {
-            "EnumWindows": staticmethod(lambda cb, _: [cb(h, None) for h in (101, 102)]),
-            "IsWindowVisible": staticmethod(lambda h: True),
-            # Folder-name titles, like real Windows 11 Explorer windows.
-            "GetWindowText": staticmethod(lambda h: {101: "Downloads", 102: "Documents"}[h]),
-            "GetClassName": staticmethod(lambda h: "CabinetWClass"),
-            "ShowWindow": staticmethod(lambda h, c: None),
-            "SetForegroundWindow": staticmethod(lambda h: None),
-        }))
-    monkeypatch.setattr("execution.system_actions.pyautogui", type(
-        "G", (), {"hotkey": staticmethod(lambda *keys: None)}))
-    monkeypatch.setattr("execution.system_actions.time", type(
-        "T", (), {"sleep": staticmethod(lambda s: None)}))
+    monkeypatch.setattr(
+        "execution.system_actions.win32process",
+        type("WP", (), {"GetWindowThreadProcessId": staticmethod(lambda hwnd: (0, 1))}),
+    )
+    monkeypatch.setattr(
+        "execution.system_actions.win32gui",
+        type(
+            "WG",
+            (),
+            {
+                "EnumWindows": staticmethod(lambda cb, _: [cb(h, None) for h in (101, 102)]),
+                "IsWindowVisible": staticmethod(lambda h: True),
+                # Folder-name titles, like real Windows 11 Explorer windows.
+                "GetWindowText": staticmethod(lambda h: {101: "Downloads", 102: "Documents"}[h]),
+                "GetClassName": staticmethod(lambda h: "CabinetWClass"),
+                "ShowWindow": staticmethod(lambda h, c: None),
+                "SetForegroundWindow": staticmethod(lambda h: None),
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        "execution.system_actions.pyautogui", type("G", (), {"hotkey": staticmethod(lambda *keys: None)})
+    )
+    monkeypatch.setattr(
+        "execution.system_actions.time", type("T", (), {"sleep": staticmethod(lambda s: None)})
+    )
 
     ok, msg = SystemActions._close_app_only("explorer", "file explorer")
     assert ok is True
@@ -110,6 +129,7 @@ def test_close_file_explorer_matches_windows_by_process(monkeypatch):
 
 def test_minimize_named_window_is_classified():
     from cognition.command_intent import classify_command
+
     r = classify_command("minimize brave")
     assert r["intent"] == "window_manage"
     assert r["entities"] == {"action": "minimize", "target": "brave"}
@@ -119,6 +139,7 @@ def test_minimize_named_window_is_classified():
 
 
 # ── 3. Spoken input echo ────────────────────────────────────────────────────
+
 
 def test_conversation_bus_dedupes_double_echo():
     bus = ConversationBus(max_history=10)

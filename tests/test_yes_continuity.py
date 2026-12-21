@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import pytest
 
-from core.dialogue_continuity import DialogueContinuityEngine, ConversationProposal
+from core.dialogue_continuity import ConversationProposal, DialogueContinuityEngine
 from utilities.confirm_phrases import is_affirmative, is_negative, normalize
 
-
 # ── propose_action helper ─────────────────────────────────────────────────────
+
 
 def test_propose_action_registers_resolvable_proposal():
     dc = DialogueContinuityEngine(persistence_path=":memory:")
@@ -70,26 +70,62 @@ def test_propose_action_expired_is_not_resolved():
 
 # ── Anti-hallucination guard: bare affirmatives/negatives are caught ──────────
 
-@pytest.mark.parametrize("phrase", [
-    "yes", "yeah", "yep", "sure", "ok", "okay", "do it", "go ahead",
-    "proceed", "definitely", "absolutely", "for sure", "Yes.", "SEND IT!",
-])
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "yes",
+        "yeah",
+        "yep",
+        "sure",
+        "ok",
+        "okay",
+        "do it",
+        "go ahead",
+        "proceed",
+        "definitely",
+        "absolutely",
+        "for sure",
+        "Yes.",
+        "SEND IT!",
+    ],
+)
 def test_guard_catches_bare_affirmative(phrase):
     assert is_affirmative(normalize(phrase))
 
 
-@pytest.mark.parametrize("phrase", [
-    "no", "nope", "nah", "cancel", "skip it", "forget it", "never mind",
-    "don't", "dont", "abort", "No.",
-])
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "no",
+        "nope",
+        "nah",
+        "cancel",
+        "skip it",
+        "forget it",
+        "never mind",
+        "don't",
+        "dont",
+        "abort",
+        "No.",
+    ],
+)
 def test_guard_catches_bare_negative(phrase):
     assert is_negative(normalize(phrase))
 
 
-@pytest.mark.parametrize("phrase", [
-    "open chrome", "play music", "what time is it", "yes open chrome",
-    "send hi on whatsapp", "reply vansh hi", "what is the weather",
-])
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "open chrome",
+        "play music",
+        "what time is it",
+        "yes open chrome",
+        "send hi on whatsapp",
+        "reply vansh hi",
+        "what is the weather",
+    ],
+)
 def test_guard_does_not_catch_real_commands(phrase):
     # A real command must reach the AI router / handlers, not the guard.
     n = normalize(phrase)
@@ -99,18 +135,21 @@ def test_guard_does_not_catch_real_commands(phrase):
 
 # ── Companion chatter must not promise actions it can't fulfil ────────────────
 
+
 def test_companion_fallback_lines_have_no_action_promises():
     from modules.proactive_intelligence import ProactiveScheduler
+
     banned = ("should i", "want me to", "shall i", "would you like", "do you want")
     for line in ProactiveScheduler._FALLBACK_LINES:
         low = line.lower()
-        assert not any(b in low for b in banned), \
-            f"companion line promises an unfulfillable action: {line!r}"
+        assert not any(b in low for b in banned), f"companion line promises an unfulfillable action: {line!r}"
 
 
 def test_companion_ai_prompt_forbids_action_promises():
     import inspect
+
     from modules.proactive_intelligence import ProactiveScheduler
+
     src = inspect.getsource(ProactiveScheduler._ai_chat_line)
     # The system prompt must explicitly tell the model not to offer actions.
     assert "Do NOT promise" in src or "do not promise" in src.lower()

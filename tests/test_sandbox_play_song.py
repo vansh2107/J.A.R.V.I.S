@@ -21,16 +21,12 @@ from core.sandbox import SecureExecutionSandbox
 
 def _compile(entities: dict):
     """Compile a play_song intent and return (action_name, params)."""
-    return SecureExecutionSandbox.compile_intent(
-        {"intent": "play_song", "entities": entities}
-    )
+    return SecureExecutionSandbox.compile_intent({"intent": "play_song", "entities": entities})
 
 
 def test_compile_intent_keeps_spotify_platform() -> None:
     """A Spotify request must carry platform=spotify through compilation."""
-    name, params = _compile(
-        {"song": "lofi beats", "platform": "spotify", "browser": "brave"}
-    )
+    name, params = _compile({"song": "lofi beats", "platform": "spotify", "browser": "brave"})
     assert name == "play_song"
     assert params.get("platform") == "spotify"
     assert params.get("song") == "lofi beats"
@@ -51,12 +47,8 @@ def test_execute_action_delegates_spotify_with_platform() -> None:
     def fake_play(song, platform="youtube", browser_exec=None):
         captured.update(song=song, platform=platform, browser=browser_exec)
 
-    name, params = _compile(
-        {"song": "lofi beats", "platform": "spotify", "browser": "brave"}
-    )
-    with patch(
-        "execution.media_search.MediaSearcher.play_song", side_effect=fake_play
-    ):
+    name, params = _compile({"song": "lofi beats", "platform": "spotify", "browser": "brave"})
+    with patch("execution.media_search.MediaSearcher.play_song", side_effect=fake_play):
         ok = SecureExecutionSandbox.execute_action(name, params)
 
     assert ok is True
@@ -73,9 +65,7 @@ def test_execute_action_delegates_youtube_by_default() -> None:
         captured.update(song=song, platform=platform, browser=browser_exec)
 
     name, params = _compile({"song": "faded", "platform": "youtube"})
-    with patch(
-        "execution.media_search.MediaSearcher.play_song", side_effect=fake_play
-    ):
+    with patch("execution.media_search.MediaSearcher.play_song", side_effect=fake_play):
         ok = SecureExecutionSandbox.execute_action(name, params)
 
     assert ok is True
@@ -90,9 +80,7 @@ def test_execute_action_refuses_empty_song() -> None:
         called["n"] += 1
 
     name, params = _compile({"song": "", "platform": "spotify"})
-    with patch(
-        "execution.media_search.MediaSearcher.play_song", side_effect=fake_play
-    ):
+    with patch("execution.media_search.MediaSearcher.play_song", side_effect=fake_play):
         ok = SecureExecutionSandbox.execute_action(name, params)
 
     assert ok is False
@@ -101,13 +89,12 @@ def test_execute_action_refuses_empty_song() -> None:
 
 def test_execute_action_returns_false_when_media_layer_raises() -> None:
     """A failure in the media layer is reported, not swallowed as success."""
+
     def boom(song, platform="youtube", browser_exec=None):
         raise RuntimeError("no browser available")
 
     name, params = _compile({"song": "faded", "platform": "youtube"})
-    with patch(
-        "execution.media_search.MediaSearcher.play_song", side_effect=boom
-    ):
+    with patch("execution.media_search.MediaSearcher.play_song", side_effect=boom):
         ok = SecureExecutionSandbox.execute_action(name, params)
 
     assert ok is False

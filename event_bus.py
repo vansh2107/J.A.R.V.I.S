@@ -85,6 +85,12 @@ class EventBus:
         # silently vanishing without a trace.
         self._dropped_after_shutdown = 0
 
+        # Per-instance rotation state seeded from the existing file so rotation
+        # works across restarts instead of resetting to 0 every session.
+        self._event_log_lock = threading.Lock()
+        self._event_log_checked_at = 0.0
+        self._event_log_lines = self._count_event_log_lines()
+
         os.makedirs(os.path.dirname(self.log_file) or ".", exist_ok=True)
         # Last resort: if the process exits without an explicit shutdown, stop
         # the pool so its non-daemon worker threads cannot hang interpreter exit.
@@ -319,35 +325,50 @@ class EventBus:
     # Rotate the event history once it grows past this many lines, so a
     # long-running instance cannot fill the disk with event logs.
     _EVENT_LOG_MAX_LINES = 20000
-    _event_log_lines = 0
-    _event_log_checked_at = 0.0
+
+    def _count_event_log_lines(self) -> int:
+        if not os.path.exists(self.log_file):
+            return 0
+        try:
+            with open(self.log_file, "rb") as f:
+                return sum(1 for _ in f)
+        except OSError:
+            return 0
 
     def _log_event(self, event: Event) -> None:
         try:
-            with open(self.log_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(event.to_dict()) + "\n")
-            self._event_log_lines += 1
-            self._maybe_rotate_event_log()
+            with self._event_log_lock:
+                with open(self.log_file, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(event.to_dict()) + "\n")
+                self._event_log_lines += 1
+                self._maybe_rotate_event_log()
         except OSError as exc:
             logging.debug("EventBus: logging failed: %s", exc)
 
-    def _maybe_rotate_event_log(self) -> None:
+    def _maybe_rotate_event_log(self, force: bool = False) -> None:
         """Trim the JSONL event history when it exceeds the size cap."""
-        now = time.time()
-        if now - self._event_log_checked_at < 60:
-            return
-        self._event_log_checked_at = now
         if self._event_log_lines < self._EVENT_LOG_MAX_LINES:
             return
+        now = time.time()
+        if not force and self._event_log_checked_at and now - self._event_log_checked_at < 60:
+            return
+        self._event_log_checked_at = now
+        tmp_path = self.log_file + ".tmp"
         try:
             with open(self.log_file, "r", encoding="utf-8") as f:
                 lines = f.readlines()
             keep = lines[-(self._EVENT_LOG_MAX_LINES // 2):]
-            with open(self.log_file, "w", encoding="utf-8") as f:
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 f.writelines(keep)
+            os.replace(tmp_path, self.log_file)
             self._event_log_lines = len(keep)
             logging.info("EventBus: rotated event history (%d lines kept)", len(keep))
         except OSError as exc:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
             logging.debug("EventBus: rotation failed: %s", exc)
 
     def replay(self, correlation_id: str) -> List[Event]:

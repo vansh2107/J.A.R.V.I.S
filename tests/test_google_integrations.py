@@ -13,8 +13,8 @@ import pytest
 
 from integrations.google import auth
 
-
 # ── Scope / token wiring ──────────────────────────────────────────────────────
+
 
 def test_all_seven_scope_keys_present():
     assert set(auth.SCOPES) == {"gmail", "calendar", "contacts", "docs", "tasks", "drive", "youtube"}
@@ -50,14 +50,17 @@ def test_valid_cached_token_is_reused_without_network():
 
 # ── Facade formatting (service.py) with mocked API modules ────────────────────
 
+
 def test_unread_email_summary_empty():
     from integrations.google import service
+
     with patch.object(service.gmail, "list_unread", return_value=[]):
         assert "clear" in service.google_services.unread_email_summary()
 
 
 def test_unread_email_summary_shapes_top_three():
     from integrations.google import service
+
     items = [
         {"from": "Alice <a@x.com>", "subject": "Hello", "date": "d", "id": "1"},
         {"from": "Bob <b@x.com>", "subject": "Hi", "date": "d", "id": "2"},
@@ -70,12 +73,14 @@ def test_unread_email_summary_shapes_top_three():
 
 def test_unread_email_count_returns_int():
     from integrations.google import service
+
     with patch.object(service.gmail, "unread_count", return_value=7):
         assert service.google_services.unread_email_count() == 7
 
 
 def test_unread_email_count_none_on_failure():
     from integrations.google import service
+
     with patch.object(service.gmail, "unread_count", side_effect=RuntimeError("boom")):
         assert service.google_services.unread_email_count() is None
 
@@ -83,11 +88,14 @@ def test_unread_email_count_none_on_failure():
 def test_facade_never_raises_on_api_error():
     # Every facade method must swallow exceptions and return a spoken string.
     from integrations.google import service
+
     gs = service.google_services
-    with patch.object(service.gmail, "list_unread", side_effect=RuntimeError("x")), \
-         patch.object(service.calendar_api, "list_events", side_effect=RuntimeError("x")), \
-         patch.object(service.contacts, "search_contacts", side_effect=RuntimeError("x")), \
-         patch.object(service.tasks, "list_tasks", side_effect=RuntimeError("x")):
+    with (
+        patch.object(service.gmail, "list_unread", side_effect=RuntimeError("x")),
+        patch.object(service.calendar_api, "list_events", side_effect=RuntimeError("x")),
+        patch.object(service.contacts, "search_contacts", side_effect=RuntimeError("x")),
+        patch.object(service.tasks, "list_tasks", side_effect=RuntimeError("x")),
+    ):
         assert "couldn't" in gs.list_unread().lower() or "Sorry" in gs.list_unread()
         assert isinstance(gs.calendar_summary(), str)
         assert isinstance(gs.search_contacts("bob"), str)
@@ -96,13 +104,17 @@ def test_facade_never_raises_on_api_error():
 
 def test_calendar_summary_no_events():
     from integrations.google import service
+
     with patch.object(service.calendar_api, "list_events", return_value=[]):
         assert "No events" in service.google_services.calendar_summary()
 
 
 def test_calendar_summary_lists_events():
     from integrations.google import service
-    events = [{"summary": "Standup", "start": "2026-12-20T09:00:00+05:30", "end": "", "location": "", "id": "e1"}]
+
+    events = [
+        {"summary": "Standup", "start": "2026-12-20T09:00:00+05:30", "end": "", "location": "", "id": "e1"}
+    ]
     with patch.object(service.calendar_api, "list_events", return_value=events):
         msg = service.google_services.calendar_summary()
     assert "Standup" in msg and "1 event" in msg
@@ -110,6 +122,7 @@ def test_calendar_summary_lists_events():
 
 def test_tasks_summary_filters_completed():
     from integrations.google import service
+
     items = [
         {"title": "open one", "status": "needsAction", "due": "2026-12-20"},
         {"title": "done one", "status": "completed", "due": ""},
@@ -121,14 +134,17 @@ def test_tasks_summary_filters_completed():
 
 def test_send_email_success_message():
     from integrations.google import service
+
     with patch.object(service.gmail, "send_message", return_value={"id": "m1"}):
         assert "sent" in service.google_services.send_email("a@b.com", "s", "body").lower()
 
 
 # ── gmail.py response shaping with a mocked service ───────────────────────────
 
+
 def test_gmail_list_unread_shaping():
     from integrations.google import gmail
+
     svc = MagicMock()
     # list() -> one message id
     svc.users().messages().list().execute.return_value = {"messages": [{"id": "m1"}]}
@@ -137,11 +153,13 @@ def test_gmail_list_unread_shaping():
         "id": "m1",
         "threadId": "t1",
         "snippet": "snip",
-        "payload": {"headers": [
-            {"name": "Subject", "value": "Test subj"},
-            {"name": "From", "value": "Me <me@x.com>"},
-            {"name": "Date", "value": "today"},
-        ]},
+        "payload": {
+            "headers": [
+                {"name": "Subject", "value": "Test subj"},
+                {"name": "From", "value": "Me <me@x.com>"},
+                {"name": "Date", "value": "today"},
+            ]
+        },
     }
     with patch.object(gmail, "_gmail", return_value=svc):
         out = gmail.list_unread()
@@ -150,23 +168,31 @@ def test_gmail_list_unread_shaping():
 
 
 def test_gmail_extract_text_walks_mime():
-    from integrations.google import gmail
     import base64
+
+    from integrations.google import gmail
+
     body = base64.urlsafe_b64encode(b"hello world").decode()
-    payload = {"mimeType": "multipart/alternative", "parts": [
-        {"mimeType": "text/plain", "body": {"data": body}},
-    ]}
+    payload = {
+        "mimeType": "multipart/alternative",
+        "parts": [
+            {"mimeType": "text/plain", "body": {"data": body}},
+        ],
+    }
     assert gmail._extract_text(payload) == "hello world"
 
 
 # ── contacts.py chaining sanity (the bug class we fixed during the port) ───────
+
 
 def test_contacts_uses_people_resource_methods_directly():
     # _people() returns the people resource; calls must be .connections()/.searchContacts
     # directly, NOT .people().connections(). Import the module and confirm the
     # source text no longer double-chains .people().
     import inspect
+
     from integrations.google import contacts
+
     src = inspect.getsource(contacts)
     assert ".people().connections()" not in src
     assert ".people().searchContacts" not in src

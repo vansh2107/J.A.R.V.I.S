@@ -15,8 +15,8 @@ import os
 
 from core.dialogue_continuity import DialogueContinuityEngine
 
-
 # ── 1. awaiting-input continuity ─────────────────────────────────────────────
+
 
 def test_awaiting_input_answers_yes_conversationally():
     dc = DialogueContinuityEngine(persistence_path=":memory:")
@@ -60,8 +60,10 @@ def test_awaiting_input_roundtrips_persistence(tmp_path):
 
 # ── 2. site search navigates instead of asking for live data ─────────────────
 
+
 def test_search_youtube_navigates():
     from cognition.command_intent import classify_command
+
     out = classify_command("search youtube")
     assert out is not None
     assert out["intent"] == "open_url"
@@ -70,6 +72,7 @@ def test_search_youtube_navigates():
 
 def test_search_youtube_for_query_builds_search_url():
     from cognition.command_intent import classify_command
+
     out = classify_command("search youtube for lofi beats")
     assert out is not None and out["intent"] == "open_url"
     assert out["entities"]["url"].startswith("https://www.youtube.com/results?search_query=")
@@ -78,6 +81,7 @@ def test_search_youtube_for_query_builds_search_url():
 
 def test_search_spotify_for_query():
     from cognition.command_intent import classify_command
+
     out = classify_command("search spotify for daft punk")
     assert out and out["intent"] == "open_url"
     assert "open.spotify.com" in out["entities"]["url"]
@@ -87,14 +91,15 @@ def test_search_youtube_url_is_sandbox_safe():
     """The generated URL must pass the same validator the sandbox applies."""
     from cognition.command_intent import classify_command
     from core.sandbox import BrowserLaunchValidator
-    for text in ("search youtube", "search youtube for pdf & docs",
-                 "search google for weather tomorrow"):
+
+    for text in ("search youtube", "search youtube for pdf & docs", "search google for weather tomorrow"):
         url = classify_command(text)["entities"]["url"]
         ok, reason = BrowserLaunchValidator.validate_url(url)
         assert ok, (text, url, reason)
 
 
 # ── 3. dashboard browser speech is opt-in ────────────────────────────────────
+
 
 def test_dashboard_browser_speech_unchecked_by_default():
     path = os.path.join(os.path.dirname(__file__), "..", "dashboard", "static", "chat.html")

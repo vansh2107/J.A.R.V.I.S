@@ -6,17 +6,21 @@ drafts, vision) goes through this module so that a rate limit, quota error,
 or outage on one provider transparently falls over to the next.
 
 Provider priority (default order):
-    1. NVIDIA NIM   (default provider — nvapi- keys)
-    2. Groq         (gsk_ keys)
-    3. xAI          (any other XAI_API_KEY value)
+    1. FreeLLMAPI   (local primary — http://127.0.0.1:31415)
+    2. NVIDIA NIM   (nvapi- keys)
+    3. Groq         (gsk_ keys)
+    4. xAI          (any other XAI_API_KEY value)
 
 Env configuration (all optional; unset providers are skipped):
+    FREELLMAPI_BASE_URL       — e.g. http://127.0.0.1:31415
+    FREELLMAPI_API_KEY        — Bearer key for FreeLLMAPI
+    FREELLMAPI_MODEL          — optional model override
     NVIDIA_API_KEY            — NVIDIA NIM key (nvapi-...)
     NVIDIA_MODEL              — text model override
     NVIDIA_VISION_MODEL       — vision model override
     GROQ_API_KEY / GROQ_API_KEY_1..9 — Groq keys (first usable one wins)
     GROQ_MODEL                — text model override
-    AI_PROVIDER_ORDER         — comma-separated subset/order, e.g. "groq,nvidia"
+    AI_PROVIDER_ORDER         — comma-separated subset/order, e.g. "freellmapi,nvidia,groq"
 """
 
 from __future__ import annotations
@@ -38,13 +42,26 @@ def _groq_keys() -> List[str]:
 
 def _provider_specs() -> Dict[str, Dict[str, Any]]:
     """Build provider specs lazily so .env loaded after import is respected."""
+    freellmapi_key = os.getenv("FREELLMAPI_API_KEY")
+    freellmapi_base = os.getenv("FREELLMAPI_BASE_URL", "http://127.0.0.1:31415").rstrip("/")
+    if not freellmapi_base.endswith("/v1/chat/completions"):
+        freellmapi_endpoint = f"{freellmapi_base}/v1/chat/completions"
+    else:
+        freellmapi_endpoint = freellmapi_base
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     xai_key = os.getenv("XAI_API_KEY")
     return {
+        "freellmapi": {
+            "endpoint": freellmapi_endpoint,
+            "text_model": os.getenv("FREELLMAPI_MODEL", "auto"),
+            "vision_model": os.getenv("FREELLMAPI_VISION_MODEL", os.getenv("FREELLMAPI_MODEL", "auto")),
+            "keys": [freellmapi_key] if freellmapi_key else [],
+        },
         "nvidia": {
             "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
-            # Verified working 2026-12: nemotron-3-ultra (text), qwen4 as alt.
-            "text_model": os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+            # Verified working 2026-12: nemotron-3.5-lightning-30b-a3b (HTTP 200).
+            # nemotron-3-ultra-550b-a55b was returning HTTP 400 DEGRADED.
+            "text_model": os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
             "vision_model": os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
             "keys": [nvidia_key] if nvidia_key else [],
         },
@@ -84,7 +101,7 @@ def _provider_order() -> List[str]:
     if order_env:
         order = [p.strip().lower() for p in order_env.split(",") if p.strip()]
     else:
-        order = ["nvidia", "groq", "xai"]  # NVIDIA is the default provider
+        order = ["freellmapi", "nvidia", "groq", "xai"]  # FreeLLMAPI primary when configured
     specs = PROVIDERS()
     return [p for p in order if p in specs and specs[p]["keys"]]
 
@@ -191,26 +208,58 @@ def chat_completion(
             last_error = f"{provider}: HTTP {response.status_code}"
             continue
 
-        # A 400 whose body says the function/model is DEGRADED or unavailable is
-        # a provider-side outage, not a config error: cool it down so we stop
-        # retrying it on every command, and move on to the next provider.
-        _body = (response.text or "").lower()
-        if response.status_code == 400 and any(
-            marker in _body
-            for marker in ("degraded", "unavailable", "overloaded", "cannot be invoked")
-        ):
-            log.warning(
-                "AI provider %s returned 400 (%s) — treating as outage, failing over",
-                provider, response.text[:120],
+        # Error taxonomy for non-200 responses. The full body is always logged
+        # (the terminal-truncated 200-char preview hid the actual message); the
+        # classification decides whether failing over is even meaningful.
+        _body_full = (response.text or "")
+        _body = _body_full.lower()
+        status = response.status_code
+
+        if status == 400:
+            # A 400 whose body says the function/model is DEGRADED or
+            # unavailable is a provider-side outage masquerading as a request
+            # error (the NVIDIA NIM gateway rejects requests that land on a
+            # degraded replica during rolling deploys — the payload is fine and
+            # an identical retry is re-routed and succeeds). Fail over.
+            if any(
+                marker in _body
+                for marker in ("degraded", "unavailable", "overloaded",
+                               "cannot be invoked", "try again later")
+            ):
+                log.warning(
+                    "AI provider %s returned 400 (transient provider-side): %s — "
+                    "failing over", provider, _body_full,
+                )
+                _mark_cooldown(provider)
+                last_error = f"{provider}: HTTP 400 degraded"
+                continue
+            # Otherwise it is a deterministic request/schema problem: the exact
+            # same malformed request would be rejected by every provider, so
+            # failing over just multiplies the error and hides the real cause.
+            # Do NOT fail over, do NOT retry, do NOT cooldown — surface it.
+            log.error(
+                "AI provider %s returned HTTP 400 — request/schema problem "
+                "(not an outage; not failing over). Full body: %s",
+                provider, _body_full,
             )
-            _mark_cooldown(provider)
-            last_error = f"{provider}: HTTP 400 degraded"
+            last_error = f"{provider}: HTTP 400 bad request: {_body_full[:500]}"
+            break
+
+        if status in (401, 403):
+            # Authentication/permission problem: this key will never work. No
+            # point retrying this provider (no cooldown — it is config, not
+            # load); other providers may still hold valid keys.
+            log.error(
+                "AI provider %s rejected credentials (HTTP %s): %s",
+                provider, status, _body_full,
+            )
+            last_error = f"{provider}: HTTP {status} auth"
             continue
 
-        # Non-failover error (bad key, bad request): still try other providers,
-        # but do not put this one on cooldown (config issue, not load).
-        log.error("AI provider %s error %s: %s", provider, response.status_code, response.text[:200])
-        last_error = f"{provider}: HTTP {response.status_code}"
+        # Everything else non-200 and non-failover: log the full body and keep
+        # trying other providers without a cooldown.
+        log.error("AI provider %s error %s: %s", provider, status, _body_full)
+        last_error = f"{provider}: HTTP {status}"
 
     log.error("All AI providers failed. Last error: %s", last_error)
     return None

@@ -59,10 +59,10 @@ function connectWebSocket() {
     websocketVal.innerText = "CONNECTING";
     websocketVal.className = "telemetry-value";
     
-    // Dynamically derive ws address from page location
+    // Dynamically derive ws address from page location (router prefix is /dashboard)
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsHost = window.location.host;
-    ws = new WebSocket(`${wsProto}//${wsHost}/ws`);
+    ws = new WebSocket(`${wsProto}//${wsHost}/dashboard/ws`);
     
     ws.onopen = () => {
         console.log("WebSocket connection established.");
