@@ -1,24 +1,11 @@
-import os
 import json
-import time
-import re
-import sys
 import logging
+import os
+from typing import Any, Dict, Optional
+
 from core.http_service import CentralHTTPService
-import urllib.parse
-import subprocess
-import threading
-import datetime
-from datetime import datetime, timedelta
-import psutil
-import pygetwindow as gw
-import pyautogui
-import pyperclip
-import win32gui
-from typing import Optional, Dict, Any, List, Tuple
-import itertools
 from utilities.colors import Colors
-from modules.action_context import action_ctx, ActionType, PendingAction
+
 
 class IntentRouter:
     """Uses Grok AI (xAI) to analyze user input and extract intent/entities."""
@@ -77,8 +64,14 @@ class IntentRouter:
         return {"type": "fallback", "confidence": 0} if is_intent else "Local engine also unavailable, Boss."
 
     @staticmethod
-    def route(text: str) -> Dict:
-        """Sends input to AI and returns a structured JSON response with query detection."""
+    def route(text: str, context: Optional[Dict] = None) -> Dict:
+        """Sends input to AI and returns a structured JSON response with query detection.
+
+        ``context`` (an ``_build_ai_context()``-shaped dict) supplies the
+        recent conversation so references like "give me some examples" or
+        "Ahmedabad" are resolved against the live thread instead of being
+        misread as fresh commands or clarification questions.
+        """
         # Use global rate limiter if available
         from trust.rate_limiter import get_rate_limiter
         global_limiter = get_rate_limiter()
@@ -100,6 +93,27 @@ class IntentRouter:
             fallback_template="Analyze input: {text}"
         )
 
+        # Conversation context: recent turns plus the last assistant-initiated
+        # line (proactive check-ins), so pronouns and ellipses resolve.
+        history_block = ""
+        if context and (context.get("history") or context.get("assistant_only")):
+            lines = []
+            for turn in (context.get("history") or [])[-3:]:
+                if turn.get("user"):
+                    lines.append(f"User: {turn['user']}")
+                if turn.get("jarvis"):
+                    lines.append(f"JARVIS: {turn['jarvis']}")
+            for line in (context.get("assistant_only") or [])[-2:]:
+                if line:
+                    lines.append(f"JARVIS: {line}")
+            if lines:
+                history_block = (
+                    "Recent conversation (use it to resolve references and "
+                    "values already given; do not treat a follow-up as a fresh "
+                    "command, and never ask again for something already stated):\n"
+                    + "\n".join(lines) + "\n\n"
+                )
+
         try:
             # Multi-provider routing: NVIDIA (default) → Groq → xAI, with
             # automatic failover on rate limits / quota / outages.
@@ -107,7 +121,7 @@ class IntentRouter:
             res_json = chat_completion(
                 messages=[
                     {"role": "system", "content": system_message},
-                    {"role": "user", "content": prompt}
+                    {"role": "user", "content": history_block + prompt}
                 ],
                 temperature=0,
                 # 20s, not 10s: the default NVIDIA model is a 550B MoE whose

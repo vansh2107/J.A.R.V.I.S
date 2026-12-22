@@ -1,17 +1,12 @@
-import win32gui
-import win32process
 import pygetwindow as gw
 import psutil
 import pyautogui
-import pyperclip
 import time
 import logging
 import os
 import re
 import urllib.parse
-import webbrowser
 import threading
-import difflib
 import shutil
 import subprocess
 import requests
@@ -1009,7 +1004,125 @@ class JarvisEngine:
                                  "problems": problems, "success": True})
         return True
 
-    def _handle_contextual_reply(self, command: str, cmd_lower: str) -> bool:
+    def _handle_private_or_local_request(self, command: str, cmd_lower: str) -> bool:
+        """Dispatch private connected-account and local-diagnostics requests
+        BEFORE the public web-search intercept claims them.
+
+        Covers Google Contacts / Drive lookups, local system metrics
+        ("check my CPU, RAM and disk usage"), and local system-health status.
+        Every path goes through the existing execution services — no duplicate
+        implementations, no public-search substitution for private data.
+        Returns True when handled.
+        """
+        from cognition import capability_registry as _cap
+
+        def _speak(msg: str, color=Colors.CYAN):
+            jarvis_say(msg, color)
+            self._record_turn(command, msg)
+
+        # ── Local system metrics ────────────────────────────────────────────
+        metrics = _cap.extract_metrics_from_text(cmd_lower)
+        if metrics:
+            res = _cap.dispatch_semantic_intent(
+                {"type": "command", "intent": "get_system_info",
+                 "entities": {"info_type": ", ".join(metrics)}, "confidence": 90},
+                system_actions=SystemActions,
+            )
+            if res is not None:
+                _speak(res.message, Colors.GREEN if res.ok else Colors.YELLOW)
+                return True
+
+        # ── Local system health / diagnostics ───────────────────────────────
+        if re.search(r"\b(?:health|status|diagnostics?|performance)\b", cmd_lower) and \
+           re.search(r"\b(?:system|computer|pc|machine|laptop|device)\b", cmd_lower):
+            res = _cap.dispatch_semantic_intent(
+                {"type": "command", "intent": "system_health",
+                 "entities": {}, "confidence": 90},
+                self_healing_mod=self_healing,
+            )
+            if res is not None:
+                _speak(res.message)
+                return True
+
+        # ── Private Google lookups ──────────────────────────────────────────
+        low = cmd_lower
+        m = re.search(
+            r"(?:find|search|look\s*up|look\s+up|check|get|show)\s+(.+?)\s+"
+            r"(?:email|e-?mail|phone|number|contact)(?:\s+(?:address|id))?"
+            r"\s*(?:in|from|on|of)\s+(?:my\s+|the\s+)?(?:google\s+)?"
+            r"(?:contacts|address\s*book)", low)
+        if m:
+            q = re.sub(r"(?:'s|(?<=[a-z])s)$", "", m.group(1).strip()).strip()
+            if not q:
+                _speak("Who should I look up in your contacts, Boss?", Colors.YELLOW)
+                return True
+            _speak(_gservices.search_contacts(q))
+            return True
+        if re.match(r"^(?:check|search|look\s*up|look\s+up|find)\s+(?:my\s+)?(?:google\s+)?contacts\b", low):
+            _speak("Who should I look up in your contacts, Boss?", Colors.YELLOW)
+            return True
+
+        m = re.search(
+            r"(?:find|search|look\s*for|check|show|get)\s+(?:me\s+)?(?:an?\s+|the\s+|my\s+)?"
+            r"(.+?)\s+(?:in|on|from)\s+(?:my\s+|the\s+)?(?:google\s+)?drive\b", low)
+        if m:
+            q = m.group(1).strip()
+            if not q:
+                _speak("Which file should I search for on Drive, Boss?", Colors.YELLOW)
+                return True
+            _speak(_gservices.find_drive_file(q))
+            return True
+
+        return False
+
+    # Anaphoric determiners: "some examples", "a single-line example", "the
+    # previous one". These carry no subject of their own — their referent only
+    # exists in the conversation — so a history-less router always misreads
+    # them (as a fresh command, a search, or a clarification question).
+    _ANAPHOR_RE = re.compile(
+        r"\b(some|any|those|these|it|them|ones?|examples?|previous|last|earlier|"
+        r"same|more|other|others|second|third|former|latter|above|mentioned)\b",
+        re.I,
+    )
+    # Words that make a request self-contained (a named target), even when an
+    # anaphoric determiner is present ("show my tasks", "find the invoice").
+    _SELF_CONTAINED_RE = re.compile(
+        # Noun targets that make a request self-contained.
+        r"\b(my|your|google|contacts?|emails?|calendar|tasks?|drive|cpu|ram|"
+        r"memory|disk|weather|music|song|video|news|files?|folder)\b"
+        # Leading imperative verbs: a real command never needs conversation.
+        r"|^(?:open|launch|play|pause|mute|unmute|volume|set|take|close|scroll|"
+        r"type|press|translate|schedule|remind|delete|lock|sleep|shutdown)\b",
+        re.I,
+    )
+
+    def _is_contextual_followup(self, command: str, cmd_lower: str,
+                                context: Optional[Dict] = None) -> bool:
+        """True when the message is a conversational continuation that MUST be
+        answered with the live conversation rather than routed as a fresh
+        request.
+
+        Conservative by design: only short, non-imperative messages that
+        contain an anaphoric determiner ("some examples", "the previous one")
+        and carry no self-contained target qualify. Genuine commands and
+        informational questions fall through to the normal routing.
+        """
+        low = (cmd_lower or "").strip()
+        if not low or len(low.split()) > 8:
+            return False
+        from cognition.command_intent import classify_command
+        if classify_command(command) is not None:
+            return False
+        if not self._ANAPHOR_RE.search(low):
+            return False
+        if self._SELF_CONTAINED_RE.search(low):
+            return False
+        if context is None:
+            context = self._build_ai_context()
+        return bool((context.get("history") or []) or (context.get("assistant_only") or []))
+
+    def _handle_contextual_reply(self, command: str, cmd_lower: str,
+                                context: Optional[Dict] = None) -> bool:
         """Resolve short, context-dependent messages against the live thread.
 
         "you", "why", "how", "that", "do that", "explain", "continue" etc.
@@ -1018,6 +1131,9 @@ class JarvisEngine:
         back as generic greetings. The AI layer answers them WITH history;
         only when the thread is genuinely empty do we decline and let the
         normal pipeline handle the input.
+
+        ``context`` may be a pre-built ``_build_ai_context()`` dict; callers
+        that already built it pass it through to avoid a second history read.
         """
         from utilities.confirm_phrases import normalize as _norm
         clean = _norm(cmd_lower)
@@ -1034,15 +1150,19 @@ class JarvisEngine:
             return False
         # Nothing to resolve against? Let the normal pipeline decide
         # (e.g. "why" with empty history is not conversation to answer).
-        try:
-            from core.dialogue_continuity import continuity_engine
-            history = continuity_engine.recent_history(limit=4)
-        except Exception:
-            history = []
-        if not history:
+        if context is None:
+            try:
+                from core.dialogue_continuity import continuity_engine
+                history = continuity_engine.recent_history(limit=4)
+            except Exception:
+                history = []
+            if not history:
+                return False
+            context = self._build_ai_context()
+        elif not (context.get("history") or context.get("assistant_only")):
             return False
         try:
-            response = ChatManager.generate_ai_response(command, self._build_ai_context())
+            response = ChatManager.generate_ai_response(command, context)
         except Exception as exc:
             logging.debug(f"contextual reply failed: {exc}")
             return False
@@ -1514,20 +1634,25 @@ class JarvisEngine:
         # ── Google integrations (Gmail / Calendar / Contacts / Tasks / Docs /
         #    Drive / YouTube). Deterministic prefixes; the facade returns a
         #    speakable string and never raises on auth/network failure. ──────
-        if self._handle_google_command(command, cmd_lower):
-            return
-
-        # Natural-language Google actions ("read my emails", "draft a mail to
-        # raj about the invoice", "schedule a meeting tomorrow at 3"). Runs
-        # before the AI router so these are executed, never answered as chat.
-        try:
-            _g_handled, _g_msg = _google_command_layer.handle(command)
-            if _g_handled:
-                jarvis_say(_g_msg, Colors.CYAN)
-                self._record_turn(command, _g_msg)
+        # Multi-part requests must NOT be swallowed by a single-intent
+        # handler here: "check my calendar, unread emails, Google Tasks and
+        # CPU usage" must reach the executor, not just the emails branch.
+        from cognition.execution_planner import is_multi_step_candidate as _is_multi
+        if not _is_multi(command):
+            if self._handle_google_command(command, cmd_lower):
                 return
-        except Exception as _e:
-            logging.warning(f"Google command layer failed: {_e}")
+
+            # Natural-language Google actions ("read my emails", "draft a mail to
+            # raj about the invoice", "schedule a meeting tomorrow at 3"). Runs
+            # before the AI router so these are executed, never answered as chat.
+            try:
+                _g_handled, _g_msg = _google_command_layer.handle(command)
+                if _g_handled:
+                    jarvis_say(_g_msg, Colors.CYAN)
+                    self._record_turn(command, _g_msg)
+                    return
+            except Exception as _e:
+                logging.warning(f"Google command layer failed: {_e}")
 
         # # NEW: Track command frequency (behavior tracking)
         BehaviorTracker.track_command(self.memory, command)
@@ -2084,19 +2209,42 @@ class JarvisEngine:
         # real state — never to pretend a repair happened.
         if self._handle_fix_yourself(cmd_lower):
             return
-        # -- Short context-dependent replies ("you", "why", "fix yourself"
-        # follow-ups that no layer claimed): resolve against the live thread
-        # with the AI layer BEFORE the history-less intent router sees them.
-        if self._handle_contextual_reply(command, cmd_lower):
+        # -- Context-aware conversational layer ──────────────────────────────
+        # Two failure modes this fixes:
+        #  1. Short dangling replies ("you", "why", "do that") hitting the
+        #     history-less intent router and coming back as generic greetings.
+        #  2. Conversational follow-ups that the history-less router still
+        #     misreads as commands or searches ("give me some examples",
+        #     "give me a single-line example", "what example did you give
+        #     recently"): the history is the disambiguator, so it runs BEFORE
+        #     the router, not after it.
+        _ai_ctx = self._build_ai_context()
+        if self._handle_contextual_reply(command, cmd_lower, context=_ai_ctx):
             return
+        if not _is_cmd and self._is_contextual_followup(command, cmd_lower, _ai_ctx):
+            response = ChatManager.generate_ai_response(command, _ai_ctx)
+            if response:
+                jarvis_say(response)
+                self._record_turn(command, response)
+                JarvisLogger.log_action({"command": command,
+                                         "intent": "contextual_followup", "success": True})
+                return
         if _pre_classified and _pre_classified.get("intent") == "open_url":
             # Deterministic site navigation ("search crex", "search youtube for
             # X") bypasses the generic web-search live-data path and reaches the
             # same open_url sandbox below as other commands.
             pass
         elif not _is_cmd and SearchManager.is_search_query(cmd_lower):
+            # ── Private-lookup / local-diagnostics guard ────────────────────
+            # Public web search must never stand in for the user's own
+            # connected accounts or this machine: "find Raj's email in my
+            # contacts" is Google Contacts, "find an invoice on my Drive" is
+            # Google Drive, and "look up my computer's health" / "check my
+            # CPU and RAM" are local diagnostics — not Google Search queries.
+            if self._handle_private_or_local_request(command, cmd_lower):
+                return
             # Run AI routing FIRST to check if this is a query that needs URL automation
-            ai_data_pre = IntentRouter.route(command)
+            ai_data_pre = IntentRouter.route(command, context=_ai_ctx)
             if QueryAutomation.should_automate(ai_data_pre):
                 # Let it fall through to LAYER 2 for QueryAutomation to handle
                 pass
@@ -2173,6 +2321,58 @@ class JarvisEngine:
             from cognition.command_intent import (
                 classify_command, is_actionable, is_executable,
             )
+            from cognition.execution_planner import (
+                ExecutionOrchestrator,
+                is_multi_step_candidate,
+                plan_multi_step,
+            )
+            # Multi-part requests take the planner FIRST. A request that
+            # combines two independent operations ("check my Google Tasks and
+            # tell me my CPU usage") must execute BOTH, never let the
+            # single-intent classifier grab the one it recognises and drop
+            # the rest. The planner never fires for truly single-step input.
+            if is_multi_step_candidate(command):
+                # The planner sees the live conversation so values already
+                # established (a location, a name) are reused, not re-asked.
+                # All three context axes built by _build_ai_context() are
+                # forwarded; dropping assistant_only/memory_summary here
+                # made the planner less context-aware than the chat layer.
+                _plan = plan_multi_step(
+                    command,
+                    history=_ai_ctx.get("history"),
+                    assistant_only=_ai_ctx.get("assistant_only"),
+                    memory_summary=_ai_ctx.get("memory_summary", ""),
+                    task=cmd_lower or "",
+                )
+                if _plan is not None:
+                    _plan_res = ExecutionOrchestrator.execute_plan(
+                        _plan,
+                        dispatch_kwargs={
+                            "google_services": _gservices,
+                            "system_actions": SystemActions,
+                            "media_controller": MediaController,
+                            "scheduler_engine": SchedulerEngine,
+                            "self_healing_mod": self_healing,
+                        },
+                    )
+                    _pcol = (
+                        Colors.GREEN
+                        if _plan_res.ok
+                        else (
+                            Colors.YELLOW
+                            if _plan_res.status in ("partial", "needs_info", "pending")
+                            else Colors.RED
+                        )
+                    )
+                    jarvis_say(_plan_res.message, _pcol)
+                    self._record_turn(command, _plan_res.message)
+                    JarvisLogger.log_action({
+                        "command": command,
+                        "intent": "multi_step_plan",
+                        "status": _plan_res.status,
+                        "success": _plan_res.ok,
+                    })
+                    return
             # Parse BEFORE the AI. When the deterministic classifier fully
             # understands the command ("decrease the volume", "open brave"),
             # the AI is never called: it used to see the text first and could
@@ -2183,43 +2383,7 @@ class JarvisEngine:
                 logging.debug(f"Pre-parsed as {_pre['intent']}; skipping AI router")
                 ai_data = _pre
             else:
-                from cognition.execution_planner import (
-                    ExecutionOrchestrator,
-                    is_multi_step_candidate,
-                    plan_multi_step,
-                )
-                if is_multi_step_candidate(command):
-                    _plan = plan_multi_step(command)
-                    if _plan is not None:
-                        _plan_res = ExecutionOrchestrator.execute_plan(
-                            _plan,
-                            dispatch_kwargs={
-                                "google_services": _gservices,
-                                "system_actions": SystemActions,
-                                "media_controller": MediaController,
-                                "scheduler_engine": SchedulerEngine,
-                                "self_healing_mod": self_healing,
-                            },
-                        )
-                        _pcol = (
-                            Colors.GREEN
-                            if _plan_res.ok
-                            else (
-                                Colors.YELLOW
-                                if _plan_res.status in ("partial", "needs_info", "pending")
-                                else Colors.RED
-                            )
-                        )
-                        jarvis_say(_plan_res.message, _pcol)
-                        self._record_turn(command, _plan_res.message)
-                        JarvisLogger.log_action({
-                            "command": command,
-                            "intent": "multi_step_plan",
-                            "status": _plan_res.status,
-                            "success": _plan_res.ok,
-                        })
-                        return
-                ai_data = IntentRouter.route(command)
+                ai_data = IntentRouter.route(command, context=_ai_ctx)
 
                 # Safety net: when the AI answers "chat"/"fallback" for input
                 # that is unambiguously a command, or routes it to an intent

@@ -301,7 +301,7 @@ def test_ai_router_only_runs_for_unparsed_commands():
     src = (Path(__file__).resolve().parent.parent / "jarvis.py").read_text(encoding="utf-8")
     layer2 = src.index("LAYER 2: AI ROUTING")
     pre_parse = src.index("_pre = classify_command(command)", layer2)
-    ai_call = src.index("ai_data = IntentRouter.route(command)", layer2)
+    ai_call = src.index("ai_data = IntentRouter.route(command, context=_ai_ctx)", layer2)
     assert pre_parse < ai_call, "classify_command must run before IntentRouter.route"
 
 

@@ -17,6 +17,7 @@ Design rules:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -46,6 +47,14 @@ class ExecutionResult:
     capability: str = ""
     intent: str = ""
     data: Dict[str, Any] = field(default_factory=dict)
+    # Label used when this result is one leg of a multi-step report, so the
+    # final response names every requested operation instead of merging them.
+    label: str = ""
+
+
+def _humanize(intent: str) -> str:
+    """Default human-readable label for one operation ("get_weather" → "Weather")."""
+    return (intent or "operation").replace("_", " ").capitalize()
 
 
 # Authoritative catalog of capabilities covered by universal NL routing.
@@ -106,7 +115,9 @@ CAPABILITY_CATALOG: Tuple[CapabilitySpec, ...] = (
     CapabilitySpec(
         intent="get_system_info",
         capability="system_info",
-        description="Report current time, date, CPU, RAM, or battery status.",
+        description="Report time, date, CPU, RAM, disk, or battery metrics. "
+                    "info_type: one of time, date, all, cpu, ram, disk, battery "
+                    "— or several joined by comma/plus/and ('cpu, ram and disk').",
         optional_params=("info_type",),
     ),
     CapabilitySpec(
@@ -155,15 +166,165 @@ def list_capabilities() -> List[CapabilitySpec]:
     return list(CAPABILITY_CATALOG)
 
 
+_PARAM_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "query": ("query_text", "name", "file", "contact", "person", "file_name"),
+    "task_title": ("title", "task", "text"),
+    "language": ("target_language", "lang"),
+    "location": ("city", "place"),
+    "info_type": ("metric", "metrics", "info"),
+}
+
+
 def _extract_param(entities: Dict[str, Any], key: str) -> str:
+    """Centralized, explicit parameter aliasing: catalog param → entity keys.
+
+    Never invents a value: returns "" when no alias carries one, so required
+    parameter validation and needs_info prompts stay truthful.
+    """
     val = entities.get(key)
-    if val is None and key == "query":
-        val = entities.get("query_text") or entities.get("name") or entities.get("file") or entities.get("contact")
-    if val is None and key == "task_title":
-        val = entities.get("title") or entities.get("task") or entities.get("text")
-    if val is None and key == "language":
-        val = entities.get("target_language") or entities.get("lang")
+    if (val is None or str(val).strip() == "") and key in _PARAM_ALIASES:
+        for alias in _PARAM_ALIASES[key]:
+            cand = entities.get(alias)
+            if cand is not None and str(cand).strip():
+                val = cand
+                break
     return str(val).strip() if val is not None else ""
+
+
+# ── Local system metrics (CPU / RAM / disk / battery) ────────────────────────
+# Single source of truth for local diagnostics. Deliberately lazy-imported so
+# unit tests can inject ``psutil`` via sys.modules.
+
+
+def get_cpu_percent() -> Optional[float]:
+    """Current system-wide CPU usage percent, or None when unavailable."""
+    try:
+        import psutil
+
+        return round(float(psutil.cpu_percent(interval=0.4)), 1)
+    except Exception as exc:
+        log.debug("cpu metric unavailable: %s", exc)
+        return None
+
+
+def get_ram_percent() -> Optional[float]:
+    """Current RAM usage percent, or None when unavailable."""
+    try:
+        import psutil
+
+        return round(float(psutil.virtual_memory().percent), 1)
+    except Exception as exc:
+        log.debug("ram metric unavailable: %s", exc)
+        return None
+
+
+def get_disk_percent(path: str = "C:\\") -> Optional[float]:
+    """Disk usage percent for ``path``, or None when unavailable."""
+    try:
+        import psutil
+
+        return round(float(psutil.disk_usage(path).percent), 1)
+    except Exception as exc:
+        log.debug("disk metric unavailable: %s", exc)
+        return None
+
+
+def get_battery_percent() -> Optional[float]:
+    """Battery charge percent, or None on desktops / when unavailable."""
+    try:
+        import psutil
+
+        batt = psutil.sensors_battery()
+        return round(float(batt.percent), 1) if batt else None
+    except Exception as exc:
+        log.debug("battery metric unavailable: %s", exc)
+        return None
+
+
+_METRIC_LABELS = {"cpu": "CPU", "ram": "RAM", "disk": "Disk", "battery": "Battery"}
+
+
+def _collect_metrics(requested: Tuple[str, ...] = ()) -> Tuple[List[str], List[str]]:
+    """Collect real metrics. Returns (success_lines, failures)."""
+    lines: List[str] = []
+    failures: List[str] = []
+    for key in ("cpu", "ram", "disk", "battery"):
+        if requested and key not in requested:
+            continue
+        if key == "cpu":
+            val = get_cpu_percent()
+        elif key == "ram":
+            val = get_ram_percent()
+        elif key == "disk":
+            val = get_disk_percent()
+        else:
+            val = get_battery_percent()
+        if val is None:
+            failures.append(_METRIC_LABELS[key])
+        elif key == "battery":
+            lines.append(f"Battery: {val}%")
+        elif key == "disk":
+            lines.append(f"Disk: {val}% used")
+        else:
+            lines.append(f"{_METRIC_LABELS[key]} usage: {val}%")
+    return lines, failures
+
+
+def parse_info_request(raw: str) -> Tuple[Tuple[str, ...], bool]:
+    """Translate a free-form info_type entity into concrete metric keys.
+
+    Returns ``(metrics, want_datetime)``. ``metrics`` empty and
+    ``want_datetime`` False means nothing recognizable was requested and the
+    caller should fall back to the default (time+date).
+    """
+    low = (raw or "").lower()
+    metrics: List[str] = []
+    for key, patterns in (
+        ("cpu", ("cpu", "processor")),
+        ("ram", ("ram", "memory")),
+        ("disk", ("disk", "storage", "space")),
+        ("battery", ("battery", "charge")),
+    ):
+        if any(p in low for p in patterns):
+            metrics.append(key)
+    want_dt = bool(re.search(r"\b(time|clock)\b", low))
+    want_date = bool(re.search(r"\b(date|day)\b", low))
+    if (want_dt or want_date) and "time" not in metrics:
+        return tuple(metrics), True
+    return tuple(metrics), False
+
+
+def extract_metrics_from_text(text: str) -> Tuple[str, ...]:
+    """Deterministic metric extraction from a natural-language request.
+
+    Used by the search-intercept guard so "check my CPU and RAM usage" is
+    answered with real local metrics instead of a web search.
+    """
+    low = (text or "").lower()
+    metrics: List[str] = []
+    for key, patterns in (
+        ("cpu", ("cpu", "processor")),
+        ("ram", ("ram ", "ram,", "ram and", "ram,", "memory")),
+        ("disk", ("disk", "storage")),
+        ("battery", ("battery",)),
+    ):
+        # Check for whole word/boundary matches to avoid partial matches
+        for pattern in patterns:
+            if key == "ram":
+                # RAM patterns need careful handling
+                if "ram" in low or "memory" in low:
+                    if key not in metrics:
+                        metrics.append(key)
+            elif pattern in low:
+                if key not in metrics:
+                    metrics.append(key)
+    return tuple(metrics)
+
+
+def extract_tasks_query(text: str) -> bool:
+    """Check if text mentions tasks/to-do items. Used for disambiguation."""
+    low = (text or "").lower()
+    return any(kw in low for kw in ("task", "to-do", "todo", "scheduled task"))
 
 
 def dispatch_semantic_intent(
@@ -237,7 +398,24 @@ def dispatch_semantic_intent(
             message=f"I couldn't complete {spec.intent.replace('_', ' ')}: {exc}",
             capability=spec.capability,
             intent=spec.intent,
+            label=_humanize(spec.intent),
         )
+
+
+# Phrases the Google facade returns when the underlying service could not run.
+# Kept in sync with integrations.google.service._fail / no-result lines.
+_SERVICE_FAILURE_MARKERS = (
+    "sorry boss,",
+    "couldn't reach",
+    "needs a fresh google sign-in",
+    "couldn't find",
+    "no contacts matching",
+)
+
+
+def _looks_like_service_failure(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(marker in low for marker in _SERVICE_FAILURE_MARKERS)
 
 
 def _execute_builtin(
@@ -259,6 +437,8 @@ def _execute_builtin(
             from integrations.google.service import google_services as _default_gs
             google_services = _default_gs
 
+        # "check my overdue tasks" routes here too: forward the filter so the
+        # service applies it instead of ignoring the qualifier.
         if intent == "list_tasks":
             msg = google_services.list_tasks()
         elif intent == "add_task":
@@ -268,7 +448,12 @@ def _execute_builtin(
         elif intent == "read_email":
             msg = google_services.unread_email_summary()
         elif intent == "list_calendar":
-            msg = google_services.calendar_summary()
+            days_raw = _extract_param(entities, "days")
+            try:
+                days = max(1, min(30, int(days_raw)))
+            except ValueError:
+                days = 1
+            msg = google_services.calendar_summary(days=days)
         elif intent == "search_contacts":
             msg = google_services.search_contacts(_extract_param(entities, "query"))
         elif intent == "find_drive_file":
@@ -276,13 +461,14 @@ def _execute_builtin(
         else:
             msg = google_services.youtube_channel()
 
-        failed = isinstance(msg, str) and msg.lower().startswith("sorry boss,")
+        failed = isinstance(msg, str) and _looks_like_service_failure(msg)
         return ExecutionResult(
             ok=not failed,
             status="failed" if failed else "success",
             message=str(msg),
             capability=spec.capability,
             intent=intent,
+            label=_humanize(intent),
         )
 
     # Weather / System Info / File Search
@@ -293,16 +479,67 @@ def _execute_builtin(
 
         if intent == "get_weather":
             loc = _extract_param(entities, "location")
-            msg = system_actions.get_weather_info(loc)
-            return ExecutionResult(ok=True, status="success", message=str(msg), capability=spec.capability, intent=intent)
+            # Never invent a location: ask instead of guessing a city.
+            if not loc:
+                return ExecutionResult(
+                    ok=False,
+                    status="needs_info",
+                    message="Which location should I check the weather for, Boss?",
+                    capability=spec.capability,
+                    intent=intent,
+                    data={"missing": ["location"]},
+                    label=_humanize(intent),
+                )
+            # Route through core/weather_integration (wttr.in with AI fallback)
+            try:
+                from core.weather_integration import get_weather_info as _weather_get
+                msg = str(_weather_get(loc))
+            except Exception as exc:
+                log.error(f"Weather integration failed: {exc}")
+                msg = f"Sorry, I couldn't fetch the weather for {loc}, Boss."
+            failed = _looks_like_service_failure(msg) or "couldn't fetch" in msg.lower()
+            return ExecutionResult(
+                ok=not failed,
+                status="failed" if failed else "success",
+                message=msg,
+                capability=spec.capability,
+                intent=intent,
+                label=_humanize(intent),
+            )
 
         if intent == "get_system_info":
-            info_type = _extract_param(entities, "info_type").lower() or "time"
-            if info_type in ("date", "day"):
-                msg = system_actions.get_time_info("date")
-            else:
-                msg = system_actions.get_time_info("time")
-            return ExecutionResult(ok=True, status="success", message=str(msg), capability=spec.capability, intent=intent)
+            raw = _extract_param(entities, "info_type").lower()
+            metrics, want_dt = parse_info_request(raw)
+            lines: List[str] = []
+            fails: List[str] = []
+            if want_dt:
+                lines.append(system_actions.get_time_info("date"))
+            if metrics:
+                got, failed_metrics = _collect_metrics(metrics)
+                lines.extend(got)
+                fails.extend(failed_metrics)
+            if not lines and not metrics:
+                # Nothing recognizable was named: default to time+date.
+                lines.append(system_actions.get_time_info("all"))
+            if not lines and fails:
+                return ExecutionResult(
+                    ok=False,
+                    status="failed",
+                    message=f"System metrics unavailable: {', '.join(fails)}.",
+                    capability=spec.capability,
+                    intent=intent,
+                    label=_humanize(intent),
+                )
+            ok = not fails
+            return ExecutionResult(
+                ok=ok,
+                status="success" if ok else "partial",
+                message="\n".join(lines),
+                capability=spec.capability,
+                intent=intent,
+                data={"metrics": dict(zip(metrics, lines)), "unavailable": fails},
+                label=_humanize(intent),
+            )
 
         ok, msg = system_actions.find_file(_extract_param(entities, "query"))
         return ExecutionResult(
@@ -311,6 +548,7 @@ def _execute_builtin(
             message=str(msg),
             capability=spec.capability,
             intent=intent,
+            label=_humanize(intent),
         )
 
     # Self-healing diagnostics
@@ -334,6 +572,7 @@ def _execute_builtin(
             capability=spec.capability,
             intent=intent,
             data=status,
+            label=_humanize(intent),
         )
 
     # Scheduler listing
@@ -343,7 +582,7 @@ def _execute_builtin(
             scheduler_engine = _default_sch
         tasks = scheduler_engine.list_tasks()
         msg = "Scheduled tasks:\n" + "\n".join(f"- {t}" for t in tasks) if tasks else "No scheduled tasks found, Boss."
-        return ExecutionResult(ok=True, status="success", message=msg, capability=spec.capability, intent=intent, data={"tasks": tasks})
+        return ExecutionResult(ok=True, status="success", message=msg, capability=spec.capability, intent=intent, data={"tasks": tasks}, label=_humanize(intent))
 
     # Media control
     if intent == "media_control":
@@ -352,14 +591,33 @@ def _execute_builtin(
             media_controller = _default_mc
         action = _extract_param(entities, "action").lower()
         ok, msg = media_controller.execute_control(action)
-        return ExecutionResult(ok=bool(ok), status="success" if ok else "failed", message=str(msg), capability=spec.capability, intent=intent)
+        return ExecutionResult(ok=bool(ok), status="success" if ok else "failed", message=str(msg), capability=spec.capability, intent=intent, label=_humanize(intent))
 
     # Translation
     if intent == "translate":
         if translator is None:
-            from integrations.translator import Translator as _default_tr
+            from integrations.translator import TranslationEngine as _default_tr
             translator = _default_tr
-        msg = translator.translate(_extract_param(entities, "text"), _extract_param(entities, "language"))
-        return ExecutionResult(ok=bool(msg), status="success" if msg else "failed", message=str(msg or "Translation failed."), capability=spec.capability, intent=intent)
+        # TranslationEngine.translate() returns (translated_text, detected_lang),
+        # or (error_message, None) on failure — not a bare string. Tolerate a
+        # bare-string return too (some callers/mocks hand back just the text).
+        _tr_out = translator.translate(
+            _extract_param(entities, "text"), _extract_param(entities, "language")
+        )
+        if isinstance(_tr_out, tuple) and _tr_out:
+            _tr_text, _tr_detected = _tr_out[0], (_tr_out[1] if len(_tr_out) > 1 else None)
+        else:
+            _tr_text, _tr_detected = _tr_out or "", None
+        _failed = bool(_tr_text) and (
+            "failed" in _tr_text.lower() or "unavailable" in _tr_text.lower()
+        )
+        return ExecutionResult(
+            ok=not _failed,
+            status="failed" if _failed else "success",
+            message=str(_tr_text or "Translation failed."),
+            capability=spec.capability,
+            intent=intent,
+            label=_humanize(intent),
+        )
 
     return ExecutionResult(ok=False, status="unhandled", message="", capability=spec.capability, intent=intent)

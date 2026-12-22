@@ -113,10 +113,62 @@ _WINDOW_TARGET_RE = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore)\s+(.+)$")
 _KEYS_RE = re.compile(r"^(type|write)\s+(.+)$")
 _SEQ_KEYS_RE = re.compile(r"^(?:press|hit)\s+(enter|escape|esc|space|tab|backspace|delete)$")
 _SCROLL_RE = re.compile(r"^scroll\s+(up|down)$")
+# Private connected-account lookups. These claim the request BEFORE generic
+# search/file branches: "find Raj's email address in my contacts" is a Google
+# Contacts request and must NEVER fall through to public web search or to a
+# local file/app handler.
+_CONTACTS_RE = re.compile(
+    r"^(?:find|search|look\s*up|look\s+up|check|get|show)\s+"
+    r"(?:.+?)\s+(?:email|e-?mail|phone|number|contact)\s+(?:address|id)?\s*"
+    r"(?:in|from|on|of)\s+(?:my\s+|the\s+)?(?:google\s+)?(?:contacts|address\s*book)\b"
+    r"|^(?:check|search|look\s*up|look\s+up|find)\s+(?:my\s+|the\s+)?(?:google\s+)?contacts\b"
+    # "find Raj's phone number" / "find priya's number": a bare possessive
+    # person name plus a contact attribute is a contacts lookup, never a web
+    # search (public search cannot see a private address book anyway).
+    r"|^(?:find|search|look\s*up|look\s+up|check|get|show)\s+[a-z]+(?:'s|s\b)\s+"
+    r"(?:email|e-?mail|phone|number|contact)\s*(?:address|id)?\b"
+)
+_CONTACTS_NAME_RE = re.compile(
+    r"^(?:find|search|look\s*up|look\s+up|check|get|show)\s+(.+?)\s+"
+    r"(?:'s|s\b|'s\b)?\s*(?:email|e-?mail|phone|number)\s*(?:address|id)?\b",
+    re.I,
+)
+_DRIVE_RE = re.compile(
+    r"^(?:find|search|look\s*for|check|show|get)\s+(?:me\s+)?(?:an?\s+|the\s+|my\s+)?(.+?)"
+    r"\s+(?:in|on|from)\s+(?:my\s+|the\s+)?(?:google\s+)?drive\b"
+    r"|^(?:google\s+)?drive\s+(?:search|find|show)\s+(.+)$"
+)
+# Local system diagnostics: "check my computer's health", "look up my PC health".
+# Deliberately loose: a health/status request about this machine must never be
+# answered with public web search.
+_LOCAL_HEALTH_RE = re.compile(
+    r"\b(?:system|computer|pc|machine|laptop|device)\b[\s\S]*"
+    r"\b(?:health|status|diagnostics?|performance)\b"
+    r"|\b(?:health|status|diagnostics?|performance)\b[\s\S]*"
+    r"\b(?:system|computer|pc|machine|laptop|device)\b"
+)
+# "open Google and search for FastAPI tutorials": a browser search workflow,
+# never a local app or file named after the whole phrase.
+_WEB_SEARCH_RE = re.compile(
+    r"^(?:open|go\s+to|launch)\s+(google|bing|duckduckgo)\b[\s,]*"
+    r"(?:please\s+)?(?:and\s+|then\s+|,?\s*)?"
+    r"(?:search\s*(?:for\s*|on\s*)?|look\s*up\s+)?(.+)$"
+)
+# Bare local metrics: "cpu usage" alone never reaches the AI router.
+_LOCAL_METRICS_RE = re.compile(
+    r"^(?:(?:check|show|get|report)\s+)?"
+    r"(?:my\s+|the\s+)?(?:cpu|ram|memory|disk|storage|battery)\s*"
+    r"(?:usage|load|status|level|percent(?:age)?)?\s*$",
+    re.I,
+)
+
 # Local file lookup: "find my file report.pdf" is NOT a web search.
+# Requires an explicit file/folder/document noun: "find X on my Drive" and
+# "find X's email in my contacts" are private-account lookups claimed above.
 _FIND_FILE_RE = re.compile(
     r"^(?:find|search|locate|look\s+for)\s+(?:my\s+|the\s+|a\s+)?"
-    r"(?:file|files|folder|document|documents)\s+(?:for\s+)?(.+)$"
+    r"(?:file|files|folder|directory|document|documents)\b"
+    r"(?:\s+for\s+|\s+named?\s+|\s+called\s+)?(.+)$"
 )
 
 # "search youtube for lofi" / "search on youtube" / "search crex" style
@@ -200,6 +252,16 @@ def classify_command(text: str) -> Optional[Dict]:
         {"type": "command", "intent": ..., "entities": {...}, "confidence": n}
     """
     low = normalize_request(text)
+
+    # Bare local metrics ("cpu usage") carry no verb, so the imperative gate
+    # below would skip them: claim them explicitly before that gate.
+    if _LOCAL_METRICS_RE.match(low):
+        from cognition.capability_registry import extract_metrics_from_text
+        _metrics = extract_metrics_from_text(low)
+        if _metrics:
+            return {"type": "command", "intent": "get_system_info",
+                    "entities": {"info_type": ", ".join(_metrics)}, "confidence": 82}
+
     if not _looks_like_command(low):
         return None
 
@@ -263,6 +325,60 @@ def classify_command(text: str) -> Optional[Dict]:
                 "entities": {"text": m.group(1).strip(), "target_language": m.group(2).strip()},
                 "confidence": 80}
 
+    # ── Private connected-account lookups ─────────────────────────────────
+    # These claim the request BEFORE generic search/file branches: a private
+    # lookup must never be answered with public web search.
+    m = _CONTACTS_RE.match(low)
+    if m:
+        q = ""
+        mm = _CONTACTS_NAME_RE.match(low)
+        if mm:
+            q = mm.group(1).strip()
+            # Possessive "'s" / "s" is the person marker, not part of the name.
+            q = re.sub(r"(?:'s|(?<=[a-z])s)$", "", q).strip()
+        else:
+            # "find contact priya" / "search contacts for raj": strip the
+            # leading contact noun so the name itself becomes the query.
+            q = re.sub(r"^(?:find|search|look\s*up|look\s+up|check|get|show)\s+"
+                       r"(?:my\s+|the\s+)?(?:google\s+)?(?:contacts?|address\s*book)"
+                       r"(?:\s+(?:for|named?|called)\s+)?", "", low).strip()
+        # "check my contacts" alone has no query: let the capability ask.
+        return {"type": "command", "intent": "search_contacts",
+                "entities": {"query": q}, "confidence": 85}
+
+    m = _DRIVE_RE.match(low)
+    if m:
+        q = (m.group(1) or m.group(2) or "").strip()
+        return {"type": "command", "intent": "find_drive_file",
+                "entities": {"query": q}, "confidence": 85}
+
+    # ── Local system diagnostics ───────────────────────────────────────────
+    if _LOCAL_HEALTH_RE.search(low):
+        return {"type": "command", "intent": "system_health",
+                "entities": {}, "confidence": 82}
+
+    # ── Local system metrics ───────────────────────────────────────────────
+    from cognition.capability_registry import extract_metrics_from_text
+    _metrics = extract_metrics_from_text(low)
+    if _metrics and ("cpu" in low or "ram" in low or "memory" in low
+                     or "disk" in low or "storage" in low or "battery" in low):
+        return {"type": "command", "intent": "get_system_info",
+                "entities": {"info_type": ", ".join(_metrics)}, "confidence": 82}
+
+    # ── Browser search workflow ────────────────────────────────────────────
+    # "open Google and search for FastAPI tutorials" is a browser request,
+    # never a local app or file named after the whole phrase.
+    m = _WEB_SEARCH_RE.match(low)
+    if m:
+        query = m.group(2).strip().rstrip("?.!")
+        if query:
+            from urllib.parse import quote_plus
+            return {"type": "command", "intent": "open_url",
+                    "entities": {
+                        "url": f"https://www.google.com/search?q={quote_plus(query)}",
+                        "browser": m.group(1),
+                    }, "confidence": 85}
+
     # ── Messaging ──────────────────────────────────────────────────────────
     # "close whatsapp" / "open whatsapp" are app-management commands, not
     # sends: the bare keyword must never claim them before the close/open
@@ -272,24 +388,27 @@ def classify_command(text: str) -> Optional[Dict]:
                 "entities": {}, "confidence": 70}
 
     # ── Google Workspace ───────────────────────────────────────────────────
-    for pattern, intent in _GOOGLE_PATTERNS:
-        if pattern.search(low):
-            if intent == "read_email":
-                if re.search(r"\b(draft|compose|write|prepare)\b", low):
-                    return {"type": "command", "intent": "draft_email",
-                            "entities": {}, "confidence": 75}
-                if re.search(r"\b(send|reply)\b", low):
-                    return {"type": "command", "intent": "send_message",
-                            "entities": {}, "confidence": 70}
-                if re.search(r"\b(read|check|show|list|open|any)\b", low):
-                    return {"type": "command", "intent": "read_email",
-                            "entities": {}, "confidence": 75}
-            if intent == "schedule_event":
-                return {"type": "command", "intent": "schedule_event",
-                        "entities": {"summary": text}, "confidence": 72}
-            if intent == "add_task" and re.search(r"\b(add|create|set|remind)\b", low):
-                return {"type": "command", "intent": "add_task",
-                        "entities": {"title": text}, "confidence": 72}
+    # "find raj's email in my contacts" is already claimed above; the generic
+    # email pattern must not steal it or any other private-lookup phrasing.
+    if _CONTACTS_RE.match(low) is None and _CONTACTS_NAME_RE.match(low) is None:
+        for pattern, intent in _GOOGLE_PATTERNS:
+            if pattern.search(low):
+                if intent == "read_email":
+                    if re.search(r"\b(draft|compose|write|prepare)\b", low):
+                        return {"type": "command", "intent": "draft_email",
+                                "entities": {}, "confidence": 75}
+                    if re.search(r"\b(send|reply)\b", low):
+                        return {"type": "command", "intent": "send_message",
+                                "entities": {}, "confidence": 70}
+                    if re.search(r"\b(read|check|show|list|open|any)\b", low):
+                        return {"type": "command", "intent": "read_email",
+                                "entities": {}, "confidence": 75}
+                if intent == "schedule_event":
+                    return {"type": "command", "intent": "schedule_event",
+                            "entities": {"summary": text}, "confidence": 72}
+                if intent == "add_task" and re.search(r"\b(add|create|set|remind)\b", low):
+                    return {"type": "command", "intent": "add_task",
+                            "entities": {"title": text}, "confidence": 72}
 
     # ── Browser tabs ──────────────────────────────────────────────────────
     if _TAB_RE.match(low):
@@ -447,6 +566,9 @@ EXECUTABLE_INTENTS = frozenset({
     "browser_tab", "window_manage", "type_text", "press_key", "scroll",
     "find_file",
     "read_email", "draft_email", "schedule_event", "add_task",
+    # Capabilities the universal registry executes (cognition/capability_registry.py).
+    "list_tasks", "list_calendar", "search_contacts", "find_drive_file",
+    "youtube_channel", "system_health", "list_scheduled",
 })
 
 

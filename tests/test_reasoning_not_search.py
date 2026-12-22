@@ -205,7 +205,7 @@ def _run_handle_command(command, router_output, chat_answer="AI reasoning answer
         patch.object(jarvis.ChatManager, "generate_ai_response", staticmethod(fake_chat)),
         patch.object(jarvis.SearchManager, "answer_with_realtime", staticmethod(fake_realtime)),
         patch.object(QueryAutomation, "execute_automation", staticmethod(fake_exec)),
-        patch.object(jarvis.IntentRouter, "route", staticmethod(lambda t: router_output)),
+        patch.object(jarvis.IntentRouter, "route", staticmethod(lambda t, context=None: router_output)),
     ):
         engine.handle_command(command)
     return obs

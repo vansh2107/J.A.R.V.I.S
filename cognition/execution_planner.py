@@ -42,9 +42,17 @@ class ExecutionStep:
     entities: Dict[str, Any] = field(default_factory=dict)
     depends_on: Tuple[str, ...] = ()
     input_bindings: Dict[str, str] = field(default_factory=dict)
-    stop_on_failure: bool = True
+    # Independent steps (no depends_on, no bindings) never stop the plan: a
+    # failing weather fetch must not cancel an unrelated scheduler listing.
+    # Dependent steps keep the default and halt when their prerequisite fails.
+    stop_on_failure: bool = False  # informational; orchestrator uses is_dependent()
     requires_confirmation: bool = False
     confidence: int = 90
+
+    def is_dependent(self) -> bool:
+        """True when this step needs an earlier step's output, so it halts
+        when its prerequisite fails; independent steps never halt the plan."""
+        return bool(self.depends_on) or bool(self.input_bindings)
 
 
 @dataclass
@@ -66,11 +74,34 @@ class PlanResult:
 
 
 def is_multi_step_candidate(text: str) -> bool:
-    """Fast heuristic check so single-step commands never pay planner overhead."""
+    """Check if text describes multiple independent operations.
+
+    Triggers on any sentence with a clear connector (plus at least one
+    recognisable operation), OR on sentences that name two or more distinct
+    operations even without a connecting word.
+
+    Plain conversational sentences that merely join topics with "and"
+    ("explain quantum mechanics, relativity, and thermodynamics") do not
+    count as multi-step execution: they describe one informational question.
+    """
     s = (text or "").strip()
-    if len(s.split()) < 4:
+    if len(s.split()) < 3:
         return False
-    return bool(_CONNECTOR_RE.search(s))
+    # Count recognisable operation nouns; the >= 2 branch fires regardless of
+    # connector, since two operations in one sentence are explicitly multi-step.
+    _ops = (
+        r"\b(tasks?|emails?|calendar|weather|temperature|cpu|ram|disk|"
+        r"battery|contacts?|drive|schedule|reminder|files?|music|song)\b"
+    )
+    ops = re.findall(_ops, s, re.I)
+    if len(ops) >= 2:
+        return True
+    # Connector present but fewer than two ops: only treat as multi-step when
+    # at least one genuine operation noun is actually named. This keeps
+    # chat-only sentences ("...and tell me a joke") out of the planner.
+    if ops and _CONNECTOR_RE.search(s):
+        return True
+    return False
 
 
 def resolve_bindings(
@@ -132,21 +163,18 @@ class ExecutionOrchestrator:
         results: List[Tuple[str, ExecutionResult]] = []
         any_succeeded = False
         any_failed = False
+        needs_info: Optional[ExecutionResult] = None
 
         for step in plan.steps:
-            # 1. Check prerequisites
+            # 1. Check prerequisites. A missing prerequisite of an INDEPENDENT
+            #    step (no depends_on declared) never halts the plan.
             failed_deps = [d for d in step.depends_on if d not in completed or not completed[d].ok]
             if failed_deps:
-                res = ExecutionResult(
-                    ok=False,
-                    status="failed",
-                    message=f"Skipped '{step.intent}': prerequisite(s) {', '.join(failed_deps)} did not succeed.",
-                    intent=step.intent,
-                    data={"skipped_due_to": failed_deps},
-                )
-                results.append((step.id, res))
                 any_failed = True
-                if step.stop_on_failure:
+                if step.is_dependent():
+                    # A prerequisite failed: halt the plan without recording a
+                    # phantom entry for a step that never ran. The failed
+                    # prerequisite's own result is already in step_results.
                     break
                 continue
 
@@ -158,14 +186,17 @@ class ExecutionOrchestrator:
                     status="unsupported",
                     message=f"Capability '{step.intent}' is not registered for multi-step execution.",
                     intent=step.intent,
+                    label=_label_for(step.intent),
                 )
                 results.append((step.id, res))
                 any_failed = True
-                if step.stop_on_failure:
+                if step.is_dependent():
                     break
                 continue
 
-            # 3. Confirmation gate (never bypass privileged/destructive confirmation)
+            # 3. Confirmation gate (never bypass privileged/destructive
+            #    confirmation). Earlier successful steps are preserved in the
+            #    report; the pending step is what needs the user's approval.
             needs_confirm = step.requires_confirmation or spec.requires_confirmation
             if needs_confirm and step.id not in approved:
                 res = ExecutionResult(
@@ -175,14 +206,11 @@ class ExecutionOrchestrator:
                     capability=spec.capability,
                     intent=step.intent,
                     data={"step_id": step.id},
+                    label=_label_for(step.intent),
                 )
                 results.append((step.id, res))
-                return PlanResult(
-                    ok=False,
-                    status="pending",
-                    message=res.message,
-                    step_results=results,
-                )
+                any_failed = True
+                break
 
             # 4. Resolve data bindings from earlier outputs
             resolved_entities, unresolved = resolve_bindings(
@@ -196,10 +224,14 @@ class ExecutionOrchestrator:
                     capability=spec.capability,
                     intent=step.intent,
                     data={"missing": unresolved},
+                    label=_label_for(step.intent),
                 )
                 results.append((step.id, res))
                 any_failed = True
-                if step.stop_on_failure:
+                needs_info = res
+                # Keep executing independent steps: one missing parameter must
+                # not cancel unrelated operations.
+                if step.is_dependent():
                     break
                 continue
 
@@ -218,7 +250,10 @@ class ExecutionOrchestrator:
                     message=f"Step '{step.intent}' was not handled.",
                     capability=spec.capability,
                     intent=step.intent,
+                    label=_label_for(step.intent),
                 )
+            if not out.label:
+                out.label = _label_for(step.intent)
 
             results.append((step.id, out))
             completed[step.id] = out
@@ -227,22 +262,41 @@ class ExecutionOrchestrator:
                 any_succeeded = True
             else:
                 any_failed = True
-                if out.status == "needs_info":
-                    return PlanResult(
-                        ok=False,
-                        status="needs_info",
-                        message=out.message,
-                        step_results=results,
-                    )
-                if step.stop_on_failure:
+                if out.status == "needs_info" and needs_info is None:
+                    needs_info = out
+                # Independent steps keep running; only a declared
+                # stop_on_failure step halts the remaining plan.
+                if step.is_dependent():
                     break
 
-        summary = "\n".join(f"- {sid}: {r.message}" for sid, r in results)
+        summary = _format_report(results)
+        if needs_info is not None and not any_succeeded:
+            return PlanResult(ok=False, status="needs_info",
+                              message=summary, step_results=results)
         if any_succeeded and not any_failed:
             return PlanResult(ok=True, status="success", message=summary, step_results=results)
         if any_succeeded and any_failed:
             return PlanResult(ok=False, status="partial", message=summary, step_results=results)
+        if any(r.status == "pending" for _, r in results):
+            return PlanResult(ok=False, status="pending", message=summary, step_results=results)
         return PlanResult(ok=False, status="failed", message=summary, step_results=results)
+
+
+def _label_for(intent: str) -> str:
+    return (intent or "operation").replace("_", " ").capitalize()
+
+
+def _format_report(results: List[Tuple[str, ExecutionResult]]) -> str:
+    """One line per requested operation: every step is represented, failed
+    steps included. Nothing is silently dropped from the final response."""
+    lines: List[str] = []
+    for sid, r in results:
+        label = r.label or sid
+        msg = (r.message or "").strip()
+        if not msg:
+            msg = r.status
+        lines.append(f"{label}: {msg}")
+    return "\n".join(lines)
 
 
 def plan_multi_step(
@@ -250,11 +304,30 @@ def plan_multi_step(
     *,
     llm_fn: Optional[Callable[..., Optional[Dict[str, Any]]]] = None,
     timeout: float = 15.0,
+    history: Optional[List[Dict[str, str]]] = None,
+    assistant_only: Optional[List[str]] = None,
+    memory_summary: str = "",
+    task: str = "",
 ) -> Optional[ExecutionPlan]:
     """Use the existing AI provider to turn a multi-step NL request into an ``ExecutionPlan``.
 
     Returns ``None`` when the input is single-step (<2 steps), invalid JSON, or
     when the provider is unavailable so normal single-step routing continues.
+
+    ``history`` (ordered ``{"user": ..., "jarvis": ...}`` turns) lets the
+    planner reuse values already established in conversation — a location the
+    user just gave, for instance — instead of re-asking or dropping a step.
+
+    ``assistant_only`` (JARVIS-initiated lines with no user turn) and
+    ``memory_summary`` are the two other context axes jarvis.py already builds
+    via ``_build_ai_context()``; passing all three keeps the planner as
+    context-aware as the chat layer instead of silently dropping memory and
+    proactive lines.
+
+    ``task`` is the canonical label of the pending follow-up question JARVIS
+    asked the user — "what task should I add?" — so anaphoric references
+    ("the task", "it", "that") in the reply resolve against that question
+    rather than being treated as a fresh command.
     """
     if not is_multi_step_candidate(text):
         return None
@@ -268,8 +341,32 @@ def plan_multi_step(
         "Return ONLY valid JSON: {\"steps\": [{\"id\": \"s1\", \"intent\": \"...\", "
         "\"entities\": {}, \"depends_on\": [], \"input_bindings\": {}}]}\n"
         "Use ONLY these intents:\n" + catalog_desc + "\n"
-        "If the request is only a single action or pure chat, return {\"steps\": []}."
+        "Rules:\n"
+        "- Independent operations get \"depends_on\": [] and no input_bindings; "
+        "a failing independent step must not cancel the others.\n"
+        "- Only use \"depends_on\"/\"input_bindings\" when a step genuinely needs "
+        "an earlier step's output.\n"
+        "- Reuse values already given in the conversation (location, names, queries); "
+        "never invent parameter values, and leave a parameter out rather than guessing.\n"
+        "- If the request is only a single action or pure chat, return {\"steps\": []}."
     )
+    messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    if memory_summary:
+        messages.append({"role": "system", "content": f"User context: {memory_summary}."})
+    if task:
+        messages.append({"role": "system", "content": f"Pending follow-up task from your last question: {task}."})
+    for turn in (history or [])[-3:]:
+        u = (turn.get("user") or "").strip()
+        j = (turn.get("jarvis") or "").strip()
+        if u:
+            messages.append({"role": "user", "content": u})
+        if j:
+            messages.append({"role": "assistant", "content": j})
+    for line in (assistant_only or [])[-3:]:
+        if line:
+            messages.append({"role": "assistant", "content": line})
+    messages.append({"role": "user", "content": text})
+
     call_llm = llm_fn
     if call_llm is None:
         from core.ai_providers import chat_completion
@@ -278,10 +375,7 @@ def plan_multi_step(
 
     try:
         res_json = call_llm(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text},
-            ],
+            messages=messages,
             temperature=0,
             timeout=timeout,
         )
