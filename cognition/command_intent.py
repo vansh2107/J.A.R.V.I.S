@@ -154,6 +154,34 @@ _WEB_SEARCH_RE = re.compile(
     r"(?:please\s+)?(?:and\s+|then\s+|,?\s*)?"
     r"(?:search\s*(?:for\s*|on\s*)?|look\s*up\s+)?(.+)$"
 )
+# Weather: "what's the weather in Mumbai", "check the weather in Delhi".
+# The location may be absent; the capability then asks instead of guessing.
+_WEATHER_RE = re.compile(
+    r"^(?:what(?:'s|\s+is)|check|get|show|tell\s+me|whats|how(?:'s|\s+is))?\s*"
+    r"(?:the\s+)?(?:weather|forecast|temperature)\b"
+    r"(?:\s+like)?\s*"
+    r"(?:(?:in|at|for)\s+(.*?))?"
+    r"(?:\s+(?:today|tonight|tomorrow|now|outside|this\s+week))?"
+    r"\s*$",
+    re.I,
+)
+_WEATHER_PLACE_STOP = re.compile(
+    r"\b(?:today|tonight|tomorrow|this\s+week|right\s+now|outside)\b", re.I
+)
+# Nearby places: "good places to visit near me", "best cafes around me".
+_NEARBY_PLACES_RE = re.compile(
+    r"\b(?:good|best|nice|great)\s+(?:places?|spots?|caf(?:e|es|Ã©s|Ã©|s)?|restaurants?|"
+    r"parks?|malls?|things)\s+(?:to|around|near|in)\b.*\b(?:me|my\s+area|here)\b"
+    r"|\bnear(?:by)?\s+me\b",
+    re.I,
+)
+# Calendar add: "add an event to my calendar at 5pm", "set it into my calendar".
+_ADD_EVENT_RE = re.compile(
+    r"^(?:add|put|set|create|book)\s+(?:(?:it|this|that|the|an?\s+)?(?:event|meeting|appointment|[a-z]+)\s+)*"
+    r"(?:into|to|on)\s+(?:my\s+|the\s+)?(?:calendar|schedule)\b",
+    re.I,
+)
+
 # Bare local metrics: "cpu usage" alone never reaches the AI router.
 _LOCAL_METRICS_RE = re.compile(
     r"^(?:(?:check|show|get|report)\s+)?"
@@ -262,8 +290,42 @@ def classify_command(text: str) -> Optional[Dict]:
             return {"type": "command", "intent": "get_system_info",
                     "entities": {"info_type": ", ".join(_metrics)}, "confidence": 82}
 
+    # Weather questions ("what's the weather today") are commands even though
+    # they start with a question word: claim them before the imperative gate.
+    m = _WEATHER_RE.match(low)
+    if m:
+        place = (m.group(1) or "").strip(" ,.")
+        place = re.sub(r"^(?:in|at|for)\s+", "", place, flags=re.I)
+        place = _WEATHER_PLACE_STOP.sub("", place).strip(" ,.")
+        return {"type": "command", "intent": "get_weather",
+                "entities": {"location": place}, "confidence": 85}
+
+    # Nearby places ("best cafes near me") have no imperative verb: claim
+    # them before the gate too, as a Google Maps search.
+    if _NEARBY_PLACES_RE.search(low):
+        from urllib.parse import quote_plus
+
+        return {"type": "command", "intent": "open_url",
+                "entities": {"url": "https://www.google.com/maps/search/"
+                                     + quote_plus("good places near me")},
+                "confidence": 85}
+
     if not _looks_like_command(low):
         return None
+
+    # ── Calendar add ───────────────────────────────────────────────────────
+    m = _ADD_EVENT_RE.match(low)
+    if m:
+        from utilities.nl_datetime import strip_when
+
+        title = strip_when(low)
+        # Drop the leading verb and the "to/on my calendar" tail, leaving the
+        # event title itself ("add a dentist appointment to my calendar").
+        title = re.sub(r"^(?:add|put|set|create|book)\s+(?:a\s+|an\s+)?", "", title).strip(" ,.-")
+        title = re.sub(r"\s*(?:into|to|on)\s+(?:my\s+|the\s+)?(?:calendar|schedule)\b.*$", "", title).strip(" ,.-")
+        title = re.sub(r"^(?:it\s+)?(?:this|that|the)?\s*", "", title).strip(" ,.-")
+        return {"type": "command", "intent": "add_event",
+                "entities": {"summary": title or "Event", "when": low}, "confidence": 82}
 
     # ── Media playback ─────────────────────────────────────────────────────
     m = _MEDIA_RE.match(low)
@@ -404,8 +466,12 @@ def classify_command(text: str) -> Optional[Dict]:
                         return {"type": "command", "intent": "read_email",
                                 "entities": {}, "confidence": 75}
                 if intent == "schedule_event":
-                    return {"type": "command", "intent": "schedule_event",
-                            "entities": {"summary": text}, "confidence": 72}
+                    # "add ... to my calendar" is add_event, not schedule_event.
+                    if _ADD_EVENT_RE.match(low):
+                        pass  # fall through to the add_event branch below
+                    else:
+                        return {"type": "command", "intent": "schedule_event",
+                                "entities": {"summary": text}, "confidence": 72}
                 if intent == "add_task" and re.search(r"\b(add|create|set|remind)\b", low):
                     return {"type": "command", "intent": "add_task",
                             "entities": {"title": text}, "confidence": 72}
@@ -568,7 +634,7 @@ EXECUTABLE_INTENTS = frozenset({
     "read_email", "draft_email", "schedule_event", "add_task",
     # Capabilities the universal registry executes (cognition/capability_registry.py).
     "list_tasks", "list_calendar", "search_contacts", "find_drive_file",
-    "youtube_channel", "system_health", "list_scheduled",
+    "youtube_channel", "system_health", "list_scheduled", "add_event",
 })
 
 

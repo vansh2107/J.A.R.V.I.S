@@ -52,6 +52,24 @@ class ExecutionResult:
     label: str = ""
 
 
+def _open_url_sandboxed(url: str) -> Tuple[bool, str]:
+    """Open a URL through the SecureExecutionSandbox (never a bare launch).
+
+    The sandbox validates the URL policy (scheme, hostname, shell metachars)
+    before SystemActions.open_url is reached, so a URL the model invented can
+    never escape the browser-launch rules.
+    """
+    try:
+        from core.sandbox import SecureExecutionSandbox
+
+        if not SecureExecutionSandbox.execute_action("open_url", {"url": url}):
+            return False, f"I couldn't open that link, Boss."
+        return True, f"Opened {url}, Boss."
+    except Exception as exc:
+        log.error("Sandboxed URL open failed: %s", exc)
+        return False, f"I couldn't open that link, Boss."
+
+
 def _humanize(intent: str) -> str:
     """Default human-readable label for one operation ("get_weather" → "Weather")."""
     return (intent or "operation").replace("_", " ").capitalize()
@@ -104,6 +122,16 @@ CAPABILITY_CATALOG: Tuple[CapabilitySpec, ...] = (
         intent="youtube_channel",
         capability="google_youtube",
         description="Fetch statistics for the user's YouTube channel.",
+    ),
+    CapabilitySpec(
+        intent="add_event",
+        capability="google_calendar",
+        description="Create a Google Calendar event. start/end are ISO 8601 local "
+                    "times (e.g. 2026-12-23T17:00:00); a bare natural time such as "
+                    "\'5pm\' is accepted and resolved deterministically.",
+        required_params=("summary",),
+        optional_params=("start", "end"),
+        missing_param_prompt="What should I add to your calendar, Boss?",
     ),
     # System / Info / Execution
     CapabilitySpec(
@@ -172,6 +200,8 @@ _PARAM_ALIASES: Dict[str, Tuple[str, ...]] = {
     "language": ("target_language", "lang"),
     "location": ("city", "place"),
     "info_type": ("metric", "metrics", "info"),
+    "summary": ("title", "event_title", "event"),
+    "start": ("event_time", "when", "time"),
 }
 
 
@@ -432,7 +462,7 @@ def _execute_builtin(
     intent = spec.intent
 
     # Google Workspace
-    if intent in ("list_tasks", "add_task", "read_email", "list_calendar", "search_contacts", "find_drive_file", "youtube_channel"):
+    if intent in ("list_tasks", "add_task", "read_email", "list_calendar", "search_contacts", "find_drive_file", "youtube_channel", "add_event"):
         if google_services is None:
             from integrations.google.service import google_services as _default_gs
             google_services = _default_gs
@@ -458,6 +488,28 @@ def _execute_builtin(
             msg = google_services.search_contacts(_extract_param(entities, "query"))
         elif intent == "find_drive_file":
             msg = google_services.find_drive_file(_extract_param(entities, "query"))
+        elif intent == "add_event":
+            from utilities.nl_datetime import parse_when, parse_duration, to_iso_local
+
+            summary = _extract_param(entities, "summary")
+            start_dt = parse_when(_extract_param(entities, "start") or _extract_param(entities, "when"))
+            if start_dt is None:
+                return ExecutionResult(
+                    ok=False,
+                    status="needs_info",
+                    message="When should I add it to your calendar, Boss? For example: \'today at 5 pm\'.",
+                    capability=spec.capability,
+                    intent=intent,
+                    data={"missing": ["start"]},
+                    label=_humanize(intent),
+                )
+            duration = parse_duration(
+                _extract_param(entities, "end") or "", default=__import__("datetime").timedelta(hours=1)
+            )
+            end_dt = start_dt + duration
+            msg = google_services.add_event(
+                summary, to_iso_local(start_dt), to_iso_local(end_dt)
+            )
         else:
             msg = google_services.youtube_channel()
 
@@ -471,8 +523,8 @@ def _execute_builtin(
             label=_humanize(intent),
         )
 
-    # Weather / System Info / File Search
-    if intent in ("get_weather", "get_system_info", "find_file"):
+    # Weather / System Info / File Search / Browser
+    if intent in ("get_weather", "get_system_info", "find_file", "open_url"):
         if system_actions is None:
             from execution.system_actions import SystemActions as _default_sa
             system_actions = _default_sa
@@ -490,13 +542,8 @@ def _execute_builtin(
                     data={"missing": ["location"]},
                     label=_humanize(intent),
                 )
-            # Route through core/weather_integration (wttr.in with AI fallback)
-            try:
-                from core.weather_integration import get_weather_info as _weather_get
-                msg = str(_weather_get(loc))
-            except Exception as exc:
-                log.error(f"Weather integration failed: {exc}")
-                msg = f"Sorry, I couldn't fetch the weather for {loc}, Boss."
+            # Use the injected system_actions (MCP tool), never fabricate a city.
+            msg = str(system_actions.get_weather_info(loc))
             failed = _looks_like_service_failure(msg) or "couldn't fetch" in msg.lower()
             return ExecutionResult(
                 ok=not failed,
@@ -538,6 +585,28 @@ def _execute_builtin(
                 capability=spec.capability,
                 intent=intent,
                 data={"metrics": dict(zip(metrics, lines)), "unavailable": fails},
+                label=_humanize(intent),
+            )
+
+        if intent == "open_url":
+            url = _extract_param(entities, "url")
+            if not url:
+                return ExecutionResult(
+                    ok=False,
+                    status="needs_info",
+                    message="Which website or search should I open, Boss?",
+                    capability=spec.capability,
+                    intent=intent,
+                    data={"missing": ["url"]},
+                    label=_humanize(intent),
+                )
+            ok, msg = _open_url_sandboxed(url)
+            return ExecutionResult(
+                ok=ok,
+                status="success" if ok else "failed",
+                message=str(msg),
+                capability=spec.capability,
+                intent=intent,
                 label=_humanize(intent),
             )
 

@@ -14,20 +14,6 @@ class IntentRouter:
     XAI_ENDPOINT = "https://api.x.ai/v1/chat/completions"
     
     @staticmethod
-    def _get_ai_config():
-        """# NEW: Auto-detects if using Grok (xAI) or Groq based on key prefix."""
-        api_key = os.getenv("XAI_API_KEY")
-        if not api_key:
-            return None, None, None
-            
-        if api_key.startswith("gsk_"):
-            # It's a Groq key
-            return api_key, "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"
-        else:
-            # Assume it's a Grok (xAI) key
-            return api_key, "https://api.x.ai/v1/chat/completions", "grok-beta"
-
-    @staticmethod
     def _ollama_fallback(text: str, is_intent: bool = True, output: Optional[Any] = None):
         """# NEW: Fallback to local Ollama if Groq/Grok limits reached."""
         try:

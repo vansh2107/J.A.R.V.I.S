@@ -19,7 +19,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import itertools
 from utilities.colors import Colors
 from modules.action_context import action_ctx, ActionType, PendingAction
-from cognition.intent_router import IntentRouter
+
 import random
 
 class SuggestionEngine:
@@ -110,23 +110,18 @@ class SuggestionEngine:
 
     @staticmethod
     def call_llm(prompt: str) -> str:
-        api_key, endpoint, model = IntentRouter._get_ai_config()
-        if not api_key:
-            return ""
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
-        payload = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.7,
-            "max_tokens": 50
-        }
+        """Short suggestion via the shared multi-provider rotation."""
+        from core.ai_providers import chat_completion
+
         try:
-            res = requests.post(endpoint, headers=headers, json=payload, timeout=5)
-            if res.status_code == 200:
-                return res.json()["choices"][0]["message"]["content"].strip()
+            res = chat_completion(
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.7,
+                max_tokens=50,
+                timeout=8.0,
+            )
+            if res is not None:
+                return res["choices"][0]["message"]["content"].strip()
         except Exception:
             pass
         return ""
