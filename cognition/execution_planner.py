@@ -25,6 +25,7 @@ from cognition.capability_registry import (
     ExecutionResult,
     _extract_param,
     dispatch_semantic_intent,
+    extract_metrics_from_text,
     get_spec,
 )
 
@@ -91,21 +92,55 @@ _PRONOUN_COMMAND_RE = re.compile(
     r"(?:it|that|this|them|those|these)\b",
     re.I,
 )
+# A clause that refers back to an earlier clause ("add a task for it") needs
+# step-output binding, which only the LLM planner can infer.
+_ANAPHORA_RE = re.compile(r"\b(?:it|its|that|this|them|those|these)\b", re.I)
+_METRIC_QUESTION_CUE_RE = re.compile(
+    r"\b(?:percent(?:age)?|level|usage|status|left|remaining|load|used|using|"
+    r"current(?:ly)?|how\s+much|how\s+many|my)\b",
+    re.I,
+)
+_METRIC_ONLY_OPS = {"cpu", "ram", "disk", "battery"}
+
+
+def _distinct_ops(text: str) -> set:
+    """Normalised operation nouns named in one clause."""
+    ops = set()
+    for match in re.findall(_OPS_PATTERN, text, re.I):
+        word = match.lower()
+        if word.endswith("s") and word[:-1] in {"task", "email", "contact", "file", "song", "reminder"}:
+            word = word[:-1]
+        ops.add(word)
+    return ops
+
+
+def _clause_has_multiple_non_metric_ops(clause: str) -> bool:
+    """True when one clause bundles several different capabilities.
+
+    "check calendar, emails, tasks and weather" must reach the LLM planner:
+    the deterministic classifier would claim only one of them and drop the
+    rest. Multiple local metrics ("cpu, ram, disk") are one capability.
+    """
+    ops = _distinct_ops(clause)
+    return len(ops) > 1 and bool(ops - _METRIC_ONLY_OPS)
 
 
 def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
-    """Deterministically plan mixed question + command requests.
+    """Deterministically plan requests composed of independent clauses.
 
-    Example: "what is AI and open brave" → [
-        answer_question(query="what is AI"),
-        open_app(app="brave"),
-    ]
+    Examples:
+        "what is AI and open brave" → [
+            answer_question(query="what is AI"),
+            open_app(app="brave"),
+        ]
+        "open brave and tell me battery percentage" → [
+            open_app(app="brave"),
+            get_system_info(info_type="battery"),
+        ]
 
-    Only fires when every clause is classifiable and the request contains at
-    least one informational question and at least one executable command.
-    Pure questions, pure chat, and command-only requests stay on their
-    existing paths (and command-only multi-step requests still use the LLM
-    planner).
+    Fires only when every clause is independently classifiable and at least
+    one clause is an executable command. Pure chat/questions and requests
+    with cross-clause dependencies stay on the LLM planner.
     """
     s = (text or "").strip()
     if len(s.split()) < 3 or not _CONNECTOR_RE.search(s):
@@ -118,10 +153,11 @@ def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
     from cognition.command_intent import classify_command, is_executable
 
     steps: List[ExecutionStep] = []
-    has_info = False
     has_command = False
     for idx, clause in enumerate(clauses, start=1):
-        if _PRONOUN_COMMAND_RE.match(clause):
+        if _PRONOUN_COMMAND_RE.match(clause) or _ANAPHORA_RE.search(clause):
+            return None
+        if _clause_has_multiple_non_metric_ops(clause):
             return None
         classified = classify_command(clause)
         if classified and is_executable(classified):
@@ -145,6 +181,20 @@ def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
             has_command = True
             continue
         if _INFO_OPENER_RE.match(clause):
+            # Local metric questions ("tell me battery percentage", "what is
+            # my CPU usage") are real system_info commands, not chat.
+            metrics = extract_metrics_from_text(clause)
+            if metrics and _METRIC_QUESTION_CUE_RE.search(clause):
+                steps.append(
+                    ExecutionStep(
+                        id=f"s{idx}",
+                        intent="get_system_info",
+                        entities={"info_type": ", ".join(metrics)},
+                        confidence=82,
+                    )
+                )
+                has_command = True
+                continue
             # System/Google operation nouns belong to their real capabilities
             # (handled by the LLM planner below), not to a chat answer.
             if re.search(_OPS_PATTERN, clause, re.I):
@@ -157,11 +207,10 @@ def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
                     confidence=85,
                 )
             )
-            has_info = True
             continue
         return None
 
-    if len(steps) < 2 or not has_info or not has_command:
+    if len(steps) < 2 or not has_command:
         return None
     return ExecutionPlan(raw_request=text, steps=steps)
 

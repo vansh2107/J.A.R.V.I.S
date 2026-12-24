@@ -336,6 +336,60 @@ def test_open_app_dispatch_handles_app_alias() -> None:
     sa.open_app.assert_called_once_with("brave")
 
 
+# ── 9b. Leading-"open" multi-step requests split into every operation ───────
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            "open brave and tell me battery percentage",
+            [("open_app", "brave"), ("get_system_info", "battery")],
+        ),
+        (
+            "open brave and check battery",
+            [("open_app", "brave"), ("get_system_info", "battery")],
+        ),
+        (
+            "open brave and check my CPU usage",
+            [("open_app", "brave"), ("get_system_info", "cpu")],
+        ),
+        (
+            "open brave and what is AI",
+            [("open_app", "brave"), ("answer_question", "what is AI")],
+        ),
+    ],
+)
+def test_leading_open_multi_step_plans_all_operations(text, expected) -> None:
+    from cognition.execution_planner import is_multi_step_candidate, plan_multi_step
+
+    assert is_multi_step_candidate(text) is True
+    plan = plan_multi_step(text, llm_fn=lambda **k: None)
+    assert plan is not None
+    assert len(plan.steps) == len(expected)
+    for step, (intent, detail) in zip(plan.steps, expected):
+        assert step.intent == intent
+        value = step.entities.get("app") or step.entities.get("info_type") or step.entities.get("query")
+        assert value == detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "open brave and tell me battery percentage",
+        "open brave and what is AI",
+        "open brave and check battery",
+    ],
+)
+def test_leading_open_multi_step_never_claimed_as_single_open_app(text) -> None:
+    from cognition.command_intent import classify_command
+
+    result = classify_command(text)
+    if result is not None:
+        assert result.get("intent") != "open_app"
+        assert result.get("intent") != "get_system_info"
+
+
 # ── 10. Sandbox trusts the real (possibly OneDrive) Desktop only ────────────
 
 

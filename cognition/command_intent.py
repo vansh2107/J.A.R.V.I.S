@@ -598,6 +598,12 @@ def classify_command(text: str) -> Optional[Dict]:
     _metrics = extract_metrics_from_text(low)
     if _metrics and ("cpu" in low or "ram" in low or "memory" in low
                      or "disk" in low or "storage" in low or "battery" in low):
+        # A trailing metric mention inside a multi-step request ("open brave
+        # and check battery") must not claim the whole sentence as one
+        # system_info command; the planner splits and runs both operations.
+        if re.match(r"^(?:open|launch|start|close|play|send|type|take|translate)\b", low) \
+                and re.search(r"\b(?:and|then)\b", low):
+            return None
         return {"type": "command", "intent": "get_system_info",
                 "entities": {"info_type": ", ".join(_metrics)}, "confidence": 82}
 
@@ -723,6 +729,13 @@ def classify_command(text: str) -> Optional[Dict]:
     m = _OPEN_RE.match(low)
     if m:
         app = m.group(2).strip()
+        # "open brave and check battery" is a multi-step request, never an app
+        # named after the whole remainder. Decline here so the planner (or AI
+        # router) can split it instead of failing to launch the joined text.
+        if re.search(
+            r"\b(?:and\s+then|after\s+that|then)\b|,\s*and\b|\band\b", app, re.I
+        ):
+            return None
         # "open youtube in brave" names a browser, not an app called
         # "youtube in brave": carry it separately for the sandbox to honour.
         entities = {"app": app}
