@@ -1261,6 +1261,40 @@ class JarvisEngine:
 
         return False
 
+    def _vision_approve(self, action_type: str, params: dict) -> bool:
+        """
+        Approval callback for privileged vision actions (fail-closed).
+
+        Proposes the action through the continuity engine and waits for a
+        spoken/typed yes or no. Returns False on timeout or any error.
+        """
+        try:
+            from core.dialogue_continuity import continuity_engine
+            decision = threading.Event()
+            outcome = {"ok": False}
+
+            def _on_accept(proposal):
+                outcome["ok"] = True
+                decision.set()
+                return True, f"Vision '{action_type}' approved."
+
+            continuity_engine.propose_action(
+                text=f"Allow vision action '{action_type}' with {params}?",
+                intent=f"vision_{action_type}",
+                on_accept=_on_accept,
+            )
+            jarvis_say(
+                f"Vision wants to run '{action_type}' — say yes or no, Boss.",
+                Colors.YELLOW,
+            )
+            if not decision.wait(timeout=60):
+                jarvis_say("Vision action timed out waiting for approval.", Colors.YELLOW)
+                return False
+            return bool(outcome["ok"])
+        except Exception as exc:
+            logging.warning(f"Vision approval flow failed (denying): {exc}")
+            return False
+
     def handle_command(self, command: str):
         """# UPDATED: Intent-First Routing with AI → Confidence Check → Rule Fallback → Execution."""
         # Report command execution to context bus for VERONICA ingestion
@@ -1291,13 +1325,19 @@ class JarvisEngine:
         _VISION_EXACT    = ("vision",)
 
         if cmd_lower in _VISION_EXACT:
-            jarvis_say("Vision system online. What should I do, Boss?", Colors.CYAN)
+            jarvis_say(
+                "Vision system online. Try 'vision <task>', 'vision live' for real-time "
+                "voice control, or 'stop vision' to shut it down, Boss.",
+                Colors.CYAN,
+            )
             return
 
-        if cmd_lower in ("vision stop", "vision off"):
+        # "stop vision" is the primary stop command; "vision stop"/"vision off" are aliases
+        if cmd_lower in ("stop vision", "vision stop", "vision off"):
             if self._vision_agent is not None:
                 self._vision_agent.stop()
-                jarvis_say("Vision screen monitor stopped, Boss.", Colors.CYAN)
+                self._vision_agent = None  # next vision command restarts a fresh agent
+                jarvis_say("Vision stopped, Boss.", Colors.CYAN)
             else:
                 jarvis_say("Vision system is not running.", Colors.CYAN)
             return
@@ -1323,10 +1363,17 @@ class JarvisEngine:
                     _sys.path.insert(0, _root_dir)
                 from vision.agent import VisionAgent
                 if self._vision_agent is None:
-                    self._vision_agent = VisionAgent(voice_enabled=False, hud=shared_hud)
+                    self._vision_agent = VisionAgent(
+                        voice_enabled=False, hud=shared_hud, approver=self._vision_approve
+                    )
                     self._vision_agent.start()
                     jarvis_say("Vision system activated.", Colors.CYAN)
-                self._vision_agent.run_task(task)
+                # Route through handle_command so analysis triggers, live mode
+                # and results all flow through the agent; results are spoken by
+                # the agent itself, so just log them here.
+                result = self._vision_agent.handle_command(task)
+                if result:
+                    logging.info(f"Vision result: {result}")
             except Exception as e:
                 jarvis_say(f"Vision error: {e}", Colors.RED)
                 logging.error(f"Vision dispatch error: {e}")
@@ -2855,27 +2902,25 @@ if __name__ == "__main__":
     # # NEW: Headless / scheduled mode — execute one command and exit immediately.
     #         Windows Task Scheduler invokes this path; no terminal UI is needed.
     if args.run:
-        logging.debug(f"Scheduled execution: '{args.run}'")
+        logging.debug(f"Run: {args.run}")
         _jarvis = JarvisEngine()
         _jarvis._headless = True
         _jarvis.start()
-        # Headless runs never execute the boot orchestrator, so the startup
-        # speech guard would defer every jarvis_say() forever and leave output
-        # blank. Remove it before processing the single command.
+        # Drop the startup speech guard.
         try:
-            from core.startup_guard import remove_guard as _remove_guard
-            _remove_guard()
+            from core.startup_guard import remove_guard
+            remove_guard()
         except Exception:
             pass
         try:
             _jarvis.handle_command(args.run)
         except Exception as e:
-            logging.error(f"Scheduled command failed: {e}")
+            logging.error(f"Run failed: {e}")
         finally:
             try:
                 _jarvis.stop()
-            except Exception as e:
-                logging.error(f"Error shutting down scheduled run: {e}")
+            except Exception:
+                pass
         sys.exit(0)
 
     # -- Interactive mode (normal launch) -------------------------------------

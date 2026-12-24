@@ -695,9 +695,15 @@ class SecureExecutionSandbox:
                 log.error(f"Sandbox Security Violation: URL '{url}' is unsafe: {reason}")
                 return False
 
-        # Validate dynamic command injections
+        # Validate dynamic command injections. The URL key is exempt from the
+        # `&` check only: query strings legitimately contain `&`, and the URL
+        # has already passed BrowserLaunchValidator above (which still rejects
+        # shell metacharacters other than `&`). All other metacharacters remain
+        # forbidden everywhere, including URLs.
+        _dangerous = ["&", "|", ";", "$", "`", "<", ">", "\n", "\r"]
         for k, v in params.items():
-            if isinstance(v, str) and any(char in v for char in ["&", "|", ";", "$", "`", "<", ">", "\n", "\r"]):
+            chars = [c for c in _dangerous if not (k == "url" and c == "&")]
+            if isinstance(v, str) and any(char in v for char in chars):
                 log.error(f"Sandbox Security Violation: Dangerous shell parameter character found in key '{k}': '{v}'")
                 return False
 

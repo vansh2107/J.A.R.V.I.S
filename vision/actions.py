@@ -7,7 +7,7 @@ import logging
 import os
 import subprocess
 import time
-from typing import Any
+from typing import Any, Optional
 
 import pyautogui
 
@@ -18,9 +18,47 @@ pyautogui.FAILSAFE = True
 
 
 class ActionExecutor:
-    def __init__(self):
+    # Actions that mutate/close windows and therefore require user approval
+    # before execution. Fail-closed: without an approver they are denied.
+    _GATED_ACTIONS = {"close_app", "close_window", "minimize_window"}
+
+    def __init__(self, approver=None):
         self.screen_width, self.screen_height = pyautogui.size()
         self._dpi_scale = self._detect_dpi_scale()
+        # approver: Callable[[str, dict], bool] consulted for gated actions.
+        # None means fail-closed (deny) — never default-allow.
+        self._approver = approver
+        # Pre-approved (action, params) pairs recorded via grant_approval().
+        self._granted: list[tuple[str, dict]] = []
+
+    def set_approver(self, approver):
+        """Inject the approval callback used for gated actions."""
+        self._approver = approver
+
+    def grant_approval(self, action: str, params: dict) -> None:
+        """Record a user-approved gated action so the next execute() proceeds."""
+        self._granted.append((action.lower().strip(), dict(params)))
+
+    def _approved(self, action: str, params: dict) -> bool:
+        """Fail-closed approval check for gated actions.
+
+        Checks pre-granted approvals first, then the injected approver.
+        Denies when no approver is configured or the approver errors.
+        """
+        for i, (a, p) in enumerate(self._granted):
+            if a == action and p == params:
+                del self._granted[i]
+                return True
+        if self._approver is None:
+            logging.warning(
+                f"Vision action '{action}' denied: no approval handler configured (fail-closed)."
+            )
+            return False
+        try:
+            return bool(self._approver(action, params))
+        except Exception as exc:
+            logging.warning(f"Vision approval handler for '{action}' errored: {exc}")
+            return False
 
     @staticmethod
     def _detect_dpi_scale() -> float:
@@ -74,7 +112,36 @@ class ActionExecutor:
         if action not in handlers:
             return f"Unknown action: {action}"
 
+        # Gate privileged/mutating actions behind user approval (fail-closed).
+        if action in self._GATED_ACTIONS and not self._approved(action, params):
+            return f"FAILED: '{action}' was blocked — user approval was not granted"
+
         return handlers[action](params)
+
+    # ------------------------------------------------------------------
+    # Sandbox integration — OS-level actions route through SecureExecutionSandbox
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _sandbox_execute(action_type: str, params: dict, approval_token=None) -> tuple[bool, str]:
+        """Run an action through the shared sandbox. Returns (ok, error_message)."""
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            ok = SecureExecutionSandbox.execute_action(
+                action_type, params, approval_token=approval_token
+            )
+            return (bool(ok), "")
+        except Exception as exc:
+            return (False, str(exc))
+
+    @staticmethod
+    def _issue_token(action_type: str, params: dict) -> Optional[str]:
+        """Issue a single-use approval token for a sandbox action."""
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            return SecureExecutionSandbox.issue_approval_token(action_type, params)
+        except Exception:
+            return None
 
     def _click(self, params: dict) -> str:
         x = params.get("x", 0)
@@ -117,7 +184,9 @@ class ActionExecutor:
         """Convert ratio coords (0-1) or physical pixel coords to logical integers."""
         x, y = float(x), float(y)
         if 0 < x <= 1 and 0 < y <= 1:
-            return int(x * self.screen_width), int(y * self.screen_height)
+            lx = max(1, min(int(x * self.screen_width), self.screen_width - 1))
+            ly = max(1, min(int(y * self.screen_height), self.screen_height - 1))
+            return lx, ly
         # Physical → logical
         lx = max(1, min(int(x / self._dpi_scale), self.screen_width - 1))
         ly = max(1, min(int(y / self._dpi_scale), self.screen_height - 1))
@@ -171,51 +240,21 @@ class ActionExecutor:
             "google":   "https://www.google.com",
         }
 
-        # Native app commands
-        app_commands = {
-            "chrome":        "chrome.exe",
-            "google chrome": "chrome.exe",
-            "brave":         "brave.exe",
-            "brave browser": "brave.exe",
-            "firefox":       "firefox.exe",
-            "notepad":       "notepad.exe",
-            "terminal":      "cmd.exe",
-            "cmd":           "cmd.exe",
-            "powershell":    "powershell.exe",
-            "explorer":      "explorer.exe",
-            "vscode":        "code",
-            "vs code":       "code",
-            "spotify":       "spotify",
-            "calculator":    "calc.exe",
-            "word":          "winword.exe",
-            "microsoft word":"winword.exe",
-            "excel":         "excel.exe",
-            "powerpoint":    "powerpnt.exe",
-            "paint":         "mspaint.exe",
-            "task manager":  "taskmgr.exe",
-        }
-
-        # If it's a known website, open it in Brave
+        # If it's a known website, open it through the sandbox
         if name in url_map:
-            url = url_map[name]
-            return self._launch_url_in_brave(url, name)
+            return self._open_url_via_sandbox(url_map[name], "brave", name)
 
         # If it's a raw URL
         if name.startswith("http://") or name.startswith("https://"):
-            return self._launch_url_in_brave(name, name)
+            return self._open_url_via_sandbox(name, "brave", name)
 
-        # Native app
-        exe = app_commands.get(name)
-        if exe:
-            try:
-                if exe == "code":
-                    subprocess.Popen(["cmd.exe", "/c", "code"], shell=False)
-                else:
-                    os.startfile(exe)
-                time.sleep(2)
-                return f"Opened {name}"
-            except Exception as e:
-                logging.warning(f"Vision open_app native launch failed: {e}")
+        # Native app — route through the sandbox (validates + dispatches via SystemActions)
+        ok, err = self._sandbox_execute("open_app", {"app": name})
+        if ok:
+            time.sleep(2)
+            return f"Opened {name}"
+        if err:
+            logging.warning(f"Vision open_app sandbox refused '{name}': {err}")
 
         # Fallback: Windows search
         pyautogui.hotkey("win")
@@ -226,10 +265,20 @@ class ActionExecutor:
         time.sleep(2)
         return f"Searched and opened: {name}"
 
-    def _launch_url_in_brave(self, url: str, label: str) -> str:
-        """Open a URL directly in Brave browser."""
-        import shutil
+    def _open_url_via_sandbox(self, url: str, browser: str, label: str) -> str:
+        """Open a URL through the sandbox; fall back to a direct Brave launch."""
+        ok, err = self._sandbox_execute("open_url", {"url": url, "browser": browser})
+        if ok:
+            time.sleep(4)
+            return f"Opened {label} in {browser}"
+        if err:
+            # SecurityPolicyError — validation failed; do not bypass the sandbox.
+            return f"FAILED: open_url blocked by sandbox safety checks ({err})"
+        # Validation passed but launch failed — direct Brave launch fallback.
+        return self._launch_url_in_brave(url, label)
 
+    def _launch_url_in_brave(self, url: str, label: str) -> str:
+        """Open a URL directly in Brave browser (fallback path)."""
         # Common Brave executable paths on Windows
         brave_paths = [
             r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
@@ -255,19 +304,10 @@ class ActionExecutor:
         return f"Opened {label} in Brave"
 
     def _open_url(self, params: dict) -> str:
-        """Explicit open_url action for the AI to use."""
+        """Explicit open_url action for the AI to use — routed through the sandbox."""
         url = params.get("url", "")
         browser = params.get("browser", "brave").lower()
-        if browser == "brave":
-            return self._launch_url_in_brave(url, url)
-        # Execute safely using list format and shell=False
-        try:
-            subprocess.Popen([browser, url], shell=False)
-        except Exception:
-            import webbrowser
-            webbrowser.open(url)
-        time.sleep(4)
-        return f"Opened {url} in {browser}"
+        return self._open_url_via_sandbox(url, browser, url)
 
     def _close_tab(self, params: dict) -> str:
         """
@@ -289,47 +329,25 @@ class ActionExecutor:
 
     def _close_app(self, params: dict) -> str:
         """
-        Close an application by name using taskkill — reliable, no UI needed.
+        Close an application by name through the sandbox (privileged action —
+        requires the gated approval flow checked in execute(), plus a
+        single-use approval token consumed by SecureExecutionSandbox).
+        Falls back to Alt+F4 when the app name is unknown to the sandbox.
         """
         name = params.get("name", "").lower().strip()
+        if not name:
+            name = "this"
 
-        # Map friendly names to process names
-        process_map = {
-            "chrome":         "chrome.exe",
-            "google chrome":  "chrome.exe",
-            "brave":          "brave.exe",
-            "brave browser":  "brave.exe",
-            "firefox":        "firefox.exe",
-            "spotify":        "Spotify.exe",
-            "word":           "WINWORD.EXE",
-            "microsoft word": "WINWORD.EXE",
-            "excel":          "EXCEL.EXE",
-            "powerpoint":     "POWERPNT.EXE",
-            "notepad":        "notepad.exe",
-            "vscode":         "Code.exe",
-            "vs code":        "Code.exe",
-            "kiro":           "kiro.exe",
-            "paint":          "mspaint.exe",
-            "cmd":            "cmd.exe",
-            "powershell":     "powershell.exe",
-            "task manager":   "Taskmgr.exe",
-        }
-
-        proc = process_map.get(name)
-        if proc:
-            result = subprocess.run(
-                ["taskkill", "/F", "/IM", proc],
-                capture_output=True, text=True
-            )
-            if result.returncode == 0:
-                return f"Closed {name} (killed {proc})"
-            else:
-                return f"Could not close {name}: {result.stderr.strip()}"
-        else:
-            # Try Alt+F4 on the active window as fallback
-            pyautogui.hotkey("alt", "f4")
-            time.sleep(0.5)
-            return f"Sent Alt+F4 to close active window (unknown app: {name})"
+        token = self._issue_token("close_app", {"app": name})
+        ok, err = self._sandbox_execute("close_app", {"app": name}, approval_token=token)
+        if ok:
+            return f"Closed {name}"
+        if err:
+            return f"FAILED: close_app '{name}' blocked by sandbox ({err})"
+        # Validation passed but the kill failed — Alt+F4 on the active window.
+        pyautogui.hotkey("alt", "f4")
+        time.sleep(0.5)
+        return f"Sent Alt+F4 to close active window (app: {name})"
 
     def _close_window(self, params: dict) -> str:
         """Close the currently focused window with Alt+F4."""

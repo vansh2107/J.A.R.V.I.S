@@ -9,6 +9,7 @@ Key behaviours:
 """
 
 import ctypes
+import re
 import threading
 import time
 from typing import Optional
@@ -18,7 +19,6 @@ from vision.ai_brain import AIBrain
 from vision.config import Config
 from vision.monitor import ScreenMonitor
 
-
 # Keywords that trigger screen analysis instead of task execution
 ANALYSIS_TRIGGERS = [
     "what's on screen", "what is on screen",
@@ -27,6 +27,9 @@ ANALYSIS_TRIGGERS = [
     "what do you see", "describe the screen",
     "summarize this", "summarize the screen",
 ]
+
+# Spoken phrases that stop live vision mode
+_LIVE_STOP_PHRASES = ("stop vision", "vision stop", "vision off", "stop")
 
 # Map state names → JarvisHUD status colours
 _STATE_COLORS = {
@@ -69,21 +72,43 @@ class VisionAgent:
     - Ctrl+L for voice input in terminal
     """
 
-    def __init__(self, verbose: bool = True, voice_enabled: bool = True, hud=None):
+    def __init__(
+        self,
+        verbose: bool = True,
+        voice_enabled: bool = True,
+        hud=None,
+        monitor=None,
+        brain=None,
+        executor=None,
+        listen_fn=None,
+        speak_fn=None,
+        approver=None,
+    ):
         self.verbose = verbose
         self.voice_enabled = voice_enabled
 
-        # Screen monitor — always running
-        self.monitor = ScreenMonitor(interval=Config.MONITOR_INTERVAL)
+        # Screen monitor — always running (injectable for tests)
+        self.monitor = monitor if monitor is not None else ScreenMonitor(interval=Config.MONITOR_INTERVAL)
 
-        self.brain = AIBrain()
-        self.executor = ActionExecutor()
+        self.brain = brain if brain is not None else AIBrain()
+        self.executor = executor if executor is not None else ActionExecutor(approver=approver)
+
+        # Injected I/O (tests override these; defaults use JARVIS subsystems)
+        self._listen = listen_fn if listen_fn is not None else _jarvis_listen
+        self._speak = speak_fn if speak_fn is not None else _jarvis_speak
 
         # Persistent action history across ALL commands in a session
         self._session_history: list[str] = []
 
         # Shared JarvisHUD reference — injected by the composition root
         self._hud = hud
+
+        # Live-mode state: stop signal, mid-task override, running flag
+        self._stop_event = threading.Event()
+        self._task_override: Optional[str] = None
+        self._task_running = False
+        self._live_active = False
+        self._live_thread: Optional[threading.Thread] = None
 
         self.log("Voice: using core.speech_engine + VoiceManager")
         self.log(f"Voice input: {'enabled' if voice_enabled else 'disabled'}")
@@ -98,12 +123,19 @@ class VisionAgent:
 
     def start(self):
         """Start the screen monitor. Call before running any tasks."""
+        self._stop_event.clear()
         self.monitor.start()
         self.log("Screen monitor started (1 capture/sec)")
         self.monitor.wait_for_first_capture(timeout=3)
 
     def stop(self):
-        """Stop the screen monitor so it stops capturing the screen."""
+        """Stop the screen monitor and end any live session."""
+        self._stop_event.set()
+        self._live_active = False
+        try:
+            self.monitor.clear_latest()
+        except Exception:
+            pass
         self.monitor.stop()
         self.log("Screen monitor stopped")
 
@@ -201,12 +233,12 @@ class VisionAgent:
                    "Check that NVIDIA_VISION_MODEL or GROQ_VISION_MODEL points at a "
                    "working vision model in your .env.")
             self.log(msg)
-            _jarvis_speak(msg)
+            self._speak(msg)
             self._hud_status("Vision unavailable", "error")
             self._session_history.append(f"[TASK: {task}] → VISION_UNAVAILABLE")
             return f"Vision unavailable: {msg}"
 
-        _jarvis_speak("On it.", blocking=False)
+        self._speak("On it.")
         self._hud_activate(task)
         self._hud_status(f"Running: {task[:30]}", "busy")
 
@@ -217,6 +249,22 @@ class VisionAgent:
         step = 0
 
         while step < Config.MAX_TASK_STEPS:
+            # ── Interruption / stop checks (live mode) ─────────────────
+            if self._stop_event.is_set():
+                self.log("Task stopped by user (stop event).")
+                self._hud_status("Stopped", "idle")
+                self._session_history.append(f"[TASK: {task}] → STOPPED")
+                return "Stopped: Task stopped by user."
+
+            if self._task_override:
+                new_task = self._task_override
+                self._task_override = None
+                self.log(f"Task updated mid-flight → {new_task}")
+                self._hud_activate(new_task)
+                task = new_task
+                task_actions = []
+                step = 0
+
             step += 1
             self.log(f"--- Step {step}/{Config.MAX_TASK_STEPS} ---")
 
@@ -224,10 +272,8 @@ class VisionAgent:
             self._hud_hide()
             time.sleep(0.15)
 
-            # Use the latest screenshot from the monitor (already 1s fresh)
-            screenshot_b64 = self.monitor.get_latest()
-            if screenshot_b64 is None:
-                screenshot_b64 = self.monitor._screen.capture_to_base64()
+            # Fresh live capture; fall back to the monitor's cached frame
+            screenshot_b64 = self.monitor.capture_fresh() or self.monitor.get_latest()
 
             # Restore HUD after capture
             self._hud_restore()
@@ -254,7 +300,6 @@ class VisionAgent:
             # ── Execute action ────────────────────────────────────────
             if action == "click_element":
                 result = self._two_pass_click(params)
-                self._force_screenshot_next = True
             elif action == "close_tab":
                 result = self.executor.execute(action, params)
                 if result.startswith("FIND_AND_CLOSE_TAB:"):
@@ -271,7 +316,7 @@ class VisionAgent:
                 self.log("Verifying type() result...")
                 time.sleep(0.6)
                 self._hud_hide()
-                verify_screenshot = self.monitor.get_latest() or self.monitor._screen.capture_to_base64()
+                verify_screenshot = self.monitor.capture_fresh() or self.monitor.get_latest()
                 self._hud_restore()
                 verify_decision = self.brain.plan_next_action(
                     task=f"VERIFY: confirm that the text '{params.get('text', '')}' "
@@ -294,7 +339,7 @@ class VisionAgent:
             if result.startswith("DONE:"):
                 message = result[5:]
                 self.log(f"✓ Done: {message}")
-                _jarvis_speak(message)
+                self._speak(message)
                 self._hud_done(message)
                 self._session_history.append(f"[TASK: {task}] → {message}")
                 return f"Done: {message}"
@@ -302,7 +347,7 @@ class VisionAgent:
             if result.startswith("FAILED:"):
                 reason = result[7:]
                 self.log(f"✗ Failed: {reason}")
-                _jarvis_speak(f"Sorry, couldn't do that. {reason}")
+                self._speak(f"Sorry, couldn't do that. {reason}")
                 self._hud_status(f"Failed: {reason[:30]}", "error")
                 self._session_history.append(f"[TASK: {task}] → FAILED: {reason}")
                 return f"Failed: {reason}"
@@ -319,7 +364,7 @@ class VisionAgent:
             time.sleep(Config.SCREEN_CAPTURE_INTERVAL)
 
         msg = "Reached max steps without completing the task."
-        _jarvis_speak(msg)
+        self._speak(msg)
         self._hud_status(msg, "error")
         return f"Timeout: {msg}"
 
@@ -334,8 +379,9 @@ class VisionAgent:
         DPI-aware: compensates for Windows display scaling (125%, 150%, etc.)
         so pyautogui coords match what the AI reads from the screenshot.
         """
-        import pyautogui
         import ctypes
+
+        import pyautogui
 
         description = params.get("description", "the target element")
         self.log(f"Two-pass locate: '{description}'")
@@ -401,8 +447,9 @@ class VisionAgent:
         Find a browser tab by name using two-pass locate, click it to make
         it active, then close it with Ctrl+W. DPI-aware.
         """
-        import pyautogui
         import ctypes
+
+        import pyautogui
 
         self.log(f"Finding tab: '{tab_name}'")
         grid_b64, actual_w, actual_h = self.monitor.get_latest_with_grid()
@@ -427,8 +474,9 @@ class VisionAgent:
 
         phys_x = int(result["x"])
         phys_y = int(result["y"])
-        log_x = max(1, int(phys_x / dpi_scale))
-        log_y = max(1, int(phys_y / dpi_scale))
+        screen_w, screen_h = pyautogui.size()
+        log_x = max(1, min(int(phys_x / dpi_scale), screen_w - 1))
+        log_y = max(1, min(int(phys_y / dpi_scale), screen_h - 1))
 
         pyautogui.moveTo(log_x, log_y, duration=0.3)
         time.sleep(0.15)
@@ -461,7 +509,7 @@ class VisionAgent:
             msg = ("My vision is unavailable right now — no vision model responded. "
                    "Set NVIDIA_VISION_MODEL or GROQ_VISION_MODEL to a working model.")
             self.log(msg)
-            _jarvis_speak(msg)
+            self._speak(msg)
             self._hud_status("Vision unavailable", "error")
             return f"Vision unavailable: {msg}"
 
@@ -469,12 +517,10 @@ class VisionAgent:
         self._hud_status("Analyzing...", "busy")
         self._hud_hide()
         time.sleep(0.15)
-        screenshot_b64 = self.monitor.get_latest()
-        if screenshot_b64 is None:
-            screenshot_b64 = self.monitor._screen.capture_to_base64()
+        screenshot_b64 = self.monitor.capture_fresh() or self.monitor.get_latest()
         self._hud_restore()
         response = self.brain.analyze_screen(screenshot_b64, question)
-        _jarvis_speak(response)
+        self._speak(response)
         self._hud_done(response[:200])
         return response
 
@@ -482,16 +528,140 @@ class VisionAgent:
     #  Command routing                                                     #
     # ------------------------------------------------------------------ #
 
-    def handle_command(self, command: str):
-        """Route to analyze_screen or run_task based on keywords."""
+    def handle_command(self, command: str) -> str:
+        """
+        Route a command to the right entry point and RETURN its result string.
+
+        Handles: stop phrases, live-mode commands, analysis triggers, tasks.
+        """
         command_lower = command.lower().strip()
+
+        if command_lower in _LIVE_STOP_PHRASES:
+            self.stop()
+            return "Vision stopped."
+
+        if command_lower == "live":
+            return self.start_live()
+
+        if command_lower.startswith("live "):
+            return self.start_live(initial_task=command[5:].strip())
 
         for trigger in ANALYSIS_TRIGGERS:
             if trigger in command_lower:
-                self.analyze_screen(command)
-                return
+                return self.analyze_screen(command)
 
-        self.run_task(command)
+        return self.run_task(command)
+
+    # ------------------------------------------------------------------ #
+    #  Live mode — real-time voice control                                 #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def parse_instruction_update(text: str) -> tuple[str, Optional[str]]:
+        """
+        Detect mid-task corrections in spoken text.
+
+        Returns one of:
+          ("stop", reason)     — user wants vision stopped
+          ("replace", new_task) — user corrected the task mid-flight
+          ("none", None)       — ordinary utterance, no change
+        """
+        t = text.lower().strip()
+
+        if t in _LIVE_STOP_PHRASES:
+            return ("stop", t)
+
+        cue = re.search(r"\b(?:okay wait|ok wait|hold on|wait|actually|no)\b", t)
+        if not cue:
+            return ("none", None)
+
+        tail = t[cue.end():].strip(" ,.")
+        # Strip a leading cancellation clause: "do not click it", "don't click that"
+        tail = re.sub(
+            r"^(?:do not|don't|dont|never)\b.*?(?=\b(?:just|instead|rather)\b|,|$)",
+            "",
+            tail,
+        )
+        # Strip leading filler: "just", "instead", "rather", "now"
+        tail = re.sub(r"^(?:just|instead|rather|now)\s+", "", tail)
+        tail = tail.strip(" ,.")
+        if not tail:
+            return ("none", None)
+        return ("replace", tail)
+
+    def start_live(self, initial_task: Optional[str] = None) -> str:
+        """
+        Start live real-time vision mode.
+
+        The user speaks; each utterance becomes a command (analysis or task).
+        Mid-task corrections are detected and re-planned without restarting.
+        Say "stop vision" (or any stop phrase) to end.
+        """
+        self._stop_event.clear()
+        self._live_active = True
+        self.monitor.start()  # idempotent
+        if initial_task:
+            threading.Thread(
+                target=self._live_task_worker, args=(initial_task,), daemon=True
+            ).start()
+        if self._live_thread is None or not self._live_thread.is_alive():
+            self._live_thread = threading.Thread(target=self._live_loop, daemon=True)
+            self._live_thread.start()
+        self.log("Live vision mode active.")
+        return (
+            "Live vision mode active — speak commands; say 'stop vision' to end."
+        )
+
+    def _live_task_worker(self, task: str):
+        """Run a task in the background while the live listen loop keeps hearing."""
+        self._task_running = True
+        try:
+            self.handle_command(task)
+        except Exception as exc:
+            self.log(f"Live task errored: {exc}")
+        finally:
+            self._task_running = False
+
+    def _live_loop(self):
+        """Background listen loop for live mode."""
+        while not self._stop_event.is_set():
+            # Do not listen over JARVIS speech — it would transcribe its own voice
+            if self._tts_busy():
+                time.sleep(0.2)
+                continue
+            try:
+                transcript = self._listen()
+            except Exception:
+                transcript = None
+            if not transcript or not transcript.strip():
+                continue
+            transcript = transcript.strip()
+            self.log(f"Heard: {transcript}")
+            lower = transcript.lower().strip(" .!?")
+            if lower in _LIVE_STOP_PHRASES:
+                self.stop()
+                break
+            if self._task_running or self._task_override:
+                kind, payload = self.parse_instruction_update(transcript)
+                if kind == "stop":
+                    self.stop()
+                    break
+                if kind == "replace":
+                    self._task_override = payload
+                    self._speak("Updating course.")
+                # kind == "none" → keep the current task running
+                continue
+            # No task in flight — treat the utterance as a new command
+            threading.Thread(target=self._live_task_worker, args=(transcript,), daemon=True).start()
+
+    @staticmethod
+    def _tts_busy() -> bool:
+        """True while JARVIS is speaking or TTS is queued (mirrors modules/voice_input.py)."""
+        try:
+            import core.speech_engine as se
+            return se._active_speech_process is not None or not se._speech_queue.empty()
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------ #
     #  Cleanup                                                             #

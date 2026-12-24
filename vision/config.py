@@ -8,6 +8,7 @@ When run standalone from VISION/ folder, loads VISION/.env as fallback.
 
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 # Try root .env first (JARVIS integration), then VISION/.env (standalone)
@@ -64,10 +65,15 @@ class Config:
 
     @classmethod
     def validate(cls):
-        """Validate required config values are present."""
-        if not cls.GROQ_API_KEY:
+        """Validate required config values are present.
+
+        Vision uses the shared provider router, so either NVIDIA_API_KEY or
+        GROQ_API_KEY is sufficient — Groq is not mandatory.
+        """
+        if not cls.vision_available():
             raise ValueError(
-                "GROQ_API_KEY is not set. Please add it to your .env file."
+                "No vision provider key is configured. Set NVIDIA_API_KEY or "
+                "GROQ_API_KEY in your .env file."
             )
         if cls.TTS_ENGINE == "elevenlabs" and not cls.ELEVENLABS_API_KEY:
             raise ValueError(

@@ -12,7 +12,6 @@ from groq import Groq
 
 from vision.config import Config
 
-
 # System prompt that defines how the AI reasons about screen actions
 PLANNER_SYSTEM_PROMPT = """You are FRIDAY, an intelligent desktop automation agent running on Windows.
 You control the computer by analyzing screenshots and deciding what actions to take.
@@ -155,6 +154,11 @@ If not found:
 
 
 class AIBrain:
+    # Vision models on screenshot payloads routinely take longer than the
+    # router's 15s text default; allow generous time before failing over.
+    VISION_TIMEOUT = 60.0
+    TEXT_TIMEOUT = 30.0
+
     def __init__(self):
         Config.validate()
         self.client = Groq(api_key=Config.GROQ_API_KEY) if Config.GROQ_API_KEY else None
@@ -169,7 +173,8 @@ class AIBrain:
         only if the router has no usable provider configured.
         """
         from core.ai_providers import chat_completion
-        kwargs = {"temperature": temperature, "vision": vision}
+        kwargs = {"temperature": temperature, "vision": vision,
+                  "timeout": self.VISION_TIMEOUT if vision else self.TEXT_TIMEOUT}
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
         res = chat_completion(messages=messages, **kwargs)

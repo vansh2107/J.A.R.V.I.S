@@ -85,8 +85,10 @@ automation can evolve independently of the command path.
   habit-based trigger rather than waiting for a command.
 - **FRIDAY mobile bridge** — a bidirectional LAN WebSocket link to an Android
   Flutter app: mirror notifications, run phone commands, read messages aloud.
-- **VISION perception** — a background screen-monitor with OCR and an
-  AI bridge for understanding the active desktop.
+- **VISION perception & automation** — a background screen-monitor plus a
+  multimodal AI planner that executes desktop tasks (`vision open spotify`,
+  `vision live` real-time mode with mid-task voice corrections), gated by
+  the same tiered sandbox authorization as core actions.
 - **Self-healing** — a `HealthManager` with circuit breakers and exponential
   backoff recovers failed WebSocket connections and crashed modules.
 - **Operational HUD** — a FastAPI dashboard showing live event streams, health

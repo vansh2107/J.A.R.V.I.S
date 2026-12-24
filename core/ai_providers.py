@@ -21,7 +21,6 @@ Env configuration (all optional; unset providers are skipped):
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import threading
@@ -60,7 +59,8 @@ def _provider_specs() -> Dict[str, Dict[str, Any]]:
         "xai": {
             "endpoint": "https://api.x.ai/v1/chat/completions",
             "text_model": "grok-beta",
-            "vision_model": "grok-beta",  # xAI text-only fallback; vision routes elsewhere
+            "vision_model": None,  # xAI text-only fallback; never selected for vision
+            "vision_capable": False,
             "keys": [xai_key] if xai_key and not xai_key.startswith("gsk_") else [],
         },
     }
@@ -100,7 +100,11 @@ def get_provider_config(provider: str, vision: bool = False) -> Optional[Tuple[s
     import time as _time
     if _time.time() < until:
         return None
+    if vision and not cfg.get("vision_capable", True):
+        return None
     model = cfg["vision_model"] if vision else cfg["text_model"]
+    if not model:
+        return None
     return cfg["keys"][0], cfg["endpoint"], model
 
 

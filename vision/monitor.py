@@ -5,11 +5,14 @@ Any part of the system can call get_latest() to get the most recent frame
 without triggering a new capture.
 """
 
+import logging
 import threading
 import time
 from typing import Optional
 
 from vision.screen import ScreenCapture
+
+log = logging.getLogger(__name__)
 
 
 class ScreenMonitor:
@@ -26,6 +29,7 @@ class ScreenMonitor:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._capture_count = 0
+        self._last_error_log: float = 0.0
 
     def start(self):
         """Start the background capture loop."""
@@ -61,16 +65,23 @@ class ScreenMonitor:
                         scale = max_width / img.width
                         img = img.resize((max_width, int(img.height * scale)), Image.LANCZOS)
 
-                    # Draw cursor crosshair
+                    # Draw cursor crosshair. Screen pixel coordinates are
+                    # relative to the monitor origin; the vision prompt uses
+                    # absolute physical coordinates, but the drawn overlay must
+                    # be positioned within the captured frame (monitor.left/top
+                    # offset for multi-monitor setups).
                     try:
                         from vision.screen import _draw_cursor
                         mx, my = pyautogui.position()
+                        rel_x = mx - monitor.get("left", 0)
+                        rel_y = my - monitor.get("top", 0)
                         draw = ImageDraw.Draw(img)
-                        _draw_cursor(draw, mx, my, scale)
-                    except Exception:
-                        pass
+                        _draw_cursor(draw, rel_x, rel_y, scale)
+                    except Exception as exc:
+                        self._log_error_throttled("cursor overlay", exc)
 
-                    import io, base64
+                    import base64
+                    import io
                     buf = io.BytesIO()
                     img.save(buf, format="JPEG", quality=85)
                     buf.seek(0)
@@ -82,9 +93,8 @@ class ScreenMonitor:
                         cap = self._capture_count
                     if cap % 20 == 0:
                         try:
-                            from event_bus import bus
-                            from event_bus import EventPriority
                             from core.ecosystem_events import Subsystem
+                            from event_bus import EventPriority, bus
 
                             bus.publish(
                                 "screen_context_changed",
@@ -94,10 +104,19 @@ class ScreenMonitor:
                                 subsystem=Subsystem.VISION.value,
                             )
                         except Exception:
-                            pass
-                except Exception:
-                    pass
+                            log.debug("screen_context_changed publish failed", exc_info=True)
+                except Exception as exc:
+                    # The monitor must survive transient capture errors, but
+                    # don't hide them completely.
+                    self._log_error_throttled("screen capture", exc)
                 time.sleep(self.interval)
+
+    def _log_error_throttled(self, what: str, exc: Exception) -> None:
+        """Log a monitor warning at most once every 30 seconds."""
+        now = time.time()
+        if now - self._last_error_log >= 30.0:
+            self._last_error_log = now
+            log.warning("ScreenMonitor: %s failed: %s", what, exc)
 
     def get_latest(self) -> Optional[str]:
         """
@@ -115,10 +134,13 @@ class ScreenMonitor:
         Grid: 50px intervals, high-contrast yellow labels with black shadow,
         major lines every 200px. Cursor position labelled explicitly.
         """
-        import base64, io
+        import base64
+        import io
+
         import mss as _mss
         import pyautogui
         from PIL import Image, ImageDraw, ImageFont
+
         from vision.screen import _draw_cursor
 
         with _mss.mss() as sct:
@@ -168,21 +190,47 @@ class ScreenMonitor:
         # Cursor overlay + explicit coordinate label
         try:
             mx, my = pyautogui.position()
-            _draw_cursor(draw, mx, my, scale)
-            cx_scaled = int(mx * scale)
-            cy_scaled = int(my * scale)
+            rel_x = mx - monitor.get("left", 0)
+            rel_y = my - monitor.get("top", 0)
+            _draw_cursor(draw, rel_x, rel_y, scale)
+            cx_scaled = int(rel_x * scale)
+            cy_scaled = int(rel_y * scale)
             cursor_label = f"CURSOR({mx},{my})"
             draw.text((cx_scaled + 14, cy_scaled - 14), cursor_label,
                       fill=(0, 0, 0), font=label_font)
             draw.text((cx_scaled + 13, cy_scaled - 15), cursor_label,
                       fill=(0, 255, 255), font=label_font)
-        except Exception:
-            pass
+        except Exception as exc:
+            self._log_error_throttled("grid cursor overlay", exc)
 
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=88)
         buf.seek(0)
         return base64.b64encode(buf.read()).decode("utf-8"), actual_w, actual_h
+
+    def clear_latest(self) -> None:
+        """Drop the cached frame (used when stopping so restarts never see stale pixels)."""
+        with self._lock:
+            self._latest_b64 = None
+
+    def capture_fresh(self) -> Optional[str]:
+        """Perform a live capture now, update the cache, and return the frame.
+
+        The background monitor can be up to one interval stale, which is
+        inaccurate right after our own actions (e.g. opening an app or typing).
+        Callers that need current pixels should use this instead of
+        ``get_latest()``. Returns None only if the live capture fails.
+        """
+        try:
+            b64 = self._screen.capture_to_base64()
+        except Exception as exc:
+            self._log_error_throttled("fresh capture", exc)
+            return None
+        if b64:
+            with self._lock:
+                self._latest_b64 = b64
+                self._capture_count += 1
+        return b64
 
     def wait_for_first_capture(self, timeout: float = 5.0) -> bool:
         """Block until at least one screenshot has been captured."""

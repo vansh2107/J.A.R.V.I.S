@@ -83,3 +83,14 @@ Service status states in `/dashboard/status`: `INITIALIZING`, `ONLINE`, `OFFLINE
 
 - Singleton backed by `config/prompts/prompts.json`.
 - `get_prompt_meta(key) -> dict`, `format_prompt(key, variables, fallback_template=None) -> str`, `estimate_token_count(text) -> int`.
+
+## 9. Vision Subsystem (`vision/`)
+
+- **Entry point:** `jarvis.py` Layer -0 routes `vision …` commands to a lazily-constructed `VisionAgent(voice_enabled=False, hud=shared_hud, approver=self._vision_approve)`; stop phrases `stop vision` / `vision stop` / `vision off` call `agent.stop()` and drop the agent reference.
+- `VisionAgent.handle_command(command) -> str` — dispatches stop phrases, `live [task]`, analysis triggers (`ANALYSIS_TRIGGERS`), otherwise `run_task()`.
+- `VisionAgent.run_task(task)` — bounded plan/act loop (`Config.MAX_TASK_STEPS`, default 20); honours `_stop_event` and mid-task `_task_override` (set by `parse_instruction_update()` on live corrections).
+- `VisionAgent.parse_instruction_update(text) -> (kind, Optional[str])` — `kind ∈ {"stop", "replace", "none"}`; cue words `okay wait|ok wait|hold on|wait|actually|no`.
+- `VisionAgent.start_live(initial_task=None)` — idempotent capture thread + daemon listener loop; listener turns are skipped while `core.speech_engine` is speaking.
+- `ActionExecutor(approver=None)` — gated actions (`close_app`, `close_window`, `minimize_window`) fail closed without an approver; approved via `grant_approval(action, params)` (single-use) or the injected callable, then executed through `SecureExecutionSandbox.execute_action()` with a token from `issue_approval_token()`.
+- `ScreenMonitor(interval=Config.SCREEN_CAPTURE_INTERVAL)` — background `mss` capture; `capture_fresh()`, `get_latest_with_grid()` (50 px grid overlay), `wait_for_first_capture(timeout)`, `close()`; publishes `screen_context_changed` on `event_bus` every 20th capture.
+- `AIBrain` — `plan_next_action()`, `find_element()`, `analyze_screen()` via `core.ai_providers.chat_completion(..., vision=True)` (Groq/NVIDIA multimodal models).
