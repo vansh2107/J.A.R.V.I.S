@@ -170,6 +170,31 @@ class SecureExecutionSandbox:
     }
 
     @classmethod
+    def _resolve_known_user_folder(cls, user_profile: str, folder: str) -> str:
+        """Resolve a known Windows user folder, honouring OneDrive redirection.
+
+        Windows often redirects Desktop/Documents/Downloads into
+        ``<USERPROFILE>\\OneDrive\\<Folder>``. The legacy
+        ``USERPROFILE\\<Folder>`` path then does not exist and the trust-zone
+        check silently skips it, denying legitimate saves to the user's own
+        Desktop. Prefer the plain path when it exists, then the OneDrive
+        locations, and finally the plain path so the zone list stays stable.
+        """
+        if not user_profile or not folder:
+            return ""
+        plain = os.path.join(user_profile, folder)
+        candidates = [plain]
+        for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+            root = os.environ.get(env_key, "")
+            if root:
+                candidates.append(os.path.join(root, folder))
+        candidates.append(os.path.join(user_profile, "OneDrive", folder))
+        for candidate in candidates:
+            if os.path.exists(candidate):
+                return candidate
+        return plain
+
+    @classmethod
     def _resolve_trust_zones(cls) -> Dict[str, str]:
         user_profile = os.environ.get("USERPROFILE", "")
         app_data = os.environ.get("AppData", "")
@@ -190,10 +215,10 @@ class SecureExecutionSandbox:
             "USER_APPDATA_PROGRAMS": os.path.join(local_app_data, "Programs") if local_app_data else "",
             "START_MENU_SYSTEM": os.path.join(program_data, r"Microsoft\Windows\Start Menu\Programs") if program_data else "",
             "START_MENU_USER": os.path.join(app_data, r"Microsoft\Windows\Start Menu\Programs") if app_data else "",
-            "USER_DESKTOP": os.path.join(user_profile, "Desktop") if user_profile else "",
+            "USER_DESKTOP": cls._resolve_known_user_folder(user_profile, "Desktop"),
             "PUBLIC_DESKTOP": os.path.join(public_profile, "Desktop") if public_profile else "",
-            "USER_DOCUMENTS": os.path.join(user_profile, "Documents") if user_profile else "",
-            "USER_DOWNLOADS": os.path.join(user_profile, "Downloads") if user_profile else "",
+            "USER_DOCUMENTS": cls._resolve_known_user_folder(user_profile, "Documents"),
+            "USER_DOWNLOADS": cls._resolve_known_user_folder(user_profile, "Downloads"),
         }
 
         resolved_zones = {}
@@ -353,7 +378,7 @@ class SecureExecutionSandbox:
             system_root = os.path.realpath(os.path.abspath(os.environ.get("SystemRoot", r"C:\Windows")))
             is_in_windows_dir = False
             try:
-                if os.path.commonpath([system_root, check_target]) == system_root:
+                if os.path.commonpath([os.path.normcase(system_root), os.path.normcase(check_target)]) == os.path.normcase(system_root):
                     is_in_windows_dir = True
             except ValueError:
                 pass
@@ -390,7 +415,7 @@ class SecureExecutionSandbox:
             for zone_name, zone_path in zones.items():
                 if os.path.exists(zone_path):
                     try:
-                        if os.path.commonpath([zone_path, check_target]) == zone_path:
+                        if os.path.commonpath([os.path.normcase(zone_path), os.path.normcase(check_target)]) == os.path.normcase(zone_path):
                             matching_zones.append((zone_name, zone_path))
                     except ValueError:
                         continue

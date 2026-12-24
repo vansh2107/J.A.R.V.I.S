@@ -18,6 +18,7 @@ is never converted into a command. jarvis.py uses it at two points:
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Dict, Optional
 
@@ -110,7 +111,7 @@ _WINDOW_RE = re.compile(
 # Targeted window management: "minimize brave", "maximize chrome".
 _WINDOW_TARGET_RE = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore)\s+(.+)$")
 # Literal keyboard input: "type hello world", "press enter", "scroll down".
-_KEYS_RE = re.compile(r"^(type|write)\s+(.+)$")
+_KEYS_RE = re.compile(r"^(type)\s+(.+)$")
 _SEQ_KEYS_RE = re.compile(r"^(?:press|hit)\s+(enter|escape|esc|space|tab|backspace|delete)$")
 _SCROLL_RE = re.compile(r"^scroll\s+(up|down)$")
 # Private connected-account lookups. These claim the request BEFORE generic
@@ -255,6 +256,174 @@ _SYSTEM_VERB_ALIASES = {
 }
 
 
+# ── Code-writing requests ────────────────────────────────────────────────────
+# "write a python program to swap two numbers and save it on desktop" is an
+# execution request, not a chat answer that pastes a markdown block. Parse the
+# language, target location and task deterministically so a degraded AI router
+# can never turn it into conversation.
+_CODE_VERB_RE = re.compile(
+    r"^(?:write|create|generate|make|build|develop|code|draft|produce)\b", re.I
+)
+_CODE_NOUN_RE = re.compile(
+    r"\b(?:code|program|programme|script|function|class|snippet|module|"
+    r"algorithm|solution|app|application)\b",
+    re.I,
+)
+_CODE_LANGUAGES = (
+    ("python", ".py", re.compile(r"\bpython\b")),
+    ("javascript", ".js", re.compile(r"\b(?:javascript|js|node(?:\.js)?)\b")),
+    ("typescript", ".ts", re.compile(r"\b(?:typescript|ts)\b")),
+    ("java", ".java", re.compile(r"\bjava\b")),
+    ("cpp", ".cpp", re.compile(r"\b(?:c\+\+|cpp)\b")),
+    ("csharp", ".cs", re.compile(r"\b(?:c#|csharp)\b")),
+    ("html", ".html", re.compile(r"\bhtml\b")),
+    ("css", ".css", re.compile(r"\bcss\b")),
+    ("sql", ".sql", re.compile(r"\bsql\b")),
+    ("bash", ".sh", re.compile(r"\b(?:bash|shell\s+script)\b")),
+    ("powershell", ".ps1", re.compile(r"\bpowershell\b")),
+    ("rust", ".rs", re.compile(r"\brust\b")),
+    ("go", ".go", re.compile(r"\bgolang\b")),
+)
+_CODE_EXT_TO_LANG = {
+    ".py": "python", ".js": "javascript", ".ts": "typescript", ".java": "java",
+    ".cpp": "cpp", ".cc": "cpp", ".cs": "csharp", ".html": "html",
+    ".css": "css", ".sql": "sql", ".sh": "bash", ".ps1": "powershell",
+    ".rs": "rust", ".go": "go",
+}
+_CODE_EXT_PATTERN = (
+    r"py|python|js|ts|java|cpp|cc|cs|html|css|sql|sh|ps1|rs|go"
+)
+_CODE_FILE_RE = re.compile(
+    rf"([A-Za-z0-9_\-]+\.(?:{_CODE_EXT_PATTERN}))\b", re.I
+)
+_CODE_ABS_PATH_RE = re.compile(r'''([A-Za-z]:[\\/][^\s"'<>|?*]+)''')
+_CODE_DRIVE_FOLDER_RE = re.compile(
+    r"\b(?:in|to|into|on|at)\s+(?:the\s+)?([c-z])\s+(?:drive\s+)?(?:folder|drive|root)\b"
+    r"|\b([c-z])\s+folder\b",
+    re.I,
+)
+_CODE_SAVE_CLAUSE_RE = re.compile(
+    r"\b(?:and\s+)?(?:save|store|put|place)\s+"
+    r"(?:it|this|that|the\s+(?:code|file|script|program|programme))?\s*"
+    r"(?:as|to|into|in|on|at)?\s*.*$",
+    re.I,
+)
+_NAMED_FOLDERS = {
+    "desktop": "Desktop",
+    "documents": "Documents",
+    "document": "Documents",
+    "downloads": "Downloads",
+    "download": "Downloads",
+}
+
+
+def _known_user_folder(folder: str) -> str:
+    """Resolve a standard user folder, including OneDrive-redirected ones."""
+    try:
+        from core.sandbox import SecureExecutionSandbox
+        return SecureExecutionSandbox._resolve_known_user_folder(
+            os.environ.get("USERPROFILE", ""), folder
+        )
+    except Exception:
+        profile = os.environ.get("USERPROFILE", "")
+        return os.path.join(profile, folder) if profile else ""
+
+
+def _code_slug(task: str) -> str:
+    stem = _CODE_VERB_RE.sub("", task, count=1)
+    stem = re.split(r"\b(?:with|using)\b", stem, maxsplit=1, flags=re.I)[0]
+    stem = re.sub(
+        r"\b(?:me|a|an|the|python|py|javascript|js|typescript|ts|java|c\+\+|cpp|"
+        r"c#|html|css|sql|bash|powershell|rust|golang|code|program|programme|"
+        r"script|function|class|snippet|module|algorithm|solution|application|app)\b",
+        " ",
+        stem,
+        flags=re.I,
+    )
+    stop = {
+        "to", "for", "that", "which", "of", "in", "on", "and", "or", "by",
+        "from", "into", "save", "desktop", "folder", "documents", "downloads",
+    }
+    words = [w for w in re.findall(r"[a-z0-9]+", stem.lower()) if w not in stop][:4]
+    return "_".join(words) or "script"
+
+
+def _parse_write_code(text: str, low: str) -> Optional[Dict]:
+    """Parse an unambiguous code-writing request into a ``write_code`` intent."""
+    if not _CODE_VERB_RE.match(low):
+        return None
+    if not _CODE_NOUN_RE.search(low):
+        return None
+
+    raw = (text or "").strip().rstrip("?.! ")
+    language, ext = "python", ".py"
+    for lang_name, lang_ext, lang_re in _CODE_LANGUAGES:
+        if lang_re.search(low):
+            language, ext = lang_name, lang_ext
+            break
+
+    # Task text: the request without its "and save it to ..." tail.
+    save_match = _CODE_SAVE_CLAUSE_RE.search(raw)
+    task = raw[:save_match.start()].strip(" ,.-") if save_match else raw
+    task = task.rstrip("?.! ").strip() or raw
+
+    # 1. Explicit absolute path ("save it to C:\Users\me\Desktop\foo.py").
+    abs_match = _CODE_ABS_PATH_RE.search(raw)
+    explicit_file = None
+    abs_path = None
+    if abs_match:
+        abs_path = abs_match.group(1).rstrip(".,;:")
+        if os.path.splitext(abs_path)[1]:
+            explicit_file = abs_path
+            abs_path = None
+
+    # 2. Explicit filename anywhere ("save it as swap.py").
+    if explicit_file is None:
+        file_match = _CODE_FILE_RE.search(raw)
+        if file_match:
+            explicit_file = file_match.group(1)
+            if language == "python" and os.path.splitext(explicit_file)[1].lower() in _CODE_EXT_TO_LANG:
+                language = _CODE_EXT_TO_LANG[os.path.splitext(explicit_file)[1].lower()]
+
+    # 3. Directory target: explicit absolute directory or "<X> folder".
+    target_dir = abs_path
+    if target_dir is None:
+        drive_match = _CODE_DRIVE_FOLDER_RE.search(raw)
+        if drive_match:
+            drive = (drive_match.group(1) or drive_match.group(2) or "").upper()
+            if drive:
+                target_dir = f"{drive}:\\"
+    if target_dir is None:
+        for word, folder_name in _NAMED_FOLDERS.items():
+            if re.search(rf"\b{word}\b", low):
+                target_dir = _known_user_folder(folder_name)
+                break
+
+    if explicit_file is None:
+        explicit_file = f"{_code_slug(task)}{ext}"
+    elif not os.path.splitext(explicit_file)[1]:
+        explicit_file = f"{explicit_file}{ext}"
+
+    # No location stated: default to the user's Desktop rather than replying
+    # with a copy-paste snippet.
+    if target_dir is None:
+        target_dir = _known_user_folder("Desktop")
+
+    file_path = (
+        explicit_file
+        if os.path.isabs(explicit_file)
+        else os.path.join(target_dir, explicit_file)
+    )
+
+    entities: Dict[str, str] = {"file_path": file_path, "task": task, "language": language}
+    # If the user pasted literal code, pass it through untouched.
+    if re.search(r"\b(?:save|store|put)\s+(?:this|the\s+following)\s+code\s*:", raw, re.I):
+        code_match = re.search(r":\s*(.+)$", raw, re.S)
+        if code_match and code_match.group(1).strip():
+            entities["code"] = code_match.group(1).strip()
+    return {"type": "command", "intent": "write_code", "entities": entities, "confidence": 88}
+
+
 def normalize_request(text: str) -> str:
     """Lowercase, strip trailing punctuation and politeness ("can you ...")."""
     low = (text or "").strip().lower().rstrip("?.!")
@@ -309,6 +478,11 @@ def classify_command(text: str) -> Optional[Dict]:
                 "entities": {"url": "https://www.google.com/maps/search/"
                                      + quote_plus("good places near me")},
                 "confidence": 85}
+
+    # Code-writing requests are execution, never a chat markdown reply.
+    _wc = _parse_write_code(text, low)
+    if _wc:
+        return _wc
 
     if not _looks_like_command(low):
         return None
@@ -632,9 +806,11 @@ EXECUTABLE_INTENTS = frozenset({
     "browser_tab", "window_manage", "type_text", "press_key", "scroll",
     "find_file",
     "read_email", "draft_email", "schedule_event", "add_task",
+    "write_code",
     # Capabilities the universal registry executes (cognition/capability_registry.py).
     "list_tasks", "list_calendar", "search_contacts", "find_drive_file",
     "youtube_channel", "system_health", "list_scheduled", "add_event",
+    "answer_question",
 })
 
 

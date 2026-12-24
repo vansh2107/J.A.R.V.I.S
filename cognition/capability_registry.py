@@ -17,6 +17,7 @@ Design rules:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -63,11 +64,11 @@ def _open_url_sandboxed(url: str) -> Tuple[bool, str]:
         from core.sandbox import SecureExecutionSandbox
 
         if not SecureExecutionSandbox.execute_action("open_url", {"url": url}):
-            return False, f"I couldn't open that link, Boss."
+            return False, "I couldn't open that link, Boss."
         return True, f"Opened {url}, Boss."
     except Exception as exc:
         log.error("Sandboxed URL open failed: %s", exc)
-        return False, f"I couldn't open that link, Boss."
+        return False, "I couldn't open that link, Boss."
 
 
 def _humanize(intent: str) -> str:
@@ -173,11 +174,40 @@ CAPABILITY_CATALOG: Tuple[CapabilitySpec, ...] = (
         missing_param_prompt="Should I pause, resume, skip, or go back, Boss?",
     ),
     CapabilitySpec(
+        intent="open_app",
+        capability="system_open_app",
+        description="Launch an application by name or path.",
+        required_params=("app_name",),
+        missing_param_prompt="Which application should I open, Boss?",
+    ),
+    CapabilitySpec(
+        intent="open_url",
+        capability="system_open_url",
+        description="Open a website or search query in the default browser.",
+        required_params=("url",),
+        missing_param_prompt="Which website or search should I open, Boss?",
+    ),
+    CapabilitySpec(
         intent="translate",
         capability="translator",
         description="Translate text into a target language.",
         required_params=("text", "language"),
         missing_param_prompt="What text should I translate and into which language, Boss?",
+    ),
+    CapabilitySpec(
+        intent="write_code",
+        capability="system_write_file",
+        description="Generate code from a task description and save it to a file on the user's computer.",
+        required_params=("file_path",),
+        optional_params=("task", "language", "code"),
+        missing_param_prompt="Which file should I save the code to, Boss?",
+    ),
+    CapabilitySpec(
+        intent="answer_question",
+        capability="chat_response",
+        description="Answer an informational or conversational question in the user's request.",
+        required_params=("query",),
+        missing_param_prompt="What would you like me to answer, Boss?",
     ),
 )
 
@@ -195,13 +225,16 @@ def list_capabilities() -> List[CapabilitySpec]:
 
 
 _PARAM_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "query": ("query_text", "name", "file", "contact", "person", "file_name"),
+    "query": ("query_text", "question", "name", "file", "contact", "person", "file_name"),
     "task_title": ("title", "task", "text"),
     "language": ("target_language", "lang"),
     "location": ("city", "place"),
     "info_type": ("metric", "metrics", "info"),
     "summary": ("title", "event_title", "event"),
     "start": ("event_time", "when", "time"),
+    "app_name": ("app", "application", "program", "appName", "appname"),
+    "task": ("description", "prompt", "request", "spec"),
+    "file_path": ("path", "filepath", "filename", "file_name"),
 }
 
 
@@ -448,6 +481,89 @@ def _looks_like_service_failure(msg: str) -> bool:
     return any(marker in low for marker in _SERVICE_FAILURE_MARKERS)
 
 
+
+_EXT_LANGUAGE_MAP: Dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".ts": "typescript",
+    ".html": "html",
+    ".css": "css",
+    ".java": "java",
+    ".c": "c",
+    ".cpp": "cpp",
+    ".cs": "csharp",
+    ".go": "go",
+    ".rs": "rust",
+    ".rb": "ruby",
+    ".php": "php",
+    ".sh": "bash",
+    ".ps1": "powershell",
+    ".sql": "sql",
+}
+
+
+def _strip_code_fences(text: str) -> str:
+    """Remove a surrounding markdown code fence from generated source code."""
+    body = (text or "").strip()
+    if not body.startswith("```"):
+        return body
+    lines = body.splitlines()
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip().startswith("```"):
+        lines = lines[:-1]
+    return "\n".join(lines).strip() + "\n" if lines else ""
+
+
+def _infer_language(language: str, file_path: str) -> str:
+    lang = (language or "").strip().lower()
+    if lang:
+        return lang
+    ext = os.path.splitext(file_path or "")[1].lower()
+    return _EXT_LANGUAGE_MAP.get(ext, "the language implied by the file extension")
+
+
+def _generate_code_with_ai(
+    language: str,
+    task: str,
+    file_path: str,
+    *,
+    timeout: float = 30.0,
+) -> Optional[str]:
+    """Generate complete runnable source code with the configured AI provider.
+
+    Returns raw source code, or ``None`` when no provider produced usable code.
+    Never fabricates or returns an error message as if it were code.
+    """
+    lang = _infer_language(language, file_path)
+    system_prompt = (
+        f"You are a senior software engineer writing code for the user. "
+        f"Write complete, runnable {lang} code that fulfils the request. "
+        f"The code will be saved directly to {os.path.basename(file_path) or 'a file'}. "
+        f"Return ONLY raw source code with no markdown code fences, no commentary, "
+        f"and no explanations."
+    )
+    try:
+        from core.ai_providers import chat_completion
+
+        res_json = chat_completion(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": task},
+            ],
+            temperature=0.2,
+            timeout=timeout,
+        )
+        if not res_json:
+            return None
+        content = str(res_json["choices"][0]["message"]["content"])
+    except Exception as exc:
+        log.debug("write_code AI generation failed: %s", exc)
+        return None
+    code = _strip_code_fences(content)
+    return code or None
+
+
 def _execute_builtin(
     spec: CapabilitySpec,
     entities: Dict[str, Any],
@@ -460,6 +576,45 @@ def _execute_builtin(
     self_healing_mod: Any,
 ) -> ExecutionResult:
     intent = spec.intent
+
+    # Conversational / informational answer (used by mixed requests such as
+    # "what is AI and open brave" where one step answers and one acts).
+    if intent == "answer_question":
+        query = _extract_param(entities, "query")
+        if not query:
+            return ExecutionResult(
+                ok=False,
+                status="needs_info",
+                message="What would you like me to answer, Boss?",
+                capability=spec.capability,
+                intent=intent,
+                data={"missing": ["query"]},
+                label=_humanize(intent),
+            )
+        try:
+            from interfaces.chat_manager import ChatManager
+
+            msg = str(ChatManager.generate_ai_response(query, {}) or "").strip()
+        except Exception as exc:
+            log.error("answer_question failed: %s", exc)
+            msg = ""
+        if not msg:
+            return ExecutionResult(
+                ok=False,
+                status="failed",
+                message="I couldn't answer that right now, Boss.",
+                capability=spec.capability,
+                intent=intent,
+                label=_humanize(intent),
+            )
+        return ExecutionResult(
+            ok=True,
+            status="success",
+            message=msg,
+            capability=spec.capability,
+            intent=intent,
+            label=_humanize(intent),
+        )
 
     # Google Workspace
     if intent in ("list_tasks", "add_task", "read_email", "list_calendar", "search_contacts", "find_drive_file", "youtube_channel", "add_event"):
@@ -489,7 +644,7 @@ def _execute_builtin(
         elif intent == "find_drive_file":
             msg = google_services.find_drive_file(_extract_param(entities, "query"))
         elif intent == "add_event":
-            from utilities.nl_datetime import parse_when, parse_duration, to_iso_local
+            from utilities.nl_datetime import parse_duration, parse_when, to_iso_local
 
             summary = _extract_param(entities, "summary")
             start_dt = parse_when(_extract_param(entities, "start") or _extract_param(entities, "when"))
@@ -523,8 +678,8 @@ def _execute_builtin(
             label=_humanize(intent),
         )
 
-    # Weather / System Info / File Search / Browser
-    if intent in ("get_weather", "get_system_info", "find_file", "open_url"):
+    # Weather / System Info / File Search / Open URL / Open App / Write Code
+    if intent in ("get_weather", "get_system_info", "find_file", "open_url", "open_app", "write_code"):
         if system_actions is None:
             from execution.system_actions import SystemActions as _default_sa
             system_actions = _default_sa
@@ -610,15 +765,101 @@ def _execute_builtin(
                 label=_humanize(intent),
             )
 
-        ok, msg = system_actions.find_file(_extract_param(entities, "query"))
-        return ExecutionResult(
-            ok=bool(ok),
-            status="success" if ok else "failed",
-            message=str(msg),
-            capability=spec.capability,
-            intent=intent,
-            label=_humanize(intent),
-        )
+        if intent == "open_app":
+            app_name = _extract_param(entities, "app_name")
+            if not app_name:
+                return ExecutionResult(
+                    ok=False,
+                    status="needs_info",
+                    message="Which application should I open, Boss?",
+                    capability=spec.capability,
+                    intent=intent,
+                    data={"missing": ["app_name"]},
+                    label=_humanize(intent),
+                )
+            # Use system_actions.open_app which handles sandbox validation internally
+            ok, msg = system_actions.open_app(app_name)
+            return ExecutionResult(
+                ok=bool(ok),
+                status="success" if ok else "failed",
+                message=str(msg),
+                capability=spec.capability,
+                intent=intent,
+                label=_humanize(intent),
+            )
+
+        if intent == "write_code":
+            file_path = _extract_param(entities, "file_path")
+            code = _extract_param(entities, "code")
+            language = _extract_param(entities, "language")
+            task = _extract_param(entities, "task")
+            if not file_path:
+                return ExecutionResult(
+                    ok=False,
+                    status="needs_info",
+                    message="Which file should I save the code to, Boss?",
+                    capability=spec.capability,
+                    intent=intent,
+                    data={"missing": ["file_path"]},
+                    label=_humanize(intent),
+                )
+            if not code:
+                if not task:
+                    return ExecutionResult(
+                        ok=False,
+                        status="needs_info",
+                        message="What code should I write, Boss?",
+                        capability=spec.capability,
+                        intent=intent,
+                        data={"missing": ["code"]},
+                        label=_humanize(intent),
+                    )
+                code = _generate_code_with_ai(language, task, file_path)
+                if not code:
+                    return ExecutionResult(
+                        ok=False,
+                        status="failed",
+                        message=(
+                            "I couldn't generate the code, Boss — no AI provider "
+                            "is available right now."
+                        ),
+                        capability=spec.capability,
+                        intent=intent,
+                        label=_humanize(intent),
+                    )
+            # Resolve folder-relative paths (e.g. "Desktop/foo.py") against the
+            # real user folders before the sandbox validates the absolute path.
+            if not os.path.isabs(file_path):
+                from core.sandbox import SecureExecutionSandbox
+
+                parts = file_path.replace("\\", "/").split("/")
+                known = SecureExecutionSandbox._resolve_known_user_folder(
+                    os.environ.get("USERPROFILE", ""), parts[0]
+                )
+                if parts[0].lower() in ("desktop", "documents", "downloads") and known:
+                    file_path = os.path.join(known, *parts[1:])
+            # Use system_actions to write the file
+            ok, msg = system_actions.write_file(file_path, code)
+            return ExecutionResult(
+                ok=bool(ok),
+                status="success" if ok else "failed",
+                message=str(msg),
+                capability=spec.capability,
+                intent=intent,
+                data={"file_path": file_path},
+                label=_humanize(intent),
+            )
+
+        if intent == "find_file":
+            ok, msg = system_actions.find_file(_extract_param(entities, "query"))
+            return ExecutionResult(
+                ok=bool(ok),
+                status="success" if ok else "failed",
+                message=str(msg),
+                capability=spec.capability,
+                intent=intent,
+                label=_humanize(intent),
+            )
 
     # Self-healing diagnostics
     if intent == "system_health":

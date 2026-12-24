@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from cognition.capability_registry import (
     CAPABILITY_CATALOG,
     ExecutionResult,
+    _extract_param,
     dispatch_semantic_intent,
     get_spec,
 )
@@ -30,6 +31,10 @@ from cognition.capability_registry import (
 log = logging.getLogger("jarvis.execution_planner")
 
 _CONNECTOR_RE = re.compile(r"\b(?:and\s+then|then|after\s+that)\b|,\s*then\b|\band\b", re.I)
+_OPS_PATTERN = (
+    r"\b(tasks?|emails?|calendar|weather|temperature|cpu|ram|disk|"
+    r"battery|contacts?|drive|schedule|reminder|files?|music|song)\b"
+)
 _BINDING_RE = re.compile(r"^\$([a-zA-Z0-9_\-]+)\.(message|status|data\.([a-zA-Z0-9_\-]+))$")
 
 
@@ -73,6 +78,94 @@ class PlanResult:
     step_results: List[Tuple[str, ExecutionResult]] = field(default_factory=list)
 
 
+_SPLIT_CONNECTOR_RE = re.compile(
+    r"\b(?:and\s+then|after\s+that|then)\b|,\s*and\b|\band\b", re.I
+)
+_INFO_OPENER_RE = re.compile(
+    r"^(?:what|who|why|how|when|where|which|whose|define|explain|describe|"
+    r"tell\s+me|can\s+you\s+(?:tell|explain)|is|are|does|do|did)\b",
+    re.I,
+)
+_PRONOUN_COMMAND_RE = re.compile(
+    r"^(?:open|close|launch|start|show|check|play|find|send|read)\s+"
+    r"(?:it|that|this|them|those|these)\b",
+    re.I,
+)
+
+
+def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
+    """Deterministically plan mixed question + command requests.
+
+    Example: "what is AI and open brave" → [
+        answer_question(query="what is AI"),
+        open_app(app="brave"),
+    ]
+
+    Only fires when every clause is classifiable and the request contains at
+    least one informational question and at least one executable command.
+    Pure questions, pure chat, and command-only requests stay on their
+    existing paths (and command-only multi-step requests still use the LLM
+    planner).
+    """
+    s = (text or "").strip()
+    if len(s.split()) < 3 or not _CONNECTOR_RE.search(s):
+        return None
+    clauses = [c.strip(" ,?.!") for c in _SPLIT_CONNECTOR_RE.split(s)]
+    clauses = [c for c in clauses if c]
+    if len(clauses) < 2:
+        return None
+
+    from cognition.command_intent import classify_command, is_executable
+
+    steps: List[ExecutionStep] = []
+    has_info = False
+    has_command = False
+    for idx, clause in enumerate(clauses, start=1):
+        if _PRONOUN_COMMAND_RE.match(clause):
+            return None
+        classified = classify_command(clause)
+        if classified and is_executable(classified):
+            intent = str(classified.get("intent") or "").strip()
+            spec = get_spec(intent)
+            if spec is None:
+                return None
+            entities = classified.get("entities") or {}
+            if not isinstance(entities, dict):
+                return None
+            if any(not _extract_param(entities, p) for p in spec.required_params):
+                return None
+            steps.append(
+                ExecutionStep(
+                    id=f"s{idx}",
+                    intent=intent,
+                    entities=dict(entities),
+                    confidence=int(classified.get("confidence", 85) or 85),
+                )
+            )
+            has_command = True
+            continue
+        if _INFO_OPENER_RE.match(clause):
+            # System/Google operation nouns belong to their real capabilities
+            # (handled by the LLM planner below), not to a chat answer.
+            if re.search(_OPS_PATTERN, clause, re.I):
+                return None
+            steps.append(
+                ExecutionStep(
+                    id=f"s{idx}",
+                    intent="answer_question",
+                    entities={"query": clause},
+                    confidence=85,
+                )
+            )
+            has_info = True
+            continue
+        return None
+
+    if len(steps) < 2 or not has_info or not has_command:
+        return None
+    return ExecutionPlan(raw_request=text, steps=steps)
+
+
 def is_multi_step_candidate(text: str) -> bool:
     """Check if text describes multiple independent operations.
 
@@ -89,11 +182,7 @@ def is_multi_step_candidate(text: str) -> bool:
         return False
     # Count recognisable operation nouns; the >= 2 branch fires regardless of
     # connector, since two operations in one sentence are explicitly multi-step.
-    _ops = (
-        r"\b(tasks?|emails?|calendar|weather|temperature|cpu|ram|disk|"
-        r"battery|contacts?|drive|schedule|reminder|files?|music|song)\b"
-    )
-    ops = re.findall(_ops, s, re.I)
+    ops = re.findall(_OPS_PATTERN, s, re.I)
     if len(ops) >= 2:
         return True
     # Connector present but fewer than two ops: only treat as multi-step when
@@ -101,7 +190,7 @@ def is_multi_step_candidate(text: str) -> bool:
     # chat-only sentences ("...and tell me a joke") out of the planner.
     if ops and _CONNECTOR_RE.search(s):
         return True
-    return False
+    return _plan_mixed_request(s) is not None
 
 
 def resolve_bindings(
@@ -329,6 +418,9 @@ def plan_multi_step(
     ("the task", "it", "that") in the reply resolve against that question
     rather than being treated as a fresh command.
     """
+    mixed_plan = _plan_mixed_request(text)
+    if mixed_plan is not None:
+        return mixed_plan
     if not is_multi_step_candidate(text):
         return None
 

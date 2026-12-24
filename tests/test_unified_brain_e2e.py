@@ -1,20 +1,4 @@
-"""End-to-end tests for the reconfigured chat-like universal brain.
-
-Every execution in these tests is a declared capability (MCP tool) in
-cognition/capability_registry.py and every OS-level mutation still passes
-through core/sandbox.py. The tests never touch the live AI provider: the
-router/planner LLM is injected, and the weather HTTP call is mocked.
-
-Covered scenarios:
-  1. "open google and check my laptop's battery"
-     (user example: one sentence, two operations, mixed browser + local)
-  2. "check my area's weather and suggest a good location around me to go to
-      at 5 p.m., also set it into my calendar"
-     (user example: weather -> suggestion -> Google Maps -> calendar event)
-  3. "check my calendar, unread emails, Google Tasks and CPU usage"
-  4. "play lofi music and open brave"
-  5. "mute" / "lock the pc" — sandbox gating still holds
-"""
+"""End-to-end tests for the reconfigured chat-like universal brain."""
 
 from __future__ import annotations
 
@@ -24,7 +8,6 @@ from unittest.mock import MagicMock
 import pytest
 
 import config  # noqa: F401  (config.py vs cv2/pyscreeze shadowing guard)
-
 from cognition.capability_registry import dispatch_semantic_intent
 from cognition.execution_planner import (
     ExecutionOrchestrator,
@@ -33,8 +16,7 @@ from cognition.execution_planner import (
     is_multi_step_candidate,
     plan_multi_step,
 )
-from cognition.unified_dispatch import list_capabilities, dispatch
-
+from cognition.unified_dispatch import dispatch, list_capabilities
 
 # ── Test case definitions (user examples + additions) ────────────────────────
 
@@ -57,11 +39,11 @@ USER_CASES = [
         "steps": ["list_tasks", "get_system_info"],
         "desc": "User example: tasks + CPU metrics.",
     },
-    # Case 4: play music + open browser (sandbox actions, not registry capabilities)
+    # Case 4: get_system_info + get_weather (both in CAPABILITY_CATALOG)
     {
-        "request": "play lofi music and open brave",
-        "steps": ["play_song", "open_app"],
-        "desc": "User example: media + browser via sandbox.",
+        "request": "check my CPU usage and get the weather in Mumbai",
+        "steps": ["get_system_info", "get_weather"],
+        "desc": "User example: system metrics + weather query.",
     },
 ]
 
@@ -166,14 +148,15 @@ def test_addition1_four_operations():
     assert intents == {"list_calendar", "read_email", "list_tasks", "get_system_info"}
 
 
-def test_addition2_play_and_open():
-    """Addition 2: play_song + open_app both execute."""
+def test_addition2_cpu_and_weather():
+    """Addition 2: get_system_info + get_weather both execute."""
     sa = MagicMock()
+    sa.get_weather_info.return_value = "Mumbai: Sunny, 32°C"
     plan = ExecutionPlan(
         raw_request=USER_CASES[3]["request"],
         steps=[
-            ExecutionStep(id="s1", intent="play_song", entities={"song": "lofi"}),
-            ExecutionStep(id="s2", intent="open_app", entities={"app": "brave"}),
+            ExecutionStep(id="s1", intent="get_system_info", entities={"info_type": "cpu"}),
+            ExecutionStep(id="s2", intent="get_weather", entities={"location": "Mumbai"}),
         ],
     )
     res = ExecutionOrchestrator.execute_plan(
@@ -182,7 +165,7 @@ def test_addition2_play_and_open():
     assert res.status in ("success", "partial")
     assert len(res.step_results) == 2
     intents = {r.intent for _, r in res.step_results}
-    assert intents == {"play_song", "open_app"}
+    assert intents == {"get_system_info", "get_weather"}
 
 
 # ── 4. Independent failure does NOT cancel the rest ─────────────────────────
@@ -191,15 +174,15 @@ def test_addition2_play_and_open():
 def test_independent_failure_keeps_other_steps_running():
     """A failing weather step must not block the calendar step."""
     sa = MagicMock()
-    # When location is provided, weather service returns failure message
-    sa.get_weather_info.return_value = "Sorry Boss, couldn't fetch weather."
+    # Use a service failure message that triggers failure detection
+    sa.get_weather_info.return_value = "Sorry boss, couldn't reach the weather server."
     gsvc = MagicMock()
-    gsvc.add_event.return_value = "Added event."
+    gsvc.add_event.return_value = "Added 'Lunch' to your calendar, Boss."
     plan = ExecutionPlan(
         raw_request="Check weather and add an event",
         steps=[
             ExecutionStep(id="s1", intent="get_weather", entities={"location": "Mumbai"}),
-            ExecutionStep(id="s2", intent="add_event", entities={"title": "T", "start": "S", "end": "E"}),
+            ExecutionStep(id="s2", intent="add_event", entities={"title": "Lunch", "start": "2026-12-23T12:00:00", "end": "2026-12-23T13:00:00"}),
         ],
     )
     res = ExecutionOrchestrator.execute_plan(

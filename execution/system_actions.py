@@ -486,6 +486,179 @@ class SystemActions:
         return False, f"I couldn't find '{clean}' on your PC, Boss."
 
     @staticmethod
+    def write_file(file_path: str, code: str) -> Tuple[bool, str]:
+        """# NEW: Write code to a file on the local system.
+
+        Safely validates the file path under the sandbox execution policy,
+        then writes the provided code string to disk.
+
+        Args:
+            file_path: Absolute path where the code should be saved.
+            code: The code content to write to the file.
+
+        Returns:
+            (success: bool, message: str) - tuple indicating success and a
+            human-readable message.
+        """
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            if not SecureExecutionSandbox.is_safe_path(file_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"write_file: blocked unsafe file path {file_path!r}")
+                return False, f"Access denied, Boss. The target path {file_path} is outside whitelisted boundaries."
+
+            # Ensure parent directory exists
+            parent_dir = os.path.dirname(file_path)
+            if parent_dir and not os.path.exists(parent_dir):
+                os.makedirs(parent_dir, exist_ok=True)
+
+            with open(file_path, "w", encoding="utf-8") as f:
+                f.write(code)
+
+            logging.info(f"write_file: successfully wrote to {file_path!r}")
+            return True, f"Successfully saved code to {file_path}, Boss."
+        except Exception as e:
+            logging.error(f"write_file: failed to write {file_path!r}: {e}")
+            return False, f"Failed to save code: {e}, Boss."
+
+    @staticmethod
+    def move_file(source_path: str, dest_path: str) -> Tuple[bool, str]:
+        """# NEW: Move a file from one location to another.
+
+        Safely validates both paths under the sandbox execution policy,
+        then moves the file from source to destination.
+
+        Args:
+            source_path: Current location of the file.
+            dest_path: Destination where the file should be moved to.
+
+        Returns:
+            (success: bool, message: str) - tuple indicating success and a
+            human-readable message.
+        """
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            if not SecureExecutionSandbox.is_safe_path(source_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"move_file: blocked unsafe source path {source_path!r}")
+                return False, f"Access denied, Boss. The source path {source_path} is outside whitelisted boundaries."
+            if not SecureExecutionSandbox.is_safe_path(dest_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"move_file: blocked unsafe destination path {dest_path!r}")
+                return False, f"Access denied, Boss. The destination path {dest_path} is outside whitelisted boundaries."
+
+            # Ensure destination directory exists
+            dest_dir = os.path.dirname(dest_path)
+            if dest_dir and not os.path.exists(dest_dir):
+                os.makedirs(dest_dir, exist_ok=True)
+
+            shutil.move(source_path, dest_path)
+            logging.info(f"move_file: successfully moved {source_path!r} to {dest_path!r}")
+            return True, f"Successfully moved file to {dest_path}, Boss."
+        except Exception as e:
+            logging.error(f"move_file: failed to move {source_path!r} to {dest_path!r}: {e}")
+            return False, f"Failed to move file: {e}, Boss."
+
+    @staticmethod
+    def rename_file(old_path: str, new_path: str) -> Tuple[bool, str]:
+        """# NEW: Rename a file from old name to new name.
+
+        Safely validates both paths under the sandbox execution policy,
+        then renames the file.
+
+        Args:
+            old_path: Current file path.
+            new_path: New file path (including new name).
+
+        Returns:
+            (success: bool, message: str) - tuple indicating success and a
+            human-readable message.
+        """
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            if not SecureExecutionSandbox.is_safe_path(old_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"rename_file: blocked unsafe old path {old_path!r}")
+                return False, f"Access denied, Boss. The original path {old_path} is outside whitelisted boundaries."
+            if not SecureExecutionSandbox.is_safe_path(new_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"rename_file: blocked unsafe new path {new_path!r}")
+                return False, f"Access denied, Boss. The new path {new_path} is outside whitelisted boundaries."
+
+            # Ensure destination directory exists
+            new_dir = os.path.dirname(new_path)
+            if new_dir and not os.path.exists(new_dir):
+                os.makedirs(new_dir, exist_ok=True)
+
+            os.rename(old_path, new_path)
+            logging.info(f"rename_file: successfully renamed {old_path!r} to {new_path!r}")
+            return True, f"Successfully renamed file to {new_path}, Boss."
+        except Exception as e:
+            logging.error(f"rename_file: failed to rename {old_path!r} to {new_path!r}: {e}")
+            return False, f"Failed to rename file: {e}, Boss."
+
+    @staticmethod
+    def delete_file(file_path: str) -> Tuple[bool, str]:
+        """# NEW: Delete a file from the local system.
+
+        Safely validates the file path under the sandbox execution policy,
+        then deletes the file.
+
+        Args:
+            file_path: Path of the file to delete.
+
+        Returns:
+            (success: bool, message: str) - tuple indicating success and a
+            human-readable message.
+        """
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            if not SecureExecutionSandbox.is_safe_path(file_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"delete_file: blocked unsafe file path {file_path!r}")
+                return False, f"Access denied, Boss. The file path {file_path} is outside whitelisted boundaries."
+
+            if not os.path.exists(file_path):
+                return False, f"File not found, Boss. The file {file_path} does not exist."
+
+            os.remove(file_path)
+            logging.info(f"delete_file: successfully deleted {file_path!r}")
+            return True, f"Successfully deleted {file_path}, Boss."
+        except Exception as e:
+            logging.error(f"delete_file: failed to delete {file_path!r}: {e}")
+            return False, f"Failed to delete file: {e}, Boss."
+
+    @staticmethod
+    def copy_file(source_path: str, dest_path: str) -> Tuple[bool, str]:
+        """# NEW: Copy a file from one location to another.
+
+        Safely validates both paths under the sandbox execution policy,
+        then copies the file from source to destination.
+
+        Args:
+            source_path: Current location of the file.
+            dest_path: Destination where the file should be copied to.
+
+        Returns:
+            (success: bool, message: str) - tuple indicating success and a
+            human-readable message.
+        """
+        try:
+            from core.sandbox import SecureExecutionSandbox
+            if not SecureExecutionSandbox.is_safe_path(source_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"copy_file: blocked unsafe source path {source_path!r}")
+                return False, f"Access denied, Boss. The source path {source_path} is outside whitelisted boundaries."
+            if not SecureExecutionSandbox.is_safe_path(dest_path, SecureExecutionSandbox.OPEN_APP_POLICY):
+                logging.error(f"copy_file: blocked unsafe destination path {dest_path!r}")
+                return False, f"Access denied, Boss. The destination path {dest_path} is outside whitelisted boundaries."
+
+            # Ensure destination directory exists
+            dest_dir = os.path.dirname(dest_path)
+            if dest_dir and not os.path.exists(dest_dir):
+                os.makedirs(dest_dir, exist_ok=True)
+
+            shutil.copy2(source_path, dest_path)
+            logging.info(f"copy_file: successfully copied {source_path!r} to {dest_path!r}")
+            return True, f"Successfully copied file to {dest_path}, Boss."
+        except Exception as e:
+            logging.error(f"copy_file: failed to copy {source_path!r} to {dest_path!r}: {e}")
+            return False, f"Failed to copy file: {e}, Boss."
+
+    @staticmethod
     def _browser_windows() -> list:
         """Visible browser windows as [hwnd], most recently focused first.
 
