@@ -802,7 +802,9 @@ class SecureExecutionSandbox:
                 log.info(f"Sandbox: Executing safe open app dispatcher for: {app_name}")
                 try:
                     from execution.system_actions import SystemActions
-                    SystemActions.open_app(app_name, want_app=True)
+                    result = SystemActions.open_app(app_name, want_app=True)
+                    if isinstance(result, tuple):
+                        return bool(result[0])
                     return True
                 except Exception as exc:
                     log.error(f"Sandbox: open_app delegation failed: {exc}")

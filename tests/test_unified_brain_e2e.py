@@ -64,8 +64,7 @@ def test_planner_returns_plan_for_user_examples(case):
     """plan_multi_step with a mock LLM returns a plan carrying every step."""
 
     def fake_llm(**kw):
-        body = {"steps": [{"id": f"s{i+1}", "intent": intent}
-                          for i, intent in enumerate(case["steps"])]}
+        body = {"steps": [{"id": f"s{i + 1}", "intent": intent} for i, intent in enumerate(case["steps"])]}
         return {"choices": [{"message": {"content": json.dumps(body)}}]}
 
     plan = plan_multi_step(case["request"], llm_fn=fake_llm)
@@ -87,7 +86,8 @@ def test_example1_open_google_and_battery():
         ],
     )
     res = ExecutionOrchestrator.execute_plan(
-        plan, dispatch_kwargs={"system_actions": sa},
+        plan,
+        dispatch_kwargs={"system_actions": sa},
     )
     assert res.status in ("success", "partial")
     assert len(res.step_results) == 2
@@ -105,7 +105,11 @@ def test_example2_weather_maps_calendar():
         raw_request=USER_CASES[1]["request"],
         steps=[
             ExecutionStep(id="s1", intent="get_weather", entities={"location": "Mumbai"}),
-            ExecutionStep(id="s2", intent="open_url", entities={"url": "https://www.google.com/maps/search/parks+in+Mumbai"}),
+            ExecutionStep(
+                id="s2",
+                intent="open_url",
+                entities={"url": "https://www.google.com/maps/search/parks+in+Mumbai"},
+            ),
             ExecutionStep(
                 id="s3",
                 intent="add_event",
@@ -114,7 +118,8 @@ def test_example2_weather_maps_calendar():
         ],
     )
     res = ExecutionOrchestrator.execute_plan(
-        plan, dispatch_kwargs={"system_actions": sa, "google_services": gsvc},
+        plan,
+        dispatch_kwargs={"system_actions": sa, "google_services": gsvc},
     )
     assert res.status in ("success", "partial")
     assert len(res.step_results) == 3
@@ -160,7 +165,8 @@ def test_addition2_cpu_and_weather():
         ],
     )
     res = ExecutionOrchestrator.execute_plan(
-        plan, dispatch_kwargs={"system_actions": sa},
+        plan,
+        dispatch_kwargs={"system_actions": sa},
     )
     assert res.status in ("success", "partial")
     assert len(res.step_results) == 2
@@ -182,11 +188,16 @@ def test_independent_failure_keeps_other_steps_running():
         raw_request="Check weather and add an event",
         steps=[
             ExecutionStep(id="s1", intent="get_weather", entities={"location": "Mumbai"}),
-            ExecutionStep(id="s2", intent="add_event", entities={"title": "Lunch", "start": "2026-12-23T12:00:00", "end": "2026-12-23T13:00:00"}),
+            ExecutionStep(
+                id="s2",
+                intent="add_event",
+                entities={"title": "Lunch", "start": "2026-12-23T12:00:00", "end": "2026-12-23T13:00:00"},
+            ),
         ],
     )
     res = ExecutionOrchestrator.execute_plan(
-        plan, dispatch_kwargs={"system_actions": sa, "google_services": gsvc},
+        plan,
+        dispatch_kwargs={"system_actions": sa, "google_services": gsvc},
     )
     assert res.status == "partial"
     assert len(res.step_results) == 2
@@ -205,9 +216,7 @@ def test_privileged_lock_still_requires_approval():
 
     # No approval handler is installed in this test: the action must be blocked.
     SecureExecutionSandbox.set_approval_handler(lambda act, p: False)
-    ok = SecureExecutionSandbox.execute_action(
-        "system_action", {"action": "lock"}
-    )
+    ok = SecureExecutionSandbox.execute_action("system_action", {"action": "lock"})
     assert ok is False
 
 
@@ -220,8 +229,7 @@ def test_unified_dispatch_lists_all_capabilities():
     # Every capability the user asked for must be present.
     # Note: open_url, play_song, open_app are sandbox actions (system_action, play_song, open_app)
     # not registry capabilities, so they don't appear here.
-    required = {"get_weather", "add_event", "get_system_info",
-                "list_calendar", "read_email", "list_tasks"}
+    required = {"get_weather", "add_event", "get_system_info", "list_calendar", "read_email", "list_tasks"}
     missing = required - set(caps)
     assert not missing, f"Missing capabilities: {missing}"
 
@@ -229,11 +237,14 @@ def test_unified_dispatch_lists_all_capabilities():
 # ── 7. Chat vs execution separation holds ───────────────────────────────────
 
 
-@pytest.mark.parametrize("text", [
-    "hello",
-    "how are you",
-    "what is a black hole",
-    "should I use max effort or ultracode",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hello",
+        "how are you",
+        "what is a black hole",
+        "should I use max effort or ultracode",
+    ],
+)
 def test_chat_only_not_multi_step(text):
     assert not is_multi_step_candidate(text)

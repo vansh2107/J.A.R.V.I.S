@@ -465,13 +465,26 @@ class LauncherOrchestrator:
             }
 
         try:
-            SystemActions.open_app(
+            result = SystemActions.open_app(
                 target=tgt,
                 force_browser=force_browser,
                 browser_name=browser_name,
                 skip_files=skip_files,
                 want_app=want_app,
+                announce=False,
             )
+            if isinstance(result, tuple) and len(result) == 2:
+                ok, msg = bool(result[0]), str(result[1])
+            else:
+                ok, msg = True, f"Opened {tgt}, Boss."
+            if not ok:
+                return {
+                    "success": False,
+                    "intent": Intent.APP if (want_app or skip_files) else Intent.FILE,
+                    "confidence": 0.0,
+                    "message": msg,
+                    "feedback": msg,
+                }
             # Record in session context_memory for follow-up ("open it again")
             entity = OpenedEntity(
                 intent=Intent.APP if (want_app or skip_files) else Intent.FILE,
@@ -486,8 +499,8 @@ class LauncherOrchestrator:
                 "success": True,
                 "intent": Intent.APP if (want_app or skip_files) else Intent.FILE,
                 "confidence": 0.95,
-                "message": f"Opened {tgt}",
-                "feedback": "",   # open_app already called jarvis_say
+                "message": msg,
+                "feedback": msg,
             }
         except Exception as e:
             logging.error(f"LauncherOrchestrator: open_app raised: {e}")

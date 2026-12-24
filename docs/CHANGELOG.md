@@ -44,6 +44,13 @@ Tracks significant architectural, security, lifecycle, and maintainability chang
 - Rewrote `docs/ARCHITECTURE.md` to reflect the actual implementation.
 - Added `docs/DATA_FLOW.md`, `docs/MODULES.md`, `docs/API_CONTRACTS.md`, `docs/DEVELOPMENT_RULES.md`, `docs/TESTING.md`, and `docs/CHANGELOG.md`.
 
+### Universal Natural-Language Multi-Command Execution
+- Added `cognition/execution_planner.py` (`is_multi_step_candidate`, `plan_multi_step`, `ExecutionOrchestrator`) and `cognition/capability_registry.py` (`CAPABILITY_CATALOG`, `dispatch_semantic_intent`), invoked from `JarvisEngine.handle_command()` before single-intent classification/LLM routing.
+- Planner splits requests on commas, semicolons, `?`, and connectors (`and`, `then`, `after that`, `meanwhile`, `also`, `plus`); supports bare app lists after `open` (`open brave,calculator,maps`) and mixed command/informational clauses in any order.
+- Registered `play_song` and `system_action` capabilities; both delegate to `SecureExecutionSandbox.execute_action()` so approval-token policy and default-deny behavior remain enforced.
+- `cognition/command_intent.py` `_OPEN_RE` no longer captures joined/comma/connector text as one app name.
+- Added regression coverage in `tests/test_universal_nl_execution.py`.
+
 ## [Pre-Stabilization Baseline] — `cb3df80`
 - Fix shutdown lifecycle, early dashboard, Google auth, Brave routing.
 - Earlier notable milestones: NL command rescue (`cognition/command_intent.py`), Google Workspace integrations (`integrations/google/`), multi-provider AI routing (`core/ai_providers.py`), web chat console (`core/conversation_bus.py`, `/dashboard/chat`), continuous voice toggle (`modules/voice_input.py`).

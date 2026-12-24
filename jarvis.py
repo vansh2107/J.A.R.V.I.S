@@ -1720,6 +1720,57 @@ class JarvisEngine:
                 command   = _resolved
                 cmd_lower = _resolved.lower().strip()
 
+        # -- Multi-step planner gate (BEFORE single-intent intercepts) --------
+        # "open brave and maps", "open app brave and maps", "play a song and
+        # increase the volume" etc. must be split and executed as a plan. The
+        # WhatsApp / Play / Open / media intercepts below capture their whole
+        # argument as one literal string, so running them first turned
+        # multi-step requests into a single failed app launch. This gate runs
+        # here (after context resolution, before every greedy intercept);
+        # single-step requests are untouched.
+        if _is_multi(command):
+            from cognition.execution_planner import (
+                ExecutionOrchestrator as _EarlyOrch,
+                plan_multi_step as _early_plan,
+            )
+            _early_ctx = self._build_ai_context()
+            _plan = _early_plan(
+                command,
+                history=_early_ctx.get("history"),
+                assistant_only=_early_ctx.get("assistant_only"),
+                memory_summary=_early_ctx.get("memory_summary", ""),
+                task=cmd_lower or "",
+            )
+            if _plan is not None:
+                _plan_res = _EarlyOrch.execute_plan(
+                    _plan,
+                    dispatch_kwargs={
+                        "google_services": _gservices,
+                        "system_actions": SystemActions,
+                        "media_controller": MediaController,
+                        "scheduler_engine": SchedulerEngine,
+                        "self_healing_mod": self_healing,
+                    },
+                )
+                _pcol = (
+                    Colors.GREEN
+                    if _plan_res.ok
+                    else (
+                        Colors.YELLOW
+                        if _plan_res.status in ("partial", "needs_info", "pending")
+                        else Colors.RED
+                    )
+                )
+                jarvis_say(_plan_res.message, _pcol)
+                self._record_turn(command, _plan_res.message)
+                JarvisLogger.log_action({
+                    "command": command,
+                    "intent": "multi_step_plan",
+                    "status": _plan_res.status,
+                    "success": _plan_res.ok,
+                })
+                return
+
         # -- WhatsApp Messaging Intercept --------------------------------------
         # Catches natural send/reply phrasings BEFORE the AI router, so they
         # never get misrouted to system_action (which the sandbox would then
@@ -1728,7 +1779,10 @@ class JarvisEngine:
         #   "reply vansh hi"       → target="vansh", message="hi"
         #   "send message to mom on whatsapp that reached home" (legacy forms)
         # "open whatsapp" must NOT match — that's an open command.
-        _wa_parsed = CommandParser.parse_whatsapp(command)
+        _wa_parsed = (
+            {"valid": False} if _is_multi(command)
+            else CommandParser.parse_whatsapp(command)
+        )
         if _wa_parsed["valid"]:
             _wa_target  = _wa_parsed["target"]
             _wa_message = _wa_parsed["message"]
@@ -1765,7 +1819,11 @@ class JarvisEngine:
         # privileged action instead of playing anything.
         # Excludes playback-control words ("play", "pause", "next"...) which the
         # media-control intercept below handles.
-        if cmd_lower.startswith("play ") and len(cmd_lower.split()) > 1:
+        if (
+            not _is_multi(command)
+            and cmd_lower.startswith("play ")
+            and len(cmd_lower.split()) > 1
+        ):
             _play_parsed = CommandParser.parse_play(command)
             _play_query  = _play_parsed.get("query", "").strip()
             # Only bare context references fall through: "play it/that/this"
@@ -1800,7 +1858,10 @@ class JarvisEngine:
         # -- Open / Launch / Start intercept ----------------------------------
         # Catches all "open X", "open X in browser", "launch X", "start X"
         # before the AI router — zero latency, no API call needed.
-        if cmd_lower.startswith(("open ", "launch ", "start ")):
+        if (
+            not _is_multi(command)
+            and cmd_lower.startswith(("open ", "launch ", "start "))
+        ):
             _parsed     = CommandParser.parse_open(command)
             _target     = _parsed["app"]
             _browser    = _parsed["browser"]
@@ -1845,7 +1906,7 @@ class JarvisEngine:
                         self.memory.save_memory()
                     JarvisLogger.log_action({
                         "command": command, "intent": "open_app",
-                        "success": True, "app": _target, "browser": _browser,
+                        "success": bool(_result.get("success", False)), "app": _target, "browser": _browser,
                     })
                     return
 
@@ -1854,8 +1915,9 @@ class JarvisEngine:
         # Must run BEFORE AI routing so these never reach the LLM.
         # Also handles context-resolved commands like "resume music" → "resume".
         _media_actions = ("pause", "resume", "skip", "next", "previous", "prev")
-        if cmd_lower in _media_actions or any(
-            cmd_lower.startswith(a + " ") for a in _media_actions
+        if not _is_multi(command) and (
+            cmd_lower in _media_actions
+            or any(cmd_lower.startswith(a + " ") for a in _media_actions)
         ):
             _action = cmd_lower.split()[0]
             _success, _msg = MediaController.execute_control(_action, memory=self.memory)
@@ -2178,7 +2240,10 @@ class JarvisEngine:
             return
 
         # -- Weather intercept: catch weather queries before generic search -----
-        if any(w in cmd_lower for w in ["weather", "temperature", "forecast", "humidity", "rain today", "sunny today"]):
+        if not _is_multi(command) and any(
+            w in cmd_lower
+            for w in ["weather", "temperature", "forecast", "humidity", "rain today", "sunny today"]
+        ):
             import re as _re
             loc_match = _re.search(r"(?:in|at|for)\s+([a-zA-Z\s]+?)(?:\s+today|\s+now|\s+tomorrow|$)", cmd_lower)
             location = loc_match.group(1).strip() if loc_match else os.getenv("DEFAULT_CITY", "")
@@ -2794,6 +2859,14 @@ if __name__ == "__main__":
         _jarvis = JarvisEngine()
         _jarvis._headless = True
         _jarvis.start()
+        # Headless runs never execute the boot orchestrator, so the startup
+        # speech guard would defer every jarvis_say() forever and leave output
+        # blank. Remove it before processing the single command.
+        try:
+            from core.startup_guard import remove_guard as _remove_guard
+            _remove_guard()
+        except Exception:
+            pass
         try:
             _jarvis.handle_command(args.run)
         except Exception as e:

@@ -26,16 +26,15 @@ import config  # noqa: F401  (config.py vs cv2 shadowing guard)
 
 # ── Core capabilities ───────────────────────────────────────────────────────
 from cognition.capability_registry import (
-    dispatch_semantic_intent,
     ExecutionResult,
+    dispatch_semantic_intent,
 )
+from cognition.command_intent import classify_command
 from cognition.execution_planner import (
     ExecutionOrchestrator,
     ExecutionPlan,
     ExecutionStep,
 )
-from cognition.command_intent import classify_command
-
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -392,7 +391,7 @@ def test_all_catalog_intents_have_required_param_prompts():
 
     for spec in CAPABILITY_CATALOG:
         if spec.required_params and not spec.missing_param_prompt:
-            assert False, (
+            raise AssertionError(
                 f"Intent '{spec.intent}' requires {spec.required_params} but has no missing_param_prompt."
             )
 
@@ -400,8 +399,9 @@ def test_all_catalog_intents_have_required_param_prompts():
 def test_capability_registry_dispatches_all_registered_intents():
     """dispatch_semantic_intent returns an ExecutionResult (never None) for
     every intent in CAPABILITY_CATALOG, even when execution is unavailable."""
-    from cognition.capability_registry import CAPABILITY_CATALOG, dispatch_semantic_intent
     from unittest.mock import MagicMock
+
+    from cognition.capability_registry import CAPABILITY_CATALOG, dispatch_semantic_intent
 
     for spec in CAPABILITY_CATALOG:
         # Provide a bare-minimum payload: no entities, just the intent.
@@ -482,7 +482,7 @@ def test_plan_multi_step_accepts_full_context():
     fake_llm = MagicMock()
     fake_llm.return_value = {"choices": [{"message": {"content": '{"steps": []}'}}]}
 
-    plan = plan_multi_step(
+    plan_multi_step(
         "check weather and list tasks",
         history=[{"user": "What's my schedule?", "jarvis": "You have a meeting at 3 PM."}],
         assistant_only=["Reminder: you asked about your schedule."],
@@ -512,8 +512,9 @@ def test_plan_multi_step_accepts_full_context():
 
 def test_execution_result_contracts_are_always_present():
     """Every dispatch path returns an ExecutionResult with all required fields."""
-    from cognition.capability_registry import dispatch_semantic_intent, ExecutionResult
     from unittest.mock import MagicMock
+
+    from cognition.capability_registry import ExecutionResult, dispatch_semantic_intent
 
     res = dispatch_semantic_intent(
         {"type": "command", "intent": "list_tasks", "entities": {}, "confidence": 90},
@@ -573,22 +574,25 @@ def test_privileged_action_requires_approval_token():
     from core.sandbox import SecureExecutionSandbox
 
     SecureExecutionSandbox.set_approval_handler(lambda act, params: False)
+    previous_sink = SecureExecutionSandbox._output_sink
     SecureExecutionSandbox.set_output_sink(MagicMock())
+    try:
+        intent_name, clean_params = SecureExecutionSandbox.compile_intent(
+            {
+                "intent": "close_app",
+                "entities": {"app": "notepad"},
+                "confidence": 95,
+            }
+        )
+        assert intent_name == "close_app"
+        assert SecureExecutionSandbox.requires_approval(intent_name, clean_params) is True
 
-    intent_name, clean_params = SecureExecutionSandbox.compile_intent(
-        {
-            "intent": "close_app",
-            "entities": {"app": "notepad"},
-            "confidence": 95,
-        }
-    )
-    assert intent_name == "close_app"
-    assert SecureExecutionSandbox.requires_approval(intent_name, clean_params) is True
+        # Missing token rejected; expired token rejected.
+        import time
 
-    # Missing token rejected; expired token rejected.
-    import time
-
-    SecureExecutionSandbox.set_approval_handler(lambda act, params: False)
-    tok = SecureExecutionSandbox.issue_approval_token(intent_name, clean_params, ttl=0.01)
-    time.sleep(0.02)
-    assert SecureExecutionSandbox._consume_approval_token(tok, intent_name, clean_params) is False
+        SecureExecutionSandbox.set_approval_handler(lambda act, params: False)
+        tok = SecureExecutionSandbox.issue_approval_token(intent_name, clean_params, ttl=0.01)
+        time.sleep(0.02)
+        assert SecureExecutionSandbox._consume_approval_token(tok, intent_name, clean_params) is False
+    finally:
+        SecureExecutionSandbox.set_output_sink(previous_sink)

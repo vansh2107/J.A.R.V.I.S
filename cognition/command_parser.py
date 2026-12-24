@@ -87,9 +87,23 @@ class CommandParser:
         cmd = _new_tab.sub("", cmd).strip()
         cmd_lower = cmd.lower()
 
-        # ── Step 3: Detect explicit app/website keywords ──────────────────────
+        # Leading app qualifier ("open app brave", "open the application
+        # brave", "open app called brave") must run before the trailing-keyword
+        # loop below, which would otherwise eat " app" out of "the app called
+        # brave" and leave "the called brave". "app store" is a real name.
         want_app = False
         skip_files = force_browser  # browser flag already implies skip files
+        if not re.match(r"^(?:the\s+)?app\s+store\b", cmd_lower):
+            leading_app = re.compile(
+                r"^(?:the\s+)?(?:app|application)\s+(?:(?:called|named)\s+)?"
+            )
+            if leading_app.search(cmd_lower):
+                cmd_lower = leading_app.sub("", cmd_lower, count=1).strip()
+                cmd = leading_app.sub("", cmd, count=1).strip()
+                want_app = True
+                skip_files = True
+
+        # ── Step 3: Detect explicit app/website keywords ──────────────────────
         # Check multi-word phrases before generic " app" so "web app" is not
         # misclassified as an installed application request.
         for keyword in (" web app", " website", " site",

@@ -31,7 +31,11 @@ from cognition.capability_registry import (
 
 log = logging.getLogger("jarvis.execution_planner")
 
-_CONNECTOR_RE = re.compile(r"\b(?:and\s+then|then|after\s+that)\b|,\s*then\b|\band\b", re.I)
+_CONNECTOR_RE = re.compile(
+    r"\b(?:and\s+then|and\s+also|after\s+that|then|meanwhile|also|plus)\b|"
+    r",\s*then\b|\band\b|;",
+    re.I,
+)
 _OPS_PATTERN = (
     r"\b(tasks?|emails?|calendar|weather|temperature|cpu|ram|disk|"
     r"battery|contacts?|drive|schedule|reminder|files?|music|song)\b"
@@ -79,8 +83,26 @@ class PlanResult:
     step_results: List[Tuple[str, ExecutionResult]] = field(default_factory=list)
 
 
-_SPLIT_CONNECTOR_RE = re.compile(
-    r"\b(?:and\s+then|after\s+that|then)\b|,\s*and\b|\band\b", re.I
+# General clause separators for arbitrary N-command requests: commas,
+# semicolons, sentence-ending "?", and every common command connector.
+_CLAUSE_SPLIT_RE = re.compile(
+    r"\s*(?:;|,(?!\d)|\?(?=\s|$)|\b(?:and\s+then|and\s+also|after\s+that|"
+    r"then|meanwhile|also|plus|and)\b)\s*",
+    re.I,
+)
+_IMPERATIVE_START_RE = re.compile(
+    r"^(?:open|launch|start|close|quit|exit|kill|play|pause|resume|stop|skip|"
+    r"next|previous|prev|increase|decrease|raise|lower|reduce|drop|bump|crank|"
+    r"set|turn|mute|unmute|check|show|list|find|search|look\s+up|read|send|"
+    r"add|create|schedule|write|take|lock|shutdown|shut\s+down|sleep|focus|"
+    r"type|press|scroll|translate|get)\b",
+    re.I,
+)
+_BARE_OP_ONLY_RE = re.compile(
+    r"^(?:my\s+|the\s+)?(?:tasks?|emails?|calendar|weather|temperature|cpu|ram|"
+    r"disk|battery|contacts?|drive|schedule|reminders?|files?|music|songs?)"
+    r"(?:\s+(?:usage|status|list|level))?$",
+    re.I,
 )
 _INFO_OPENER_RE = re.compile(
     r"^(?:what|who|why|how|when|where|which|whose|define|explain|describe|"
@@ -125,6 +147,71 @@ def _clause_has_multiple_non_metric_ops(clause: str) -> bool:
     return len(ops) > 1 and bool(ops - _METRIC_ONLY_OPS)
 
 
+def _looks_like_app_name(atom: str) -> bool:
+    """True when a bare atom in an open-list is plausibly an app name.
+
+    Supports "open brave,calculator,maps" and "open file explorer, notepad".
+    Rejects data nouns ("tasks", "weather") that belong to other capabilities
+    and full sentences that must stay their own clause.
+    """
+    words = atom.split()
+    if not words or len(words) > 4:
+        return False
+    if _BARE_OP_ONLY_RE.match(atom):
+        return False
+    if "?" in atom:
+        return False
+    return True
+
+
+def _build_clauses(text: str) -> List[str]:
+    """Split an arbitrary N-operation request into independent clauses.
+
+    Understands every common way a user joins commands — commas, semicolons,
+    question marks, and connectors (and / and then / and also / then / after
+    that / meanwhile / also / plus). Handles bare app lists after ``open``
+    ("open brave,calculator,maps") and merges non-command fragments back into
+    the previous clause so multi-word arguments ("play rock and roll",
+    "tell me about black holes, relativity, and thermodynamics") stay intact.
+    """
+    from cognition.command_intent import classify_command, is_executable
+
+    atoms = [
+        a.strip(" ,?.!")
+        for a in _CLAUSE_SPLIT_RE.split((text or "").strip())
+    ]
+    atoms = [a for a in atoms if a]
+    clauses: List[str] = []
+    prev_intent = ""
+    for atom in atoms:
+        classified = classify_command(atom)
+        intent = ""
+        if classified and is_executable(classified):
+            intent = str(classified.get("intent") or "").strip()
+        standalone = (
+            bool(intent)
+            or bool(_INFO_OPENER_RE.match(atom))
+            or bool(_PRONOUN_COMMAND_RE.match(atom))
+            or bool(_IMPERATIVE_START_RE.match(atom))
+        )
+        if clauses and not standalone:
+            if prev_intent == "open_app" and _looks_like_app_name(atom):
+                clauses.append("open " + atom)
+                prev_intent = "open_app"
+                continue
+            clauses[-1] = f"{clauses[-1]} and {atom}"
+            merged = classify_command(clauses[-1])
+            prev_intent = (
+                str(merged.get("intent") or "").strip()
+                if merged and is_executable(merged)
+                else ""
+            )
+            continue
+        clauses.append(atom)
+        prev_intent = intent
+    return clauses
+
+
 def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
     """Deterministically plan requests composed of independent clauses.
 
@@ -137,16 +224,17 @@ def _plan_mixed_request(text: str) -> Optional[ExecutionPlan]:
             open_app(app="brave"),
             get_system_info(info_type="battery"),
         ]
+        "open brave,calculator,maps then tell me what is AI and meanwhile
+         play a song and increase the volume" → six ordered steps.
 
     Fires only when every clause is independently classifiable and at least
     one clause is an executable command. Pure chat/questions and requests
     with cross-clause dependencies stay on the LLM planner.
     """
     s = (text or "").strip()
-    if len(s.split()) < 3 or not _CONNECTOR_RE.search(s):
+    if not s:
         return None
-    clauses = [c.strip(" ,?.!") for c in _SPLIT_CONNECTOR_RE.split(s)]
-    clauses = [c for c in clauses if c]
+    clauses = _build_clauses(s)
     if len(clauses) < 2:
         return None
 
@@ -227,7 +315,11 @@ def is_multi_step_candidate(text: str) -> bool:
     count as multi-step execution: they describe one informational question.
     """
     s = (text or "").strip()
-    if len(s.split()) < 3:
+    if not s:
+        return False
+    # Short requests only qualify when explicitly list-separated
+    # ("open brave,calculator,maps"); plain two-word phrases stay single-step.
+    if len(s.split()) < 3 and not re.search(r"[,;?]", s):
         return False
     # Count recognisable operation nouns; the >= 2 branch fires regardless of
     # connector, since two operations in one sentence are explicitly multi-step.
@@ -437,6 +529,20 @@ def _format_report(results: List[Tuple[str, ExecutionResult]]) -> str:
     return "\n".join(lines)
 
 
+def _is_browser_search_workflow(text: str) -> bool:
+    """True for the single-step 'open <search engine> and search for X' form."""
+    if not re.match(
+        r"^(?:open|launch|go\s+to)\s+(?:google|bing|duckduckgo)\b",
+        text.strip(),
+        re.I,
+    ):
+        return False
+    if not re.search(r"\b(?:search|look\s+up)\b", text, re.I):
+        return False
+    clauses = [c.strip() for c in _build_clauses(text) if c.strip()]
+    return len(clauses) == 2
+
+
 def plan_multi_step(
     text: str,
     *,
@@ -467,6 +573,11 @@ def plan_multi_step(
     ("the task", "it", "that") in the reply resolve against that question
     rather than being treated as a fresh command.
     """
+    # "open Google and search for X" is one browser-search workflow, handled
+    # by classify_command/open_url. Splitting it would open Google twice and
+    # search a malformed query, so leave it to the single-intent path.
+    if _is_browser_search_workflow(text):
+        return None
     mixed_plan = _plan_mixed_request(text)
     if mixed_plan is not None:
         return mixed_plan

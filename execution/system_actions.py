@@ -958,6 +958,7 @@ class SystemActions:
         browser_name: str = None,
         skip_files: bool = False,
         want_app: bool = False,
+        announce: bool = True,
     ):
         """
         Unified open handler.
@@ -980,15 +981,30 @@ class SystemActions:
         target_lower = target.lower()
         from jarvis import jarvis_say
 
+        # Callers that surface the returned (ok, msg) tuple themselves pass
+        # announce=False so the user hears one result, not a "Opening..."
+        # line followed by an "Opened..." line.
+        if not announce:
+            def jarvis_say(*_args, **_kwargs):
+                return None
+
         # ── helpers ───────────────────────────────────────────────────────────
         def _launch_exe(path: str) -> bool:
             try:
                 from core.sandbox import SecureExecutionSandbox
-                if not SecureExecutionSandbox.is_safe_path(path, SecureExecutionSandbox.OPEN_APP_POLICY):
-                    logging.error(f"open_app: blocked unsafe executable launch {path!r}")
+                # Bare names like "calc.exe" are PATH lookups, not files in the
+                # workspace. Resolve them first so sandbox validation checks the
+                # real executable instead of a non-existent workspace path.
+                resolved = path
+                if not os.path.isabs(path) and not any(sep in path for sep in ("\\", "/")):
+                    found = shutil.which(path)
+                    if found:
+                        resolved = found
+                if not SecureExecutionSandbox.is_safe_path(resolved, SecureExecutionSandbox.OPEN_APP_POLICY):
+                    logging.error(f"open_app: blocked unsafe executable launch {resolved!r}")
                     jarvis_say("Access denied, Boss. The target executable is outside whitelisted boundaries.", Colors.RED)
                     return False
-                os.startfile(path)
+                os.startfile(resolved)
                 return True
             except Exception as e:
                 logging.warning(f"open_app: launch failed for {path!r}: {e}")
@@ -1043,15 +1059,14 @@ class SystemActions:
             if last_file and os.path.exists(last_file):
                 name = os.path.basename(last_file)
                 jarvis_say(f"Reopening {name}, Boss.", Colors.CYAN)
-                _open_file(last_file)
-                return
+                _ok = _open_file(last_file)
+                return _ok, f"Reopened {name}, Boss." if _ok else f"Could not open {name}, Boss."
             if last_app_name:
                 jarvis_say(f"Reopening {last_app_name.capitalize()}, Boss.", Colors.CYAN)
-                SystemActions.open_app(last_app_name, force_browser=force_browser,
-                                       browser_name=browser_name, want_app=True)
-                return
+                return SystemActions.open_app(last_app_name, force_browser=force_browser,
+                                              browser_name=browser_name, want_app=True)
             jarvis_say("I don't have anything to reopen, Boss.", Colors.YELLOW)
-            return
+            return False, "I don't have anything to reopen, Boss."
 
         # ── STEP 1.5: Canonicalize the target ─────────────────────────────────
         # Speech recognition returns "cloud" for "claude" and "cloud code"
@@ -1067,8 +1082,8 @@ class SystemActions:
             url = SystemActions.normalize_url(target)
             logging.debug(f"open_app: direct URL → {url}")
             jarvis_say(f"Opening {target_lower}, Boss.", Colors.CYAN)
-            SystemActions.open_url(url, browser_name)
-            return
+            _ok = bool(SystemActions.open_url(url, browser_name))
+            return _ok, f"Opened {target_lower}, Boss." if _ok else f"Could not open {target_lower}, Boss."
 
         # ── STEP 3: Known web-app name ────────────────────────────────────────
         # Only route to browser if user did NOT explicitly ask for a local app.
@@ -1076,8 +1091,8 @@ class SystemActions:
             url = SystemActions.WEB_APPS[target_lower]
             logging.debug(f"open_app: web-app map → {url}")
             jarvis_say(f"Opening {target_lower.capitalize()}, Boss.", Colors.CYAN)
-            SystemActions.open_url(url, browser_name)
-            return
+            _ok = bool(SystemActions.open_url(url, browser_name))
+            return _ok, f"Opened {target_lower.capitalize()}, Boss." if _ok else f"Could not open {target_lower.capitalize()}, Boss."
 
         # ── STEP 4: force_browser — skip local entirely ───────────────────────
         if force_browser:
@@ -1090,8 +1105,8 @@ class SystemActions:
                 url = f"https://www.google.com/search?q={target_lower.replace(' ', '+')}"
             logging.debug(f"open_app: force_browser → {url}")
             jarvis_say(f"Opening {target_lower.capitalize()} in browser, Boss.", Colors.CYAN)
-            SystemActions.open_url(url, browser_name)
-            return
+            _ok = bool(SystemActions.open_url(url, browser_name))
+            return _ok, f"Opened {target_lower.capitalize()} in browser, Boss." if _ok else f"Could not open {target_lower.capitalize()} in browser, Boss."
 
         # ── Detect whether target has a file extension ────────────────────────
         FILE_EXTS = (
@@ -1111,16 +1126,16 @@ class SystemActions:
             if local_path:
                 logging.debug(f"open_app: LocalAppCache (app-first) → {local_path}")
                 jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-                _launch_exe(local_path)
-                return
+                _ok = _launch_exe(local_path)
+                return _ok, f"Opened {target.capitalize()}, Boss." if _ok else f"Could not open {target.capitalize()}, Boss."
 
             # 5b. WINDOWS_APPS
             if target_lower in SystemActions.WINDOWS_APPS:
                 win_cmd = SystemActions.WINDOWS_APPS[target_lower]
                 logging.debug(f"open_app: WINDOWS_APPS → {win_cmd}")
                 jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-                _launch_exe(win_cmd)
-                return
+                _ok = _launch_exe(win_cmd)
+                return _ok, f"Opened {target.capitalize()}, Boss." if _ok else f"Could not open {target.capitalize()}, Boss."
 
             # 5c. Legacy exe scan
             _aliases = {
@@ -1136,18 +1151,18 @@ class SystemActions:
             if legacy_path:
                 logging.debug(f"open_app: legacy exe → {legacy_path}")
                 jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-                _launch_exe(legacy_path)
-                return
+                _ok = _launch_exe(legacy_path)
+                return _ok, f"Opened {target.capitalize()}, Boss." if _ok else f"Could not open {target.capitalize()}, Boss."
 
             # 5d. Web-app map fallback (e.g. "open instagram app")
             if target_lower in SystemActions.WEB_APPS:
                 url = SystemActions.WEB_APPS[target_lower]
                 jarvis_say(f"No local install found. Opening {target.capitalize()} in browser, Boss.", Colors.CYAN)
-                SystemActions.open_url(url, browser_name)
-                return
+                _ok = bool(SystemActions.open_url(url, browser_name))
+                return _ok, f"Opened {target.capitalize()} in browser, Boss." if _ok else f"Could not open {target.capitalize()} in browser, Boss."
 
             jarvis_say(f"Couldn't find '{target}' installed, Boss.", Colors.YELLOW)
-            return
+            return False, f"Couldn't find '{target}' installed, Boss."
 
         # ── STEP 6: Target has a file extension — file-only path ─────────────
         if has_file_ext:
@@ -1174,15 +1189,15 @@ class SystemActions:
                         _ds.resolved_entities["last_file"] = file_path
                     except Exception:
                         pass
-                    _open_file(file_path)
-                    return
+                    _ok = _open_file(file_path)
+                    return _ok, f"Opened {os.path.basename(file_path)}, Boss." if _ok else f"Could not open {os.path.basename(file_path)}, Boss."
             # File with extension not found — do NOT fall through to browser
             jarvis_say(
                 f"I couldn't find '{target}' on your PC, Boss. "
                 f"Make sure the file exists and JARVIS has finished indexing.",
                 Colors.YELLOW,
             )
-            return
+            return False, f"I couldn't find '{target}' on your PC, Boss."
 
         # ── STEP 7: Generic "open <name>" — file-first, then app, no browser ──
         # 7a. FileOpener (most recent match wins)
@@ -1210,24 +1225,24 @@ class SystemActions:
                     _ds.resolved_entities["last_file"] = file_path
                 except Exception:
                     pass
-                _open_file(file_path)
-                return
+                _ok = _open_file(file_path)
+                return _ok, f"Opened {os.path.basename(file_path)}, Boss." if _ok else f"Could not open {os.path.basename(file_path)}, Boss."
 
         # 7b. LocalAppCache
         local_path = LocalAppCache.find(target_lower)
         if local_path:
             logging.debug(f"open_app: LocalAppCache (generic) → {local_path}")
             jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-            _launch_exe(local_path)
-            return
+            _ok = _launch_exe(local_path)
+            return _ok, f"Opened {target.capitalize()}, Boss." if _ok else f"Could not open {target.capitalize()}, Boss."
 
         # 7c. WINDOWS_APPS
         if target_lower in SystemActions.WINDOWS_APPS:
             win_cmd = SystemActions.WINDOWS_APPS[target_lower]
             logging.debug(f"open_app: WINDOWS_APPS (generic) → {win_cmd}")
             jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-            _launch_exe(win_cmd)
-            return
+            _ok = _launch_exe(win_cmd)
+            return _ok, f"Opened {target.capitalize()}, Boss." if _ok else f"Could not open {target.capitalize()}, Boss."
 
         # 7d. Legacy exe scan
         _aliases = {
@@ -1243,8 +1258,8 @@ class SystemActions:
         if legacy_path:
             logging.debug(f"open_app: legacy exe (generic) → {legacy_path}")
             jarvis_say(f"Opening {target.capitalize()}, Boss.", Colors.CYAN)
-            _launch_exe(legacy_path)
-            return
+            _ok = _launch_exe(legacy_path)
+            return _ok, f"Opened {target.capitalize()}, Boss." if _ok else f"Could not open {target.capitalize()}, Boss."
 
         # 7e. Nothing found locally — do NOT auto-search browser for generic names
         jarvis_say(
@@ -1252,6 +1267,7 @@ class SystemActions:
             f"Say 'open {target} in browser' if you want to search online.",
             Colors.YELLOW,
         )
+        return False, f"I couldn't find '{target}' on your PC, Boss."
 
     # # NEW: Safe application termination
     PROTECTED_PROCESSES = {"explorer.exe", "system", "winlogon.exe", "csrss.exe", "smss.exe", "wininit.exe", "lsass.exe", "services.exe"}

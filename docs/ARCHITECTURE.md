@@ -97,6 +97,7 @@ flowchart TD
 - **Centralized Google OAuth** (`integrations/google/auth.py` + `service.py` + `commands.py`): one OAuth client, per-API tokens, actionable `GoogleAuthError`, silent-only background refresh unless `GOOGLE_INTERACTIVE_AUTH=1`.
 - **Tiered execution sandbox** (`core/sandbox.py`): URL/path policy enforcement, single-use approval tokens bound to exact `(action_type, params)`, default-deny handler installed by `jarvis.py`.
 - **Deterministic command rescue** (`cognition/command_intent.py`): catches imperative commands locally before calling the LLM and rescues misclassified AI output.
+- **Universal multi-command planning** (`cognition/execution_planner.py` + `cognition/capability_registry.py`): splits arbitrary N-operation natural-language requests (comma/semicolon/connector/`?` separated, mixed commands and questions) into ordered executable steps dispatched through `ExecutionOrchestrator`; capability handlers delegate privileged/OS actions to `SecureExecutionSandbox`.
 - **Isolated `veronica/` subsystem**: own DI container, lifecycle manager, interfaces, and WAL-mode SQLite database (`logs/veronica.db`).
 
 ### Known Structural Debt (Not Yet Refactored)

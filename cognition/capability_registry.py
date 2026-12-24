@@ -174,6 +174,24 @@ CAPABILITY_CATALOG: Tuple[CapabilitySpec, ...] = (
         missing_param_prompt="Should I pause, resume, skip, or go back, Boss?",
     ),
     CapabilitySpec(
+        intent="play_song",
+        capability="media_search",
+        description="Play a song or music query on YouTube or Spotify.",
+        required_params=("song",),
+        optional_params=("platform", "browser"),
+        missing_param_prompt="Which song should I play, Boss?",
+    ),
+    CapabilitySpec(
+        intent="system_action",
+        capability="system_actions",
+        description="Perform a system action: mute, unmute, volume_up, volume_down, "
+                    "set_volume (with level), lock, shutdown, or sleep. Privileged "
+                    "verbs still pass through the sandbox approval gate.",
+        required_params=("action",),
+        optional_params=("level",),
+        missing_param_prompt="Which system action should I perform, Boss?",
+    ),
+    CapabilitySpec(
         intent="open_app",
         capability="system_open_app",
         description="Launch an application by name or path.",
@@ -235,6 +253,11 @@ _PARAM_ALIASES: Dict[str, Tuple[str, ...]] = {
     "app_name": ("app", "application", "program", "appName", "appname"),
     "task": ("description", "prompt", "request", "spec"),
     "file_path": ("path", "filepath", "filename", "file_name"),
+    "song": ("query", "query_text", "title", "track", "name"),
+    "action": ("system_action", "command", "verb"),
+    "level": ("volume", "percent", "value"),
+    "platform": ("service", "site"),
+    "browser": ("browser_exec",),
 }
 
 
@@ -778,7 +801,7 @@ def _execute_builtin(
                     label=_humanize(intent),
                 )
             # Use system_actions.open_app which handles sandbox validation internally
-            ok, msg = system_actions.open_app(app_name)
+            ok, msg = system_actions.open_app(app_name, announce=False)
             return ExecutionResult(
                 ok=bool(ok),
                 status="success" if ok else "failed",
@@ -893,6 +916,105 @@ def _execute_builtin(
         tasks = scheduler_engine.list_tasks()
         msg = "Scheduled tasks:\n" + "\n".join(f"- {t}" for t in tasks) if tasks else "No scheduled tasks found, Boss."
         return ExecutionResult(ok=True, status="success", message=msg, capability=spec.capability, intent=intent, data={"tasks": tasks}, label=_humanize(intent))
+
+    # Media search / playback (sandbox-delegated, like open_url)
+    if intent == "play_song":
+        song = _extract_param(entities, "song")
+        if not song:
+            return ExecutionResult(
+                ok=False,
+                status="needs_info",
+                message="Which song should I play, Boss?",
+                capability=spec.capability,
+                intent=intent,
+                data={"missing": ["song"]},
+                label=_humanize(intent),
+            )
+        platform = _extract_param(entities, "platform") or "youtube"
+        browser = _extract_param(entities, "browser") or "brave"
+        try:
+            from core.sandbox import SecureExecutionSandbox
+
+            ok = SecureExecutionSandbox.execute_action(
+                "play_song",
+                {"song": song, "platform": platform, "browser": browser},
+            )
+        except Exception as exc:
+            log.error("Sandboxed play_song failed: %s", exc)
+            ok = False
+        return ExecutionResult(
+            ok=bool(ok),
+            status="success" if ok else "failed",
+            message=(
+                f"Playing '{song}' on {platform}, Boss."
+                if ok
+                else f"I couldn't play '{song}', Boss."
+            ),
+            capability=spec.capability,
+            intent=intent,
+            label=_humanize(intent),
+        )
+
+    # System actions (sandbox-gated: low-risk audio verbs execute directly,
+    # privileged verbs stay blocked until the sandbox approval gate passes)
+    if intent == "system_action":
+        action = _extract_param(entities, "action").lower()
+        if not action:
+            return ExecutionResult(
+                ok=False,
+                status="needs_info",
+                message="Which system action should I perform, Boss?",
+                capability=spec.capability,
+                intent=intent,
+                data={"missing": ["action"]},
+                label=_humanize(intent),
+            )
+        level_raw = _extract_param(entities, "level")
+        params: Dict[str, Any] = {"action": action}
+        if level_raw:
+            try:
+                params["level"] = int(float(level_raw.rstrip("%")))
+            except ValueError:
+                params["level"] = level_raw
+        try:
+            from core.sandbox import SecureExecutionSandbox
+
+            ok = bool(SecureExecutionSandbox.execute_action("system_action", params))
+        except Exception as exc:
+            log.error("Sandboxed system_action failed: %s", exc)
+            ok = False
+        if ok:
+            messages = {
+                "mute": "Muted, Boss.",
+                "unmute": "Unmuted, Boss.",
+                "volume_up": "Volume increased, Boss.",
+                "volume_down": "Volume decreased, Boss.",
+                "set_volume": f"Volume set to {params.get('level', 50)}%, Boss.",
+                "lock": "Locking the workstation, Boss.",
+                "sleep": "Putting the computer to sleep, Boss.",
+                "shutdown": "Shutting down, Boss.",
+            }
+            return ExecutionResult(
+                ok=True,
+                status="success",
+                message=messages.get(action, f"Done: {action}, Boss."),
+                capability=spec.capability,
+                intent=intent,
+                label=_humanize(intent),
+            )
+        privileged = action in ("lock", "sleep", "shutdown")
+        return ExecutionResult(
+            ok=False,
+            status="pending" if privileged else "failed",
+            message=(
+                f"Confirmation required before I can {action}, Boss."
+                if privileged
+                else f"I couldn't perform '{action}', Boss."
+            ),
+            capability=spec.capability,
+            intent=intent,
+            label=_humanize(intent),
+        )
 
     # Media control
     if intent == "media_control":

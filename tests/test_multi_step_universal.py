@@ -20,7 +20,6 @@ from unittest.mock import MagicMock
 import pytest
 
 import config  # noqa: F401  (config.py vs cv2/pyscreeze shadowing guard)
-
 from cognition.capability_registry import ExecutionResult
 from cognition.execution_planner import (
     ExecutionOrchestrator,
@@ -29,7 +28,6 @@ from cognition.execution_planner import (
     is_multi_step_candidate,
     plan_multi_step,
 )
-
 
 # ── Test case definitions ────────────────────────────────────────────────────
 
@@ -69,9 +67,7 @@ def test_is_multi_step_candidate_false_for_truly_single_step():
         "show my unread emails",
         "check the weather in Ahmedabad",
     ]:
-        assert not is_multi_step_candidate(text), (
-            f"'{text}' should NOT be a multi-step candidate"
-        )
+        assert not is_multi_step_candidate(text), f"'{text}' should NOT be a multi-step candidate"
 
 
 # ── 2. The classifier must not own the whole multi-step request ──────────────
@@ -111,17 +107,15 @@ def test_plan_multi_step_returns_a_plan_for_all_three_cases():
     import json
 
     for case in CASES:
-        def fake_llm(**kw):
-            body = {"steps": [{"id": "s1", "intent": case["steps"][0]},
-                              {"id": "s2", "intent": case["steps"][1]}]}
+
+        def fake_llm(steps=case["steps"], **kw):
+            body = {"steps": [{"id": "s1", "intent": steps[0]}, {"id": "s2", "intent": steps[1]}]}
             return {"choices": [{"message": {"content": json.dumps(body)}}]}
 
         plan = plan_multi_step(case["request"], llm_fn=fake_llm)
         assert plan is not None, f"Planner returned None for: {case['request']}"
         intents = [s.intent for s in plan.steps]
-        assert intents == case["steps"], (
-            f"Expected {case['steps']} but got {intents} for '{case['request']}'"
-        )
+        assert intents == case["steps"], f"Expected {case['steps']} but got {intents} for '{case['request']}'"
 
 
 def test_plan_multi_step_never_returns_less_than_two_steps_for_multi():
@@ -227,8 +221,9 @@ def test_independent_step_runs_even_when_other_fails():
     )
     assert res.status == "partial"
     assert len(res.step_results) == 2
-    s1_result = dict((sid, r) for sid, r in res.step_results)["s1"]
-    s2_result = dict((sid, r) for sid, r in res.step_results)["s2"]
+    results_by_id = dict(res.step_results)
+    s1_result = results_by_id["s1"]
+    s2_result = results_by_id["s2"]
     assert s1_result.ok is False
     assert s2_result.ok is True
 
@@ -243,7 +238,7 @@ def test_multi_step_priority_in_jarvis_layer2():
     from pathlib import Path
 
     src = (Path(__file__).resolve().parent.parent / "jarvis.py").read_text(encoding="utf-8")
-    layer2 = src[src.index("LAYER 2: AI ROUTING"):]
+    layer2 = src[src.index("LAYER 2: AI ROUTING") :]
 
     planner_check = layer2.index("is_multi_step_candidate(command)")
     classify_call = layer2.index("_pre = classify_command(command)")
@@ -288,9 +283,7 @@ def test_get_weather_without_location_returns_needs_info():
         system_actions=MagicMock(),
     )
     assert res is not None
-    assert res.status == "needs_info", (
-        f"Missing location should trigger needs_info, got {res.status}"
-    )
+    assert res.status == "needs_info", f"Missing location should trigger needs_info, got {res.status}"
     assert "location" in res.message.lower() or "city" in res.message.lower()
 
 
@@ -298,21 +291,27 @@ def test_get_weather_without_location_returns_needs_info():
 
 
 # 1. Two commands
-@pytest.mark.parametrize("text", [
-    "Check my calendar and tell me my CPU usage.",
-    "Show my unread emails and open google.com.",
-    "Find Raj in my contacts and play lofi music.",
-    "Check my Google Tasks and check my RAM usage.",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Check my calendar and tell me my CPU usage.",
+        "Show my unread emails and open google.com.",
+        "Find Raj in my contacts and play lofi music.",
+        "Check my Google Tasks and check my RAM usage.",
+    ],
+)
 def test_multi_step_detects_two_commands(text):
     assert is_multi_step_candidate(text), f"Two-command request should be multi-step: {text!r}"
 
 
 # 2. One command + one AI chat (AI chat is not executable; classifier sees one)
-@pytest.mark.parametrize("text", [
-    "Check my CPU usage and explain quantum computing.",
-    "Show my unread emails and tell me about black holes.",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Check my CPU usage and explain quantum computing.",
+        "Show my unread emails and tell me about black holes.",
+    ],
+)
 def test_multi_step_detects_command_plus_chat(text):
     # chat portions are not in the ops vocabulary, so each clause counts as one
     # operation keyword → 1 op from the command side. The ops keyword pattern
@@ -320,37 +319,167 @@ def test_multi_step_detects_command_plus_chat(text):
     # the important check is the classifier does NOT claim a full single
     # intent that would mask the execution side.
     from cognition.command_intent import classify_command
+
     result = classify_command(text)
     # classifier may claim only one side; planner/mixed path must not drop either
     assert result is None or result.get("intent") not in ("chat",)
 
 
 # 3. Three AI chat (none is execution)
-@pytest.mark.parametrize("text", [
-    "Explain black holes, what is the meaning of life, and tell me a joke.",
-    "Tell me about quantum computing, relativity, and thermodynamics.",
-    "How are you? Who are you? What can you do?",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Explain black holes, what is the meaning of life, and tell me a joke.",
+        "Tell me about quantum computing, relativity, and thermodynamics.",
+        "How are you? Who are you? What can you do?",
+    ],
+)
 def test_chat_only_not_multi_step(text):
     assert not is_multi_step_candidate(text), f"Chat-only request should not trigger planner: {text!r}"
     from cognition.command_intent import classify_command
+
     assert classify_command(text) is None, f"Chat-only must not classify as command: {text!r}"
 
 
 # 4. Two commands + two AI chat (mixed)
-@pytest.mark.parametrize("text", [
-    "Check my calendar and open google.com and explain recursion and tell me a joke.",
-    "Show my CPU usage and check weather in Ahmedabad and what is a black hole and how are you.",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Check my calendar and open google.com and explain recursion and tell me a joke.",
+        "Show my CPU usage and check weather in Ahmedabad and what is a black hole and how are you.",
+    ],
+)
 def test_multi_step_detects_two_commands_two_chat(text):
     assert is_multi_step_candidate(text), f"Mixed request should be multi-step: {text!r}"
 
 
 # 5. Five commands
-@pytest.mark.parametrize("text", [
-    "Check my calendar, emails, tasks, weather and CPU usage.",
-    "Open google.com, find Raj's contacts, list scheduled tasks, read emails and check RAM.",
-    "Check CPU, RAM, disk, battery and weather.",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Check my calendar, emails, tasks, weather and CPU usage.",
+        "Open google.com, find Raj's contacts, list scheduled tasks, read emails and check RAM.",
+        "Check CPU, RAM, disk, battery and weather.",
+    ],
+)
 def test_multi_step_detects_five_commands(text):
     assert is_multi_step_candidate(text), f"Five-command request should be multi-step: {text!r}"
+
+
+# ── Live-path regression: leading "open" requests & app qualifiers ───────────
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("open app brave", "brave"),
+        ("open the app called brave", "brave"),
+        ("open the application maps", "maps"),
+        ("open app store", "app store"),
+    ],
+)
+def test_parse_open_strips_leading_app_qualifier(text, expected):
+    from cognition.command_parser import CommandParser
+
+    assert CommandParser.parse_open(text)["app"] == expected
+
+
+def test_planner_splits_open_brave_and_maps():
+    plan = plan_multi_step("open brave and maps", llm_fn=lambda **k: None)
+    assert plan is not None
+    assert [(s.intent, s.entities.get("app") or s.entities.get("app_name")) for s in plan.steps] == [
+        ("open_app", "brave"),
+        ("open_app", "maps"),
+    ]
+
+
+def test_planner_splits_open_app_qualifier_and_maps():
+    plan = plan_multi_step("open app brave and maps", llm_fn=lambda **k: None)
+    assert plan is not None
+    assert [(s.intent, s.entities.get("app") or s.entities.get("app_name")) for s in plan.steps] == [
+        ("open_app", "brave"),
+        ("open_app", "maps"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_intents"),
+    [
+        (
+            "open brave,open calculator,tell me what is AI,open maps, increase the volume, play a song",
+            ["open_app", "open_app", "answer_question", "open_app", "system_action", "play_song"],
+        ),
+        (
+            "open brave,calculator,maps then tell me what is AI and meanwhile play a song and increase the volume",
+            ["open_app", "open_app", "open_app", "answer_question", "play_song", "system_action"],
+        ),
+    ],
+)
+def test_planner_splits_arbitrary_n_commands(text, expected_intents):
+    plan = plan_multi_step(text, llm_fn=lambda **k: None)
+    assert plan is not None
+    assert [s.intent for s in plan.steps] == expected_intents
+    apps = [s.entities["app"] for s in plan.steps if s.intent == "open_app"]
+    assert apps == ["brave", "calculator", "maps"]
+    assert any(s.intent == "play_song" for s in plan.steps)
+    assert any(s.intent == "system_action" and s.entities.get("action") == "volume_up" for s in plan.steps)
+
+
+def test_search_for_drops_leading_for():
+    from cognition.command_intent import classify_command
+
+    result = classify_command("search for fastapi tutorials")
+    assert result is not None
+    assert result["entities"]["url"] == "https://www.google.com/search?q=fastapi+tutorials"
+
+
+def test_open_engine_and_search_stays_single_open_url():
+    from cognition.command_intent import classify_command
+
+    text = "Open Google and search for FastAPI tutorials."
+    result = classify_command(text)
+    assert result is not None and result["intent"] == "open_url"
+    assert result["entities"]["url"] == "https://www.google.com/search?q=fastapi+tutorials"
+    # Planner must not hijack this into open_app(google) + a malformed search.
+    assert plan_multi_step(text, llm_fn=lambda **k: None) is None
+
+
+def test_handle_command_multi_open_goes_through_planner_not_greedy_intercept():
+    """Live bug: 'open brave and maps' was swallowed by the Open intercept and
+    searched for an app literally named 'brave and maps'. The early planner
+    gate must run before that intercept."""
+    from unittest.mock import patch
+
+    import jarvis
+    from cognition import execution_planner as ep
+    from modules.launcher import LauncherOrchestrator
+
+    handled = {}
+    engine = jarvis.JarvisEngine.__new__(jarvis.JarvisEngine)
+    engine.memory = MagicMock()
+    for attr in ("_pending_task_delete", "_pending_automation", "_last_action_context"):
+        setattr(engine, attr, None)
+    routine = MagicMock()
+    routine.handle_cli_command.return_value = False
+    engine.routine_engine = routine
+
+    def fake_plan(*a, **k):
+        handled["planned"] = True
+        return MagicMock(name="plan")
+
+    def fake_execute(plan, dispatch_kwargs=None):
+        handled["executed"] = True
+        return ExecutionResult(ok=True, status="success", message="Opened Brave and Maps.")
+
+    with (
+        patch.object(jarvis, "jarvis_say", lambda *a, **k: handled.setdefault("said", a[0])),
+        patch.object(jarvis.JarvisEngine, "_build_ai_context", lambda self: {}),
+        patch.object(jarvis.JarvisEngine, "_record_turn", lambda self, *a, **k: None),
+        patch.object(ep, "plan_multi_step", side_effect=fake_plan),
+        patch.object(ep.ExecutionOrchestrator, "execute_plan", side_effect=fake_execute),
+        patch.object(LauncherOrchestrator, "launch") as mock_launch,
+    ):
+        engine.handle_command("open brave and maps")
+
+    assert handled.get("planned") and handled.get("executed")
+    mock_launch.assert_not_called()

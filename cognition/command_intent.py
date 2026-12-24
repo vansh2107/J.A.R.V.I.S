@@ -729,11 +729,25 @@ def classify_command(text: str) -> Optional[Dict]:
     m = _OPEN_RE.match(low)
     if m:
         app = m.group(2).strip()
-        # "open brave and check battery" is a multi-step request, never an app
-        # named after the whole remainder. Decline here so the planner (or AI
-        # router) can split it instead of failing to launch the joined text.
+        # "open app brave" / "open the application called brave" carries a
+        # target-type qualifier, not part of the program name. "app store" is
+        # a real name and stays untouched.
+        if not re.match(r"^(?:the\s+)?app\s+store\b", app, re.I):
+            app = re.sub(
+                r"^(?:the\s+)?(?:app|application)\s+(?:(?:called|named)\s+)?",
+                "",
+                app,
+                flags=re.I,
+            ).strip() or app
+        # "open brave and check battery" / "open brave,calculator,maps" is a
+        # multi-step request, never an app named after the whole remainder.
+        # Decline here so the planner (or AI router) can split it instead of
+        # failing to launch the joined text.
         if re.search(
-            r"\b(?:and\s+then|after\s+that|then)\b|,\s*and\b|\band\b", app, re.I
+            r"[,;?]|\b(?:and\s+then|and\s+also|after\s+that|then|meanwhile|"
+            r"also|plus|and)\b",
+            app,
+            re.I,
         ):
             return None
         # "open youtube in brave" names a browser, not an app called
@@ -751,6 +765,11 @@ def classify_command(text: str) -> Optional[Dict]:
     if m:
         target = m.group(1).strip()
         query = (m.group(2) or "").strip()
+        # "search for fastapi tutorials": the regex stops at the first token,
+        # so "for" lands in target with no query. It is a search phrase, not a
+        # site name — move the rest into the query.
+        if not query and re.match(r"^for\s+", target, re.I):
+            target = re.sub(r"^for\s+", "", target, count=1, flags=re.I).strip()
 
         # Pull an explicit browser out of the target ("youtube in brave") so it
         # is honoured instead of being glued to the site name, and drop a
