@@ -70,6 +70,9 @@ class VeronicaDatabase(IDatabase):
         def connect():
             conn = sqlite3.connect(clean_path, check_same_thread=False, timeout=30.0)
             conn.row_factory = sqlite3.Row
+            # Disable Python's implicit transaction management so explicit
+            # BEGIN/COMMIT/ROLLBACK in execute_batch don't collide.
+            conn.isolation_level = None
             # Enable WAL mode and normal synchronization for lightning fast concurrent execution
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")

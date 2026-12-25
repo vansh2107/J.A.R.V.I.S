@@ -332,4 +332,4 @@ class VeronicaMemoryEngine(IMemoryEngine, IMemoryManager):
                 VeronicaLogger.error(f"Error inside background memory consolidation loop: {e}")
 
             # Consolidate observations every 120 seconds
-            await asyncio.sleep(VeronicaConfig.MEMORY_CONSOLIDATION_INTERVAL_SEC)
+            await asyncio.sleep(VeronicaConfig.CONSOLIDATION_INTERVAL_SEC)
