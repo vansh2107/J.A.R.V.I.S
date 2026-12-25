@@ -931,6 +931,7 @@ class SystemActions:
         "photos":       "shell:AppsFolder\\Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
         "store":        "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
         "mail":         "shell:AppsFolder\\microsoft.windowscommunicationsapps_8wekyb3d8bbwe!microsoft.windowslive.mail",
+        "calculator":   "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
         # Windows URI schemes
         "clock":        "ms-clock:",
         "alarm":        "ms-clock:",
@@ -941,7 +942,6 @@ class SystemActions:
         "snip":         "ms-screenclip:",
         "snipping tool":"ms-screenclip:",
         # Built-in executables
-        "calculator":   "calc.exe",
         "calc":         "calc.exe",
         "paint":        "mspaint.exe",
         "notepad":      "notepad.exe",
