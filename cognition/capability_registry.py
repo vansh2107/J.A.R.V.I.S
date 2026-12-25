@@ -709,7 +709,7 @@ def _execute_builtin(
         )
 
     # Weather / System Info / File Search / Open URL / Open App / Write Code
-    if intent in ("get_weather", "get_system_info", "find_file", "open_url", "open_app", "write_code"):
+    if intent in ("get_weather", "get_system_info", "find_file", "open_url", "open_app", "focus_app", "write_code"):
         if system_actions is None:
             from execution.system_actions import SystemActions as _default_sa
             system_actions = _default_sa
@@ -830,9 +830,7 @@ def _execute_builtin(
                     data={"missing": ["app_name"]},
                     label=_humanize(intent),
                 )
-            from execution.system_actions import SystemActions
-
-            ok = SystemActions.focus_app(app_name)
+            ok = system_actions.focus_app(app_name)
             msg = f"Switched to {app_name}" if ok else f"Could not find a running window for {app_name}"
             return ExecutionResult(
                 ok=bool(ok),
