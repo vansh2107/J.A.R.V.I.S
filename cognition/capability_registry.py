@@ -818,6 +818,31 @@ def _execute_builtin(
                 label=_humanize(intent),
             )
 
+        if intent == "focus_app":
+            app_name = _extract_param(entities, "app_name")
+            if not app_name:
+                return ExecutionResult(
+                    ok=False,
+                    status="needs_info",
+                    message="Which application should I switch to, Boss?",
+                    capability=spec.capability,
+                    intent=intent,
+                    data={"missing": ["app_name"]},
+                    label=_humanize(intent),
+                )
+            from execution.system_actions import SystemActions
+
+            ok = SystemActions.focus_app(app_name)
+            msg = f"Switched to {app_name}" if ok else f"Could not find a running window for {app_name}"
+            return ExecutionResult(
+                ok=bool(ok),
+                status="success" if ok else "failed",
+                message=msg,
+                capability=spec.capability,
+                intent=intent,
+                label=_humanize(intent),
+            )
+
         if intent == "write_code":
             file_path = _extract_param(entities, "file_path")
             code = _extract_param(entities, "code")
