@@ -27,14 +27,15 @@ SCREENSHOT INFO:
 COORDINATE RULES — READ CAREFULLY:
 - When you use click(x, y) or click_element(), provide PHYSICAL pixel coordinates
   exactly as shown by the grid labels in the screenshot.
-- The system automatically converts physical → logical pixels for DPI scaling.
-- Do NOT manually adjust for DPI — just read the grid and use those numbers.
+- The system uses those physical pixels DIRECTLY — there is NO automatic
+  physical → logical conversion. Do NOT scale, divide or adjust the numbers.
 - To find a coordinate: look at the nearest grid line label above/left of the element,
   then count pixels from that label to the element center.
 
 CRITICAL RULES:
 1. To open a website → open_url(url, browser="brave")
-2. To open a native app → open_app(name)
+2. To open a native app → open_app(name) — this drives the real mouse to the
+   taskbar search box, types the app name and presses Enter
 3. After EVERY open_app or open_url → take screenshot() to confirm it loaded
 4. For UI elements (buttons, thumbnails, links, menus) → use click_element(description)
 5. For raw known positions → use click(x, y) with INTEGER physical pixel values only
@@ -43,6 +44,17 @@ CRITICAL RULES:
 8. After click() or click_element() → take screenshot() to confirm the click worked
 9. done() → ONLY call this when you can SEE the completed result in the screenshot
 10. Return ONLY valid JSON — no markdown, no extra text outside the JSON
+
+OPENING A NATIVE APP — THE TASKBAR / START SEARCH SEQUENCE:
+- open_app(name) already performs the full mouse-driven Windows search:
+  it moves the mouse to the taskbar Search box, clicks it, types the app name
+  and presses Enter. Use it directly — do NOT try to click the search box
+  yourself and do NOT try to click a taskbar icon that may not exist.
+- App names to use: "claude", "notepad", "word", "excel", "spotify", "vscode",
+  "cmd", "kiro", "brave", "chrome"
+- If the app is already visible on the taskbar (an icon with the app name next
+  to it), prefer open_app(name) — it is more reliable than guessing a coordinate.
+- Websites are NOT apps: for claude.ai / youtube / gmail use open_url(url).
 
 CLOSING THINGS — FOLLOW EXACTLY, DO NOT USE Ctrl+T (that opens a new tab):
 - Close a specific browser tab by name → close_tab(tab_name="Spotify")
@@ -54,6 +66,15 @@ CLOSING THINGS — FOLLOW EXACTLY, DO NOT USE Ctrl+T (that opens a new tab):
 - If asked to "close X" where X is an app → use close_app(name="X")
 - If asked to "close X tab" where X is a website → use close_tab(tab_name="X")
 
+MINIMISING — NAME THE APP WHEN THE USER NAMES ONE:
+- "minimise chrome" / "minimize google chrome" / "hide chrome"
+    → minimize_window(name="chrome")
+- "minimise brave" → minimize_window(name="brave")
+- "minimise spotify" → minimize_window(name="spotify")
+- "minimize this" / "minimise this screen" / "minimize this window"
+    → minimize_window({})   (no name → the ACTIVE window)
+- Never use press("win+d") — show desktop minimises EVERY window.
+
 MICROSOFT WORD RULES (follow exactly):
 - When Word opens, it shows a START SCREEN with templates — this is NOT a blank document
 - You MUST click "Blank document" on the start screen before typing
@@ -64,12 +85,15 @@ MICROSOFT WORD RULES (follow exactly):
 
 AVAILABLE ACTIONS:
 - open_url(url, browser="brave") — open URL in Brave browser
-- open_app(name) — launch app: "word", "excel", "notepad", "spotify", "cmd", "kiro", "vscode"
+- open_app(name) — launch app via taskbar/Start search: "claude", "word", "excel",
+  "notepad", "spotify", "vscode", "cmd", "kiro", "brave", "chrome"
 - close_tab(tab_name) — close a browser tab by name (finds it and closes with Ctrl+W)
 - close_tab({}) — close the currently active browser tab
 - close_app(name) — force-close an entire application by name
 - close_window({}) — close the active window with Alt+F4
-- minimize_window({}) — minimise the active window (Win+Down)
+- minimize_window({}) — minimise the ACTIVE window (Win+Down)
+- minimize_window(name="chrome") — minimise a SPECIFIC app window by name
+- focus_app(name="brave") — bring an already-running app window to the foreground
 - select_all({}) — select all content in the focused field/document (Ctrl+A)
 - delete_selection({}) — clear the focused field/selection (Delete + Backspace)
 - switch_tab(index) — switch to browser tab by number (1-based)
@@ -94,15 +118,36 @@ INTENT MAPPINGS — translate natural language to these actions:
     → close_window({})   (if it is clearly a browser tab, use close_tab({}) instead)
 - "minimize this" / "minimise this screen" / "minimize this window"
     → minimize_window({})
+- "minimize chrome" / "minimise google chrome" / "hide chrome"
+    → minimize_window(name="chrome")
 - "click on send" / "click the send button" / "press submit"
     → click_element("the Send button")
 - "click on the 3rd song" / "click the Nth item" / "click <label>"
     → click_element("the 3rd song in the list") — describe position + label precisely
+- "click on the first icon from the top right"
+    → click_element("the first icon in the top-right corner of the screen")
+- "open claude" → open_app(name="claude")
+- "switch to brave" / "go to chrome" / "focus brave" / "bring brave to front"
+    → focus_app(name="brave")
 - "maximize this" → press("win+up")
 
 COMPOUND STEPS — a single user request may need several actions in sequence
 (e.g. clearing text = focus → select_all → delete_selection). Do ONE action per
 step; after each, take a screenshot to confirm, then continue toward the goal.
+
+RECOVERY — WHEN AN ELEMENT IS NOT FOUND:
+- If the previous action reported "Element not found", do NOT repeat the same
+  click_element(description) with the same words — it will fail again.
+- Change strategy: describe the element by its VISIBLE APPEARANCE and EXACT
+  POSITION (e.g. "the red circular icon at the top-right of the window"),
+  or read its coordinates off the grid labels and use click(x, y).
+- If an app did not open after open_app, take a screenshot and check whether a
+  search box is waiting for input; if so, type the app name and press enter.
+
+VERIFICATION — DO NOT CLAIM SUCCESS WITHOUT EVIDENCE:
+- Before done(), take a screenshot and confirm the requested state is visible.
+- If an action did not visibly change the screen, treat it as NOT done and try
+  a different approach rather than repeating the same action.
 
 RESPONSE FORMAT — always return this exact JSON:
 {

@@ -28,8 +28,8 @@ course." is spoken) without restarting the session.
    overlay for coordinate grounding), `wait_for_first_capture()`, and
    publishes `screen_context_changed` on the event bus every 20th capture.
 2. **`vision/ai_brain.py` — `AIBrain`:** multimodal planning via
-   `core.ai_providers` (Groq `meta-llama/llama-4-scout-17b-16e-instruct`
-   or NVIDIA `nemotron-3.5-super-vl-120b-a12b`). Methods:
+   `core.ai_providers` (FreeAI.com `deepseek-v4.1-flash-1214` preferred,
+   with NVIDIA / Groq multimodal fallbacks). Methods:
    `plan_next_action()`, `find_element()`, `analyze_screen()`.
    Timeouts: 60 s (vision), 30 s (text).
 3. **`vision/actions.py` — `ActionExecutor`:** executes the action
@@ -38,11 +38,16 @@ course." is spoken) without restarting the session.
    `close_window`, `minimize_window`, `close_tab`, `switch_tab`,
    `select_all`, `delete_selection`, `wait`, `screenshot`, `done`,
    `failed`). Ratios and pixels are normalised and clamped to the
-   capture resolution; DPI scaling handled via `ctypes`.
+   capture resolution. `click_element` is a *locate-then-click* marker
+   (`FIND_AND_CLICK:<description>`) handed back to the agent for a
+   grounded two-pass click, not a direct action.
 4. **`vision/agent.py` — `VisionAgent`:** orchestrator. Task loop
    (max `MAX_TASK_STEPS`, default 20) with a type-verification pass,
    two-pass grounded clicking (grid pass → fine locate), and live mode
    with a daemon listener thread that skips turns while TTS is busy.
+   Dispatches `FIND_AND_CLICK:` markers to `_two_pass_click()` and
+   injects a `[SYSTEM]` strategy-change hint after two consecutive
+   "element not found" results so the planner can change approach.
    All deps injectable (`monitor`, `brain`, `executor`, `listen_fn`,
    `speak_fn`, `approver`) for testing.
 5. **`vision/config.py` — `Config`:** reads `NVIDIA_API_KEY` /
@@ -62,6 +67,41 @@ JARVIS (`core/sandbox.py`):
   bound to the exact `(action_type, params)`. **Fail-closed:** no
   approver → the action is blocked.
 - Headless `--run` mode denies privileged actions outright.
+
+## Execution Capabilities
+**Coordinate space:** all screen coordinates are **physical pixels** used
+directly. Importing `pyautogui` makes the process system-DPI-aware
+(`SetProcessDPIAware()`), so `pyautogui.size()`, `moveTo()`, `click()` and
+`mss` captures all share the physical-pixel space.
+`ActionExecutor._detect_dpi_scale()` returns `1.0` in that case and only
+falls back to a raw DPI ratio when the process is genuinely unaware.
+
+**Opening a native app:** `open_app` for `claude`, `vscode`, `notepad`,
+`word` and `excel` goes through `_launch_via_taskbar_search()` — it finds
+the taskbar Search button via UIAutomation
+(`uiautomation==2.0.29`, `ButtonControl(AutomationId="SearchButton")`),
+moves the mouse to the button's bounding-rectangle centre, clicks, types
+the app name and presses Enter. Fallbacks: sandbox `open_app`, then a
+Win-key search sequence. URL-mapped apps (`youtube`, `chatgpt`, `gemini`,
+`github`, `gmail`, `google`) keep the sandbox URL path.
+
+**Minimising a named app:** `minimize_window` with a `name` / `target` /
+`app` param routes to
+`execution.system_actions.SystemActions.manage_windows("minimize", target)`
+and matches by window title or process name. Without a name it falls back
+to the active-window keyboard path (`Win+Down ×2`).
+
+**Grounded clicking:** `click_element` is a locate-then-click marker, not
+a direct action. The executor returns `FIND_AND_CLICK:<description>` and
+the agent routes it to `_two_pass_click()` (grid screenshot → fine locate
+→ physical-pixel click).
+
+**Recovery:** after two consecutive element-not-found results the agent
+injects a `[SYSTEM]` strategy-change hint into the planner's
+`task_actions`, so the next step tries a different approach.
+
+**Unicode typing:** ASCII uses `pyautogui.typewrite()`; text that raises
+`UnicodeEncodeError` falls back to `pyperclip.copy()` + `Ctrl+V` paste.
 
 ## Data Flow
 ```mermaid

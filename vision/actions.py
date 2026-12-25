@@ -62,9 +62,39 @@ class ActionExecutor:
 
     @staticmethod
     def _detect_dpi_scale() -> float:
-        """Detect Windows DPI scaling factor (96 DPI = 1.0, 120 DPI = 1.25, etc.)"""
+        """Detect effective DPI scale for pyautogui coordinates.
+
+        pyautogui (via pyscreeze/mouseinfo) calls SetProcessDPIAware() at
+        import time, making the process system-DPI-aware.  In that mode
+        pyautogui.size(), moveTo(), click(), and mss screenshots all use
+        *physical* pixels directly.  Dividing by the raw DPI ratio would
+        shrink coordinates to ~80 % of their intended position (e.g.
+        taskbar y=1050 → 840), missing targets entirely.
+
+        Returns 1.0 when the process is DPI-aware (the normal case after
+        importing pyautogui).  Falls back to the raw DPI ratio only when
+        the process is genuinely unaware.
+        """
         try:
             import ctypes
+
+            aware = False
+            shcore = getattr(ctypes.windll, "shcore", None)
+            if shcore is not None:
+                val = ctypes.c_int(0)
+                try:
+                    shcore.GetProcessDpiAwareness(None, ctypes.byref(val))
+                    aware = val.value != 0  # 0 = unaware
+                except Exception:
+                    pass
+            if not aware:
+                try:
+                    aware = bool(ctypes.windll.user32.IsProcessDPIAware())
+                except Exception:
+                    pass
+            if aware:
+                return 1.0
+
             hdc = ctypes.windll.user32.GetDC(0)
             dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
             ctypes.windll.user32.ReleaseDC(0, hdc)
@@ -99,6 +129,7 @@ class ActionExecutor:
             "close_app": self._close_app,
             "close_window": self._close_window,
             "minimize_window": self._minimize_window,
+            "focus_app": self._focus_app,
             "select_all": self._select_all,
             "delete_selection": self._delete_selection,
             "switch_tab": self._switch_tab,
@@ -194,9 +225,23 @@ class ActionExecutor:
 
     def _type(self, params: dict) -> str:
         text = params.get("text", "")
-        # Small interval between keystrokes for reliability
-        pyautogui.typewrite(text, interval=0.05)
-        return f"Typed: {text[:50]}{'...' if len(text) > 50 else ''}"
+        if not text:
+            return "Typed nothing (empty text)"
+        # typewrite only supports ASCII; use clipboard paste for anything else
+        try:
+            text.encode("ascii")
+            pyautogui.typewrite(text, interval=0.05)
+        except UnicodeEncodeError:
+            try:
+                import pyperclip
+                pyperclip.copy(text)
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.1)
+            except Exception as exc:
+                logging.warning(f"Unicode type failed, falling back to typewrite: {exc}")
+                pyautogui.typewrite(text.encode("ascii", "ignore").decode(), interval=0.05)
+        label = text[:50] + ("..." if len(text) > 50 else "")
+        return f"Typed: {label}"
 
     def _press(self, params: dict) -> str:
         key = params.get("key", "")
@@ -229,10 +274,12 @@ class ActionExecutor:
     def _open_app(self, params: dict) -> str:
         name = params.get("name", "").lower().strip()
 
-        # Direct URL mappings — open in Brave by default
+        # Apps to launch via taskbar / Start-menu search (mouse-driven)
+        _NATIVE_SEARCH_APPS = {"claude", "vscode", "notepad", "word", "excel"}
+
+        # Direct URL mappings — open in Brave by default (websites only, not native apps)
         url_map = {
             "youtube":  "https://www.youtube.com",
-            "claude":   "https://claude.ai",
             "chatgpt":  "https://chatgpt.com",
             "gemini":   "https://gemini.google.com",
             "github":   "https://github.com",
@@ -248,7 +295,13 @@ class ActionExecutor:
         if name.startswith("http://") or name.startswith("https://"):
             return self._open_url_via_sandbox(name, "brave", name)
 
-        # Native app — route through the sandbox (validates + dispatches via SystemActions)
+        # Native app — try mouse-driven taskbar/Start search first for known apps
+        if name in _NATIVE_SEARCH_APPS:
+            result = self._launch_via_taskbar_search(name)
+            if result:
+                return result
+
+        # Route through the sandbox (validates + dispatches via SystemActions)
         ok, err = self._sandbox_execute("open_app", {"app": name})
         if ok:
             time.sleep(2)
@@ -256,7 +309,7 @@ class ActionExecutor:
         if err:
             logging.warning(f"Vision open_app sandbox refused '{name}': {err}")
 
-        # Fallback: Windows search
+        # Fallback: keyboard-only Windows search
         pyautogui.hotkey("win")
         time.sleep(0.8)
         pyautogui.typewrite(name, interval=0.05)
@@ -264,6 +317,44 @@ class ActionExecutor:
         pyautogui.press("enter")
         time.sleep(2)
         return f"Searched and opened: {name}"
+
+    def _launch_via_taskbar_search(self, name: str) -> str:
+        """Click the taskbar Search button, type the app name, press Enter.
+
+        Uses UIAutomation to locate the SearchButton reliably.  Returns an
+        empty string when UIA is unavailable so callers can fall through.
+        """
+        try:
+            import uiautomation as auto
+        except ImportError:
+            logging.debug("uiautomation not installed; skipping taskbar search launcher")
+            return ""
+
+        try:
+            btn = auto.ButtonControl(AutomationId="SearchButton", searchDepth=12)
+            if not btn.Exists(maxSearchSeconds=2):
+                logging.debug("Taskbar SearchButton not found")
+                return ""
+            rect = btn.BoundingRectangle
+            cx = int((rect.left + rect.right) / 2)
+            cy = int((rect.top + rect.bottom) / 2)
+            pyautogui.moveTo(cx, cy, duration=0.3)
+            time.sleep(0.15)
+            pyautogui.click(cx, cy)
+            time.sleep(0.8)
+            # Type the app name (ASCII-safe for common app names)
+            try:
+                name.encode("ascii")
+                pyautogui.typewrite(name, interval=0.05)
+            except UnicodeEncodeError:
+                self._type({"text": name})
+            time.sleep(1.2)
+            pyautogui.press("enter")
+            time.sleep(2.5)
+            return f"Opened {name} via taskbar search"
+        except Exception as exc:
+            logging.warning(f"Taskbar search launch failed for '{name}': {exc}")
+            return ""
 
     def _open_url_via_sandbox(self, url: str, browser: str, label: str) -> str:
         """Open a URL through the sandbox; fall back to a direct Brave launch."""
@@ -357,17 +448,48 @@ class ActionExecutor:
 
     def _minimize_window(self, params: dict) -> str:
         """
-        Minimise the currently focused window.
-        Win+Down minimises a normal (non-maximised) window; on a maximised
-        window the first Win+Down restores it, so we send it twice to be sure.
-        Falls back to Super+D (show desktop) is intentionally NOT used because
-        that minimises EVERY window — too destructive for 'minimize this'.
+        Minimise a window.  When *name* / *target* / *app* is given in params,
+        find that specific window via SystemActions.manage_windows.  Otherwise
+        minimise the currently focused window with Win+Down ×2.
         """
+        target = (
+            params.get("name") or params.get("target") or params.get("app") or ""
+        ).strip()
+        if target:
+            try:
+                from execution.system_actions import SystemActions
+
+                ok, msg = SystemActions.manage_windows("minimize", target)
+                if ok:
+                    return f"Minimised {target}"
+                return f"FAILED: could not minimise '{target}' — {msg}"
+            except Exception as exc:
+                logging.warning(f"Named minimize failed for '{target}': {exc}")
+                return f"FAILED: could not minimise '{target}' — {exc}"
+
         pyautogui.hotkey("win", "down")
         time.sleep(0.25)
         pyautogui.hotkey("win", "down")
         time.sleep(0.3)
         return "Minimised active window (Win+Down x2)"
+
+    def _focus_app(self, params: dict) -> str:
+        """Bring an already-running application window to the foreground."""
+        target = (
+            params.get("name") or params.get("target") or params.get("app") or ""
+        ).strip()
+        if not target:
+            return "FAILED: focus_app requires a 'name' parameter"
+        try:
+            from execution.system_actions import SystemActions
+
+            ok = SystemActions.focus_app(target)
+            if ok:
+                return f"Focused {target}"
+            return f"FAILED: could not focus '{target}' — window not found"
+        except Exception as exc:
+            logging.warning(f"focus_app failed for '{target}': {exc}")
+            return f"FAILED: could not focus '{target}' — {exc}"
 
     def _select_all(self, params: dict) -> str:
         """Select all content in the focused field/document (Ctrl+A)."""

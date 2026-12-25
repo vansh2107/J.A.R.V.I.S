@@ -28,6 +28,7 @@ pydantic>=2.0.0
 comtypes>=1.4.0
 pyperclip
 openpyxl
+uiautomation==2.0.29
 # Google API integrations (integrations/google)
 google-api-python-client>=2.100.0
 google-auth-oauthlib>=1.2.0

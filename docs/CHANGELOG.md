@@ -43,6 +43,16 @@ Tracks significant architectural, security, lifecycle, and maintainability chang
 - Updated `vision/config.py` FreeAI key handling/validation message, `vision/agent.py` unavailable messages, `.env.example`.
 - Added regression suite `tests/test_freeai_vision_routing.py`; fixed `test_config_validate_requires_provider_key` to also clear `FREAI_API_KEY`.
 
+### Vision Execution Capability Fixes
+- Fixed a DPI coordinate-space bug: importing `pyautogui` makes the process system-DPI-aware, so every screen coordinate was being divided by a 1.25 scale factor and landing ~80 % of the intended position. `ActionExecutor._detect_dpi_scale()` now returns `1.0` when the process is DPI-aware and only falls back to a raw DPI ratio when genuinely unaware; `VisionAgent._two_pass_click()` and `_find_and_close_tab()` use the same helper instead of probing DPI locally.
+- `minimize_window` now honours a named target (`name` / `target` / `app`) and routes to `execution.system_actions.SystemActions.manage_windows("minimize", target)`, matching by window title or process name — "minimize chrome" no longer falls back to the active-window keyboard path.
+- `open_app` for native Windows apps (`claude`, `vscode`, `notepad`, `word`, `excel`) now launches through the taskbar / Start search box via UIAutomation (`uiautomation==2.0.29`, `ButtonControl(AutomationId="SearchButton")` → mouse move → click → type → Enter), with sandbox `open_app` and a Win-key search sequence as fallbacks. URL-mapped apps keep the existing sandbox path.
+- `click_element` now round-trips properly: the executor returns a `FIND_AND_CLICK:<description>` marker that `VisionAgent.run_task()` intercepts and routes to the grounded two-pass click, instead of the action being silently dropped.
+- Added recovery: after two consecutive element-not-found results the agent injects a `[SYSTEM]` strategy-change hint into the planner's `task_actions`, so the next step tries a different approach rather than repeating the same locate.
+- `_type()` is now Unicode-safe — ASCII goes through `pyautogui.typewrite()`, and anything that raises `UnicodeEncodeError` falls back to a `pyperclip.copy()` + `Ctrl+V` paste.
+- Planner prompt (`vision/ai_brain.py`) gained explicit guidance for the taskbar/Start-search app-launch sequence, named-target minimising, element-not-found recovery, and verification-before-claiming-success, plus intent mappings for "open claude", "minimize chrome" and "click on the first icon from the top right".
+- Added 13 regression tests to `tests/test_vision_sandbox_live.py` covering named minimise routing, taskbar-search launch, URL-map isolation, Unicode typing, DPI helper, `FIND_AND_CLICK` dispatch, not-found recovery and prompt content.
+
 ### CI Lint Cleanup (Task 0.5)
 - Fixed all 45 Ruff errors on the CI lint target (`event_bus.py`, `config.py`, `core/sandbox.py`, `core/prompt_registry.py`, `core/dialogue_state.py`, `core/ecosystem_events.py`, `tests/`), including removing two unused local variables in `tests/test_sandbox_and_router_fixes.py`.
 - Formatted `tests/` with `ruff format tests/` so `ruff format --check tests/` passes cleanly.

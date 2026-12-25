@@ -247,6 +247,8 @@ class VisionAgent:
 
         task_actions: list[str] = []
         step = 0
+        consecutive_not_found = 0
+        _NOT_FOUND_MARKERS = ("Element not found", "not found in browser tab bar")
 
         while step < Config.MAX_TASK_STEPS:
             # ── Interruption / stop checks (live mode) ─────────────────
@@ -307,9 +309,33 @@ class VisionAgent:
                     result = self._find_and_close_tab(tab_name)
             else:
                 result = self.executor.execute(action, params)
+                # click_element routed through the executor returns a
+                # FIND_AND_CLICK: marker — the real locate+click happens here.
+                if result.startswith("FIND_AND_CLICK:"):
+                    description = result[len("FIND_AND_CLICK:"):]
+                    result = self._two_pass_click({"description": description})
 
             self.log(f"Result:      {result}")
             task_actions.append(f"{action}({params}) → {result}")
+
+            # ── Locate failure recovery ───────────────────────────────
+            # A blind retry of the same description never succeeds. After
+            # repeated misses, feed an explicit strategy-change instruction
+            # back to the planner so it tries a different route.
+            if any(marker in result for marker in _NOT_FOUND_MARKERS):
+                consecutive_not_found += 1
+                if consecutive_not_found >= 2:
+                    hint = (
+                        "[SYSTEM] The last 2 locate attempts failed — the element "
+                        "was not where it was described. Change strategy: describe "
+                        "the element by its visible appearance and exact position "
+                        "instead of by name, or use click(x, y) with explicit "
+                        "physical pixel coordinates read from the grid labels."
+                    )
+                    task_actions.append(hint)
+                    self.log(hint)
+            else:
+                consecutive_not_found = 0
 
             # ── Force verification after type() ───────────────────────
             if action == "type" and not result.startswith("FAILED"):
@@ -334,6 +360,9 @@ class VisionAgent:
                         v_result = self._two_pass_click(v_params)
                     else:
                         v_result = self.executor.execute(v_action, v_params)
+                        if v_result.startswith("FIND_AND_CLICK:"):
+                            v_description = v_result[len("FIND_AND_CLICK:"):]
+                            v_result = self._two_pass_click({"description": v_description})
                     task_actions.append(f"[verify] {v_action}({v_params}) → {v_result}")
 
             if result.startswith("DONE:"):
@@ -376,30 +405,17 @@ class VisionAgent:
         Pass 2: AI reads grid labels to get exact pixel coords.
         Then:  smooth mouse move to target → click → verify cursor landed.
 
-        DPI-aware: compensates for Windows display scaling (125%, 150%, etc.)
-        so pyautogui coords match what the AI reads from the screenshot.
+        Coordinate space: the screenshot is captured in PHYSICAL screen pixels
+        (mss), and pyautogui in this process is also physical (pyautogui calls
+        SetProcessDPIAware() at import time), so the AI's coordinates are used
+        directly — no DPI division.
         """
-        import ctypes
-
         import pyautogui
+
+        from vision.actions import ActionExecutor
 
         description = params.get("description", "the target element")
         self.log(f"Two-pass locate: '{description}'")
-
-        # ── Detect Windows DPI scaling factor ────────────────────────
-        # pyautogui uses logical pixels; mss captures physical pixels.
-        # On a 1920×1080 screen at 125% DPI, mss gives 1920px but
-        # pyautogui.size() gives 1536px — we must scale coords down.
-        try:
-            # GetDeviceCaps(LOGPIXELSX) returns DPI; 96 = 100% scaling
-            hdc = ctypes.windll.user32.GetDC(0)
-            dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
-            ctypes.windll.user32.ReleaseDC(0, hdc)
-            dpi_scale = dpi / 96.0
-        except Exception:
-            dpi_scale = 1.0
-
-        self.log(f"DPI scale: {dpi_scale:.2f}x")
 
         # ── Pass 1: fresh grid screenshot ─────────────────────────────
         grid_b64, actual_w, actual_h = self.monitor.get_latest_with_grid()
@@ -415,41 +431,43 @@ class VisionAgent:
         phys_x = int(result["x"])
         phys_y = int(result["y"])
 
-        # Convert physical pixels → logical pixels for pyautogui
-        log_x = int(phys_x / dpi_scale)
-        log_y = int(phys_y / dpi_scale)
+        # pyautogui is DPI-aware in this process → physical coords are used as-is.
+        dpi_scale = ActionExecutor._detect_dpi_scale()
+        self.log(f"DPI scale: {dpi_scale:.2f}x (1.0 = physical pixels used directly)")
 
-        # Clamp to logical screen bounds
+        target_x = int(phys_x / dpi_scale)
+        target_y = int(phys_y / dpi_scale)
+
+        # Clamp to screen bounds
         screen_w, screen_h = pyautogui.size()
-        log_x = max(1, min(log_x, screen_w - 1))
-        log_y = max(1, min(log_y, screen_h - 1))
+        target_x = max(1, min(target_x, screen_w - 1))
+        target_y = max(1, min(target_y, screen_h - 1))
 
-        self.log(f"Physical ({phys_x},{phys_y}) → Logical ({log_x},{log_y})")
+        self.log(f"Physical ({phys_x},{phys_y}) → Target ({target_x},{target_y})")
 
         # ── Smooth move then click ────────────────────────────────────
         # Move first so the cursor is visibly at the target before clicking.
         # duration=0.4 gives a smooth arc that Windows can track correctly.
-        pyautogui.moveTo(log_x, log_y, duration=0.4)
+        pyautogui.moveTo(target_x, target_y, duration=0.4)
         time.sleep(0.15)   # brief settle after move
 
         # Confirm cursor actually landed where expected
         actual_cx, actual_cy = pyautogui.position()
-        self.log(f"Cursor landed at ({actual_cx},{actual_cy}), target ({log_x},{log_y})")
+        self.log(f"Cursor landed at ({actual_cx},{actual_cy}), target ({target_x},{target_y})")
 
-        pyautogui.click(log_x, log_y)
+        pyautogui.click(target_x, target_y)
         time.sleep(0.2)
 
-        return (f"Clicked '{description}' — "
-                f"physical({phys_x},{phys_y}) → logical({log_x},{log_y})")
+        return f"Clicked '{description}' at ({target_x}, {target_y})"
 
     def _find_and_close_tab(self, tab_name: str) -> str:
         """
         Find a browser tab by name using two-pass locate, click it to make
-        it active, then close it with Ctrl+W. DPI-aware.
+        it active, then close it with Ctrl+W. Uses physical pixels directly.
         """
-        import ctypes
-
         import pyautogui
+
+        from vision.actions import ActionExecutor
 
         self.log(f"Finding tab: '{tab_name}'")
         grid_b64, actual_w, actual_h = self.monitor.get_latest_with_grid()
@@ -463,29 +481,21 @@ class VisionAgent:
         if not result.get("found"):
             return f"Tab '{tab_name}' not found in browser tab bar"
 
-        # DPI scaling
-        try:
-            hdc = ctypes.windll.user32.GetDC(0)
-            dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)
-            ctypes.windll.user32.ReleaseDC(0, hdc)
-            dpi_scale = dpi / 96.0
-        except Exception:
-            dpi_scale = 1.0
-
         phys_x = int(result["x"])
         phys_y = int(result["y"])
+        dpi_scale = ActionExecutor._detect_dpi_scale()
         screen_w, screen_h = pyautogui.size()
-        log_x = max(1, min(int(phys_x / dpi_scale), screen_w - 1))
-        log_y = max(1, min(int(phys_y / dpi_scale), screen_h - 1))
+        target_x = max(1, min(int(phys_x / dpi_scale), screen_w - 1))
+        target_y = max(1, min(int(phys_y / dpi_scale), screen_h - 1))
 
-        pyautogui.moveTo(log_x, log_y, duration=0.3)
+        pyautogui.moveTo(target_x, target_y, duration=0.3)
         time.sleep(0.15)
-        pyautogui.click(log_x, log_y)
+        pyautogui.click(target_x, target_y)
         time.sleep(0.4)
 
         pyautogui.hotkey("ctrl", "w")
         time.sleep(0.4)
-        return f"Closed tab '{tab_name}' at logical({log_x},{log_y})"
+        return f"Closed tab '{tab_name}' at ({target_x}, {target_y})"
 
     def _minimize_terminal(self):
         """Minimise the console window so it doesn't appear in screenshots."""

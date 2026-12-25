@@ -823,8 +823,18 @@ def classify_command(text: str) -> Optional[Dict]:
 
     m = _FOCUS_RE.match(low)
     if m:
+        app = m.group(2).strip()
+        # "switch to brave and resume" is a multi-step request, not an app
+        # named "brave and resume". Decline so the planner can split it.
+        if re.search(
+            r"[,;?]|\b(?:and\s+then|and\s+also|after\s+that|then|meanwhile|"
+            r"also|plus|and)\b",
+            app,
+            re.I,
+        ):
+            return None
         return {"type": "command", "intent": "focus_app",
-                "entities": {"app": m.group(2).strip()}, "confidence": 75}
+                "entities": {"app": app}, "confidence": 75}
 
     return None
 

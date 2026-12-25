@@ -199,6 +199,13 @@ CAPABILITY_CATALOG: Tuple[CapabilitySpec, ...] = (
         missing_param_prompt="Which application should I open, Boss?",
     ),
     CapabilitySpec(
+        intent="focus_app",
+        capability="system_focus_app",
+        description="Bring an already-running application window to the foreground.",
+        required_params=("app_name",),
+        missing_param_prompt="Which application should I switch to, Boss?",
+    ),
+    CapabilitySpec(
         intent="open_url",
         capability="system_open_url",
         description="Open a website or search query in the default browser.",

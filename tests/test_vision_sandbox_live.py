@@ -406,3 +406,269 @@ def test_config_validate_elevenlabs_needs_key(monkeypatch):
     monkeypatch.setattr(Config, "ELEVENLABS_API_KEY", "")
     with pytest.raises(ValueError):
         Config.validate()
+
+
+# --------------------------------------------------------------------------- #
+#  Regression tests — vision execution capability fixes                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_minimize_window_named_target_routes_to_system_actions(monkeypatch):
+    """minimize_window(name="chrome") should call SystemActions.manage_windows."""
+    from vision import actions as va
+
+    ex = va.ActionExecutor(approver=lambda act, p: True)
+    calls = []
+
+    class FakeSystemActions:
+        @staticmethod
+        def manage_windows(action, target):
+            calls.append((action, target))
+            return True, "Minimized the window"
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "execution.system_actions",
+        type("mod", (), {"SystemActions": FakeSystemActions})(),
+    )
+    # Patch the import inside _minimize_window
+    import types
+
+    fake_mod = types.ModuleType("execution.system_actions")
+    fake_mod.SystemActions = FakeSystemActions
+    monkeypatch.setitem(__import__("sys").modules, "execution.system_actions", fake_mod)
+
+    result = ex.execute("minimize_window", {"name": "chrome"})
+    assert result == "Minimised chrome"
+    assert calls == [("minimize", "chrome")]
+
+
+def test_minimize_window_named_target_failure_message(monkeypatch):
+    """When SystemActions returns ok=False, surface the error."""
+    import types
+
+    from vision import actions as va
+
+    ex = va.ActionExecutor(approver=lambda act, p: True)
+
+    class FakeSystemActions:
+        @staticmethod
+        def manage_windows(action, target):
+            return False, "No window found for 'nonexistent'"
+
+    fake_mod = types.ModuleType("execution.system_actions")
+    fake_mod.SystemActions = FakeSystemActions
+    monkeypatch.setitem(__import__("sys").modules, "execution.system_actions", fake_mod)
+
+    result = ex.execute("minimize_window", {"name": "nonexistent"})
+    assert "FAILED" in result
+    assert "No window found" in result
+
+
+def test_open_app_native_search_launches_taskbar(monkeypatch):
+    """claude is in _NATIVE_SEARCH_APPS → taskbar search attempted first."""
+    from vision.actions import ActionExecutor
+
+    ex = ActionExecutor(approver=None)
+    launched = []
+
+    def fake_launch(self, name):
+        launched.append(name)
+        return f"Opened {name} via taskbar search"
+
+    monkeypatch.setattr(ActionExecutor, "_launch_via_taskbar_search", fake_launch)
+    monkeypatch.setattr("vision.actions.time.sleep", lambda s: None)
+
+    result = ex.execute("open_app", {"name": "claude"})
+    assert result == "Opened claude via taskbar search"
+    assert launched == ["claude"]
+
+
+def test_open_app_url_map_not_affected_by_native_search(monkeypatch):
+    """youtube is a url_map entry, not native-search — sandbox open_url path."""
+    from vision.actions import ActionExecutor
+
+    ex = ActionExecutor(approver=None)
+    seen = []
+
+    def fake_sandbox(a, p, approval_token=None):
+        seen.append((a, p))
+        return True, ""
+
+    monkeypatch.setattr(ActionExecutor, "_sandbox_execute", staticmethod(fake_sandbox))
+    monkeypatch.setattr(ActionExecutor, "_launch_url_in_brave", lambda self, url, label: f"DIRECT:{label}")
+    monkeypatch.setattr("vision.actions.time.sleep", lambda s: None)
+
+    result = ex.execute("open_app", {"name": "youtube"})
+    assert result == "Opened youtube in brave"
+    assert seen == [("open_url", {"url": "https://www.youtube.com", "browser": "brave"})]
+
+
+def test_type_unicode_uses_clipboard(monkeypatch):
+    """Non-ASCII text should use pyperclip clipboard paste."""
+    from vision import actions as va
+
+    ex = va.ActionExecutor(approver=None)
+    typed = []
+    copied = []
+    hotkeys = []
+
+    monkeypatch.setattr(va.pyautogui, "typewrite", lambda *a, **kw: typed.append(a))
+    monkeypatch.setattr(va.pyautogui, "hotkey", lambda *k: hotkeys.append(k))
+    monkeypatch.setattr(va.time, "sleep", lambda s: None)
+
+    import types
+
+    fake_pyperclip = types.ModuleType("pyperclip")
+    fake_pyperclip.copy = lambda text: copied.append(text)
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", fake_pyperclip)
+
+    result = ex.execute("type", {"text": "café"})
+    assert "Typed: café" in result
+    assert copied == ["café"]
+    assert hotkeys == [("ctrl", "v")]
+    assert typed == []  # typewrite NOT called for unicode
+
+
+def test_type_ascii_uses_typewrite(monkeypatch):
+    """ASCII text should use pyautogui.typewrite directly."""
+    from vision import actions as va
+
+    ex = va.ActionExecutor(approver=None)
+    typed = []
+    monkeypatch.setattr(va.pyautogui, "typewrite", lambda text, **kw: typed.append(text))
+
+    result = ex.execute("type", {"text": "hello"})
+    assert "Typed: hello" in result
+    assert typed == ["hello"]
+
+
+def test_detect_dpi_scale_returns_float():
+    """_detect_dpi_scale must always return a float >= 1.0."""
+    from vision.actions import ActionExecutor
+
+    scale = ActionExecutor._detect_dpi_scale()
+    assert isinstance(scale, float)
+    assert scale >= 1.0
+
+
+def test_click_element_placeholder_returns_find_and_click():
+    """click_element action returns FIND_AND_CLICK: prefix for agent routing."""
+    from vision.actions import ActionExecutor
+
+    ex = ActionExecutor(approver=None)
+    result = ex.execute("click_element", {"description": "the OK button"})
+    assert result == "FIND_AND_CLICK:the OK button"
+
+
+def test_agent_run_task_routes_find_and_click(monkeypatch):
+    """VisionAgent.run_task should route FIND_AND_CLICK: through _two_pass_click."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+
+    clicks = []
+
+    class ClickBrain(FakeBrain):
+        def plan_next_action(self, task, screenshot_b64, step_number, previous_actions):
+            if step_number == 1:
+                return {
+                    "observation": "need to click",
+                    "reasoning": "click it",
+                    "action": "click_element",
+                    "params": {"description": "the button"},
+                }
+            return {"action": "done", "params": {"message": "ok"}}
+
+    agent = make_agent()
+    agent.brain = ClickBrain()
+    monkeypatch.setattr(agent, "_two_pass_click", lambda params: clicks.append(params) or "Clicked")
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+
+    result = agent.run_task("click the button")
+    assert clicks == [{"description": "the button"}]
+    assert "Done: ok" in result
+
+
+def test_agent_not_found_recovery_hint(monkeypatch):
+    """After 2 consecutive 'Element not found' results, inject a strategy hint."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+
+    call_count = [0]
+    logged_hints = []
+
+    class NotFoundBrain(FakeBrain):
+        def plan_next_action(self, task, screenshot_b64, step_number, previous_actions):
+            call_count[0] += 1
+            # Check if the recovery hint was injected into previous_actions
+            if any("[SYSTEM]" in str(a) for a in previous_actions):
+                logged_hints.append(True)
+            if call_count[0] <= 2:
+                return {"action": "click_element", "params": {"description": "missing thing"}}
+            return {"action": "done", "params": {"message": "gave up"}}
+
+    agent = make_agent()
+    agent.brain = NotFoundBrain()
+    monkeypatch.setattr(agent, "_two_pass_click", lambda params: "Element not found: missing thing")
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+
+    result = agent.run_task("click missing thing")
+    # After 2 consecutive misses, the hint should have been fed back to the planner
+    assert logged_hints, "Recovery hint was not injected into task_actions after 2 misses"
+    assert "Done: gave up" in result
+
+
+def test_planner_prompt_contains_taskbar_search_guidance():
+    """The planner system prompt must mention taskbar search for native apps."""
+    from vision.ai_brain import PLANNER_SYSTEM_PROMPT
+
+    assert "taskbar" in PLANNER_SYSTEM_PROMPT.lower() or "start" in PLANNER_SYSTEM_PROMPT.lower()
+    assert "open_app" in PLANNER_SYSTEM_PROMPT
+
+
+def test_planner_prompt_contains_named_minimize():
+    """The planner system prompt must map 'minimize chrome' → minimize_window(name=...)."""
+    from vision.ai_brain import PLANNER_SYSTEM_PROMPT
+
+    assert "minimize_window" in PLANNER_SYSTEM_PROMPT
+    assert "name=" in PLANNER_SYSTEM_PROMPT or '"chrome"' in PLANNER_SYSTEM_PROMPT
+
+
+def test_planner_prompt_contains_recovery_block():
+    """The planner system prompt must include recovery guidance for failed locates."""
+    from vision.ai_brain import PLANNER_SYSTEM_PROMPT
+
+    assert "RECOVERY" in PLANNER_SYSTEM_PROMPT or "recovery" in PLANNER_SYSTEM_PROMPT.lower()
+    assert "VERIFICATION" in PLANNER_SYSTEM_PROMPT or "verification" in PLANNER_SYSTEM_PROMPT.lower()
+
+
+def test_planner_prompt_contains_focus_app():
+    """The planner system prompt must include focus_app for switching windows."""
+    from vision.ai_brain import PLANNER_SYSTEM_PROMPT
+
+    assert "focus_app" in PLANNER_SYSTEM_PROMPT
+    assert "bring" in PLANNER_SYSTEM_PROMPT.lower() or "foreground" in PLANNER_SYSTEM_PROMPT.lower()
+
+
+def test_focus_app_action_registered():
+    """ActionExecutor must have a focus_app handler registered."""
+    from vision.actions import ActionExecutor
+
+    actions = ActionExecutor(approver=lambda a, p: True)
+    result = actions.execute("focus_app", {"name": ""})
+    # Empty name should fail gracefully, not raise
+    assert "FAILED" in result
+
+
+def test_focus_app_action_no_name_returns_error():
+    """focus_app without a name parameter must return an error string."""
+    from vision.actions import ActionExecutor
+
+    actions = ActionExecutor(approver=lambda a, p: True)
+    result = actions.execute("focus_app", {})
+    assert "FAILED" in result
+    assert "requires" in result.lower() or "not found" in result.lower()

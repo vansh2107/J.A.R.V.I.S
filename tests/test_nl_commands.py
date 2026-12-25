@@ -432,3 +432,34 @@ def test_plain_chat_not_handled(glayer):
     for text in ("what is a black hole", "hi", "how are you"):
         handled, _ = glayer.handle(text)
         assert not handled
+
+
+def test_focus_app_compound_utterance_declined():
+    """Regression: 'switch to brave and resume' was parsed as focus_app with
+    app='brave and resume' instead of being split into two intents."""
+    from cognition.command_intent import classify_command
+
+    # Compound request must be declined so the planner can split it
+    assert classify_command("switch to brave and resume") is None
+    assert classify_command("focus on chrome and pause") is None
+    assert classify_command("go to spotify, then resume") is None
+
+    # Single focus_app still works
+    out = classify_command("switch to brave")
+    assert out is not None
+    assert out["intent"] == "focus_app"
+    assert out["entities"]["app"] == "brave"
+
+
+def test_focus_app_compound_planner_split():
+    """The execution planner must split 'switch to brave and resume' into
+    focus_app + media_control steps."""
+    from cognition.execution_planner import plan_multi_step
+
+    plan = plan_multi_step("switch to brave and resume")
+    assert plan is not None
+    assert len(plan.steps) == 2
+    assert plan.steps[0].intent == "focus_app"
+    assert plan.steps[0].entities["app"] == "brave"
+    assert plan.steps[1].intent == "media_control"
+    assert plan.steps[1].entities["action"] == "resume"
