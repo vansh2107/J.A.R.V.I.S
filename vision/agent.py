@@ -230,8 +230,8 @@ class VisionAgent:
         # call. The probe is cached (~2 min) so this is cheap.
         if not self._vision_ready():
             msg = ("My vision is unavailable right now — no vision model responded. "
-                   "Check that NVIDIA_VISION_MODEL or GROQ_VISION_MODEL points at a "
-                   "working vision model in your .env.")
+                   "Check that FREAI_VISION_MODEL, NVIDIA_VISION_MODEL or "
+                   "GROQ_VISION_MODEL points at a working vision model in your .env.")
             self.log(msg)
             self._speak(msg)
             self._hud_status("Vision unavailable", "error")
@@ -507,7 +507,8 @@ class VisionAgent:
 
         if not self._vision_ready():
             msg = ("My vision is unavailable right now — no vision model responded. "
-                   "Set NVIDIA_VISION_MODEL or GROQ_VISION_MODEL to a working model.")
+                   "Set FREAI_VISION_MODEL, NVIDIA_VISION_MODEL or GROQ_VISION_MODEL "
+                   "to a working model.")
             self.log(msg)
             self._speak(msg)
             self._hud_status("Vision unavailable", "error")

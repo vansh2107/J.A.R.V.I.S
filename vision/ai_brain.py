@@ -168,9 +168,10 @@ class AIBrain:
               temperature: float = 0.7, vision: bool = False) -> str:
         """Send a chat completion through the multi-provider rotation router.
 
-        Tries NVIDIA (default) → Groq → xAI with automatic failover on rate
-        limits / quota / outages. Falls back to the legacy Groq SDK client
-        only if the router has no usable provider configured.
+        Vision calls prefer FreeAI.com when configured, then fall back to
+        NVIDIA → Groq → xAI with automatic failover on rate limits / quota /
+        outages. Falls back to the legacy Groq SDK client only if the router
+        has no usable provider configured.
         """
         from core.ai_providers import chat_completion
         kwargs = {"temperature": temperature, "vision": vision,
@@ -179,7 +180,8 @@ class AIBrain:
             kwargs["max_tokens"] = max_tokens
         res = chat_completion(messages=messages, **kwargs)
         if res is not None:
-            return res["choices"][0]["message"]["content"]
+            content = res["choices"][0]["message"].get("content")
+            return content or ""
         if self.client is not None:
             # Legacy path: router exhausted — try the Groq SDK directly
             create_kwargs = {"messages": messages}
@@ -224,7 +226,9 @@ class AIBrain:
                     ],
                 },
             ],
-            max_tokens=256,
+            # 1024 tokens: FreeAI's reasoning route (auto/reasoning:free) spends
+            # the budget on reasoning first; 256 left `content` empty.
+            max_tokens=1024,
             temperature=0.0,
             vision=True,
         ).strip()

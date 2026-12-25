@@ -42,6 +42,12 @@ class Config:
         "NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"
     )
 
+    # FreeAI.com (default vision provider via deepseek-v4.1-flash-1214)
+    FREAI_API_KEY: str = os.getenv("FREAI_API_KEY", "")
+    FREAI_VISION_MODEL: str = os.getenv(
+        "FREAI_VISION_MODEL", "auto/reasoning:free"
+    )
+
     # TTS
     TTS_ENGINE: str = os.getenv("TTS_ENGINE", "pyttsx3")
     ELEVENLABS_API_KEY: str = os.getenv("ELEVENLABS_API_KEY", "")
@@ -67,13 +73,13 @@ class Config:
     def validate(cls):
         """Validate required config values are present.
 
-        Vision uses the shared provider router, so either NVIDIA_API_KEY or
-        GROQ_API_KEY is sufficient — Groq is not mandatory.
+        Vision uses the shared provider router, so any one of FREAI_API_KEY,
+        NVIDIA_API_KEY or GROQ_API_KEY is sufficient.
         """
         if not cls.vision_available():
             raise ValueError(
-                "No vision provider key is configured. Set NVIDIA_API_KEY or "
-                "GROQ_API_KEY in your .env file."
+                "No vision provider key is configured. Set FREAI_API_KEY, "
+                "NVIDIA_API_KEY or GROQ_API_KEY in your .env file."
             )
         if cls.TTS_ENGINE == "elevenlabs" and not cls.ELEVENLABS_API_KEY:
             raise ValueError(
@@ -89,5 +95,5 @@ class Config:
         so it cannot detect a provider-side outage. Use it to decide whether
         to even attempt a vision call.
         """
-        return bool(cls.NVIDIA_API_KEY) or bool(cls.GROQ_API_KEY)
+        return bool(cls.NVIDIA_API_KEY) or bool(cls.GROQ_API_KEY) or bool(cls.FREAI_API_KEY)
 

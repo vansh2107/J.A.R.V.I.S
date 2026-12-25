@@ -6,7 +6,7 @@
 
 J.A.R.V.I.S. is a single-process, multi-threaded Python desktop AI assistant for Windows (`jarvis-cognitive-ecosystem` v16.0.0) with ~232 non-test Python files (~40k LOC). Despite older descriptions calling it "distributed," all core subsystems run inside the same Python process as daemon threads (with `veronica/` running its own `asyncio` event loop on a dedicated daemon thread, and `dashboard/` running `uvicorn` on its own `asyncio` loop thread).
 
-The system pairs **deterministic local execution** (apps, media, windows, files, weather, Google Workspace commands) with **multi-provider LLM routing** (NVIDIA NIM → Groq → xAI, with local Ollama fallback).
+The system pairs **deterministic local execution** (apps, media, windows, files, weather, Google Workspace commands) with **multi-provider LLM routing** (NVIDIA NIM → Groq → xAI → FreeAI.com, with local Ollama fallback; vision calls prefer FreeAI.com when configured).
 
 ## Actual Topology
 
@@ -31,7 +31,7 @@ flowchart TD
         CP["cognition/command_parser.py"]
         IR["cognition/intent_router.py\n(LLM intent + Ollama fallback)"]
         CM["interfaces/chat_manager.py"]
-        AIP["core/ai_providers.py\nNVIDIA -> Groq -> xAI"]
+        AIP["core/ai_providers.py\nNVIDIA -> Groq -> xAI -> FreeAI (vision: FreeAI first)"]
         PR["core/prompt_registry.py\nconfig/prompts/prompts.json"]
     end
 
@@ -92,7 +92,7 @@ flowchart TD
 ## Key Architectural Characteristics
 
 ### What Works Well
-- **Multi-provider AI failover** (`core/ai_providers.py`): lazy env resolution, priority rotation (NVIDIA → Groq → xAI), cooldowns on transient errors, and proper distinction between transient HTTP 400 ("degraded") and schema HTTP 400.
+- **Multi-provider AI failover** (`core/ai_providers.py`): lazy env resolution, priority rotation (NVIDIA → Groq → xAI → FreeAI, FreeAI first for vision via `AI_VISION_PROVIDER_ORDER`/default), cooldowns on transient errors and missing models (HTTP 404), and proper distinction between transient HTTP 400 ("degraded") and schema HTTP 400.
 - **Dedicated conversation channel** (`core/conversation_bus.py`): cleanly isolates user/assistant turns from hundreds of internal telemetry events.
 - **Centralized Google OAuth** (`integrations/google/auth.py` + `service.py` + `commands.py`): one OAuth client, per-API tokens, actionable `GoogleAuthError`, silent-only background refresh unless `GOOGLE_INTERACTIVE_AUTH=1`.
 - **Tiered execution sandbox** (`core/sandbox.py`): URL/path policy enforcement, single-use approval tokens bound to exact `(action_type, params)`, default-deny handler installed by `jarvis.py`.

@@ -35,6 +35,14 @@ Tracks significant architectural, security, lifecycle, and maintainability chang
 - Added lowercase `logs/` runtime entries (`proactive_learning.json`, `veronica.db-shm`, `veronica.db-wal`, `snapshots.json`, `*.tmp`, etc.) to `.gitignore` while preserving legacy `Logs/` entries.
 - Added regression suite `tests/test_event_bus_rotation.py`.
 
+### FreeAI.com Vision Routing
+- Added FreeAI.com (`FREAI_API_KEY`, `https://www.freeai.com/api/v1/chat/completions`, `auto/reasoning:free`) as a router provider for text and vision.
+- Vision calls now prefer FreeAI.com when configured (`AI_VISION_PROVIDER_ORDER` overrides; default keeps the text order, with FreeAI appended as `nvidia,groq,xai,freeai`).
+- Router now treats HTTP `404` (missing/retired model) as a cooldown-worthy provider fault so a gone Groq model is not retried on every request.
+- `vision/ai_brain.py::find_element` requests 1024 tokens (FreeAI reasoning route returned empty content at 256) and `_chat` tolerates empty `content`.
+- Updated `vision/config.py` FreeAI key handling/validation message, `vision/agent.py` unavailable messages, `.env.example`.
+- Added regression suite `tests/test_freeai_vision_routing.py`; fixed `test_config_validate_requires_provider_key` to also clear `FREAI_API_KEY`.
+
 ### CI Lint Cleanup (Task 0.5)
 - Fixed all 45 Ruff errors on the CI lint target (`event_bus.py`, `config.py`, `core/sandbox.py`, `core/prompt_registry.py`, `core/dialogue_state.py`, `core/ecosystem_events.py`, `tests/`), including removing two unused local variables in `tests/test_sandbox_and_router_fixes.py`.
 - Formatted `tests/` with `ruff format tests/` so `ruff format --check tests/` passes cleanly.

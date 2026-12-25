@@ -389,6 +389,7 @@ def test_config_validate_requires_provider_key(monkeypatch):
 
     monkeypatch.setattr(Config, "NVIDIA_API_KEY", "")
     monkeypatch.setattr(Config, "GROQ_API_KEY", "")
+    monkeypatch.setattr(Config, "FREAI_API_KEY", "")
     monkeypatch.setattr(Config, "TTS_ENGINE", "pyttsx3")
     with pytest.raises(ValueError):
         Config.validate()

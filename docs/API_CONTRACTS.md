@@ -56,9 +56,10 @@ Service status states in `/dashboard/status`: `INITIALIZING`, `ONLINE`, `OFFLINE
 ## 5. Multi-Provider AI Router (`core/ai_providers.py`)
 
 - `chat_completion(messages, *, temperature=0.7, max_tokens=None, timeout=15.0, vision=False) -> Optional[Dict[str, Any]]`
-  - Priority order from `AI_PROVIDER_ORDER` env var (default: `nvidia,groq,xai`).
+  - Text priority order from `AI_PROVIDER_ORDER` env var (default: `nvidia,groq,xai,freeai`).
+  - Vision priority order: `AI_VISION_PROVIDER_ORDER` when set; otherwise configured vision-preferred providers (FreeAI.com) first, then the text order.
   - Skips providers without keys or in 60s cooldown.
-  - Fails over + cools down on network errors, invalid JSON, HTTP `{402, 408, 429, 500, 502, 503, 504}`, and HTTP `400` whose body contains transient markers (`degraded`, `unavailable`, `overloaded`, `cannot be invoked`, `try again later`).
+  - Fails over + cools down on network errors, invalid JSON, HTTP `404` (missing/retired model), HTTP `{402, 408, 429, 500, 502, 503, 504}`, and HTTP `400` whose body contains transient markers (`degraded`, `unavailable`, `overloaded`, `cannot be invoked`, `try again later`).
   - Does **not** fail over on deterministic schema HTTP `400`.
   - Returns raw OpenAI-compatible JSON dict on success, or `None` if all providers fail.
 - `available_providers(vision=False) -> List[(provider_id, api_key, endpoint, model)]`
@@ -93,4 +94,4 @@ Service status states in `/dashboard/status`: `INITIALIZING`, `ONLINE`, `OFFLINE
 - `VisionAgent.start_live(initial_task=None)` — idempotent capture thread + daemon listener loop; listener turns are skipped while `core.speech_engine` is speaking.
 - `ActionExecutor(approver=None)` — gated actions (`close_app`, `close_window`, `minimize_window`) fail closed without an approver; approved via `grant_approval(action, params)` (single-use) or the injected callable, then executed through `SecureExecutionSandbox.execute_action()` with a token from `issue_approval_token()`.
 - `ScreenMonitor(interval=Config.SCREEN_CAPTURE_INTERVAL)` — background `mss` capture; `capture_fresh()`, `get_latest_with_grid()` (50 px grid overlay), `wait_for_first_capture(timeout)`, `close()`; publishes `screen_context_changed` on `event_bus` every 20th capture.
-- `AIBrain` — `plan_next_action()`, `find_element()`, `analyze_screen()` via `core.ai_providers.chat_completion(..., vision=True)` (Groq/NVIDIA multimodal models).
+- `AIBrain` — `plan_next_action()`, `find_element()`, `analyze_screen()` via `core.ai_providers.chat_completion(..., vision=True)` (FreeAI.com `deepseek-v4.1-flash-1214` preferred, NVIDIA/Groq multimodal fallbacks; `find_element` requests 1024 tokens so reasoning-routed providers return content).

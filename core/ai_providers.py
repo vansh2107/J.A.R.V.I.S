@@ -9,6 +9,9 @@ Provider priority (default order):
     1. NVIDIA NIM   (default provider — nvapi- keys)
     2. Groq         (gsk_ keys)
     3. xAI          (any other XAI_API_KEY value)
+    4. FreeAI.com   (fai_ keys — free tier)
+Vision calls try configured vision-preferred providers first (FreeAI.com,
+verified multimodal via auto/reasoning:free), then the text order.
 
 Env configuration (all optional; unset providers are skipped):
     NVIDIA_API_KEY            — NVIDIA NIM key (nvapi-...)
@@ -16,7 +19,12 @@ Env configuration (all optional; unset providers are skipped):
     NVIDIA_VISION_MODEL       — vision model override
     GROQ_API_KEY / GROQ_API_KEY_1..9 — Groq keys (first usable one wins)
     GROQ_MODEL                — text model override
+    GROQ_VISION_MODEL         — vision model override
+    FREAI_API_KEY             — FreeAI.com key (fai_...)
+    FREAI_MODEL               — text model override (default auto/reasoning:free)
+    FREAI_VISION_MODEL        — vision model override (default auto/reasoning:free)
     AI_PROVIDER_ORDER         — comma-separated subset/order, e.g. "groq,nvidia"
+    AI_VISION_PROVIDER_ORDER  — comma-separated order for vision calls only
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ def _provider_specs() -> Dict[str, Dict[str, Any]]:
     """Build provider specs lazily so .env loaded after import is respected."""
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     xai_key = os.getenv("XAI_API_KEY")
+    fai_key = os.getenv("FREAI_API_KEY")
     return {
         "nvidia": {
             "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
@@ -63,6 +72,15 @@ def _provider_specs() -> Dict[str, Dict[str, Any]]:
             "vision_capable": False,
             "keys": [xai_key] if xai_key and not xai_key.startswith("gsk_") else [],
         },
+        "freeai": {
+            "endpoint": "https://www.freeai.com/api/v1/chat/completions",
+            # Verified working 2026-12: deepseek-v4.1-flash-1214 via auto/reasoning:free
+            # and auto/coding:free routes; supports image input via base64 data URLs.
+            "text_model": os.getenv("FREAI_MODEL", "auto/reasoning:free"),
+            "vision_model": os.getenv("FREAI_VISION_MODEL", "auto/reasoning:free"),
+            "keys": [fai_key] if fai_key else [],
+            "vision_capable": True,
+        },
     }
 
 
@@ -79,14 +97,40 @@ _cooldowns: Dict[str, float] = {}
 _COOLDOWN_SECONDS = 60.0
 
 
-def _provider_order() -> List[str]:
-    """Resolve the enabled provider order from env + available keys."""
-    order_env = os.getenv("AI_PROVIDER_ORDER", "").strip()
-    if order_env:
-        order = [p.strip().lower() for p in order_env.split(",") if p.strip()]
-    else:
-        order = ["nvidia", "groq", "xai"]  # NVIDIA is the default provider
+_DEFAULT_PROVIDER_ORDER = ["nvidia", "groq", "xai", "freeai"]
+# Providers attempted first for vision calls when their key is configured.
+_VISION_PREFERRED_ORDER = ["freeai"]
+
+
+def _parse_order(env_name: str) -> List[str]:
+    raw = os.getenv(env_name, "").strip()
+    if not raw:
+        return []
+    return [p.strip().lower() for p in raw.split(",") if p.strip()]
+
+
+def _provider_order(vision: bool = False) -> List[str]:
+    """Resolve the enabled provider order from env + available keys.
+
+    Vision calls use ``AI_VISION_PROVIDER_ORDER`` when set. Otherwise
+    configured vision-preferred providers (FreeAI.com) are tried first,
+    followed by the text provider order.
+    """
     specs = PROVIDERS()
+    if vision:
+        explicit = _parse_order("AI_VISION_PROVIDER_ORDER")
+        if explicit:
+            order = explicit
+        else:
+            base = _parse_order("AI_PROVIDER_ORDER") or list(_DEFAULT_PROVIDER_ORDER)
+            preferred = [
+                p
+                for p in _VISION_PREFERRED_ORDER
+                if p in specs and specs[p]["keys"] and specs[p].get("vision_capable", True)
+            ]
+            order = preferred + [p for p in base if p not in preferred]
+    else:
+        order = _parse_order("AI_PROVIDER_ORDER") or list(_DEFAULT_PROVIDER_ORDER)
     return [p for p in order if p in specs and specs[p]["keys"]]
 
 
@@ -124,7 +168,7 @@ def available_providers(vision: bool = False) -> List[Tuple[str, str, str]]:
     Returns list of (provider_id, api_key, endpoint, model).
     """
     out = []
-    for pid in _provider_order():
+    for pid in _provider_order(vision=vision):
         resolved = get_provider_config(pid, vision=vision)
         if resolved:
             api_key, endpoint, model = resolved
@@ -242,6 +286,19 @@ def chat_completion(
                 provider, status, _body_full,
             )
             last_error = f"{provider}: HTTP {status} auth"
+            continue
+
+        if status == 404:
+            # Missing endpoint or retired model (e.g. a provider sunsetting a
+            # model). Deterministic provider-side config problem: do not
+            # re-send it on every request — cool down so the rotation skips
+            # this provider while the others serve traffic.
+            log.error(
+                "AI provider %s returned HTTP 404 (model/endpoint missing): %s "
+                "— cooling down", provider, _body_full,
+            )
+            _mark_cooldown(provider)
+            last_error = f"{provider}: HTTP 404 model/endpoint missing"
             continue
 
         # Everything else non-200 and non-failover: log the full body and keep
