@@ -74,6 +74,9 @@ MINIMISING — NAME THE APP WHEN THE USER NAMES ONE:
 - "minimize this" / "minimise this screen" / "minimize this window"
     → minimize_window({})   (no name → the ACTIVE window)
 - Never use press("win+d") — show desktop minimises EVERY window.
+- CRITICAL: ONLY use minimize_window when the user EXPLICITLY says "minimize",
+  "minimise", or "hide". NEVER use minimize_window as a step in a search,
+  play, open, or navigation task.
 
 MICROSOFT WORD RULES (follow exactly):
 - When Word opens, it shows a START SCREEN with templates — this is NOT a blank document
@@ -130,6 +133,14 @@ INTENT MAPPINGS — translate natural language to these actions:
 - "switch to brave" / "go to chrome" / "focus brave" / "bring brave to front"
     → focus_app(name="brave")
 - "maximize this" → press("win+up")
+- "search youtube" / "search youtube for X" / "look up X on youtube"
+    → open_url(url="https://www.youtube.com/results?search_query=X", browser="brave")
+    NEVER click a website's on-page search bar when a direct search URL exists.
+- "search google for X" → open_url(url="https://www.google.com/search?q=X", browser="brave")
+- "play <song>" / "play <video title>"
+    → open_url(url="https://www.youtube.com/results?search_query=<song>", browser="brave"),
+      THEN screenshot(), THEN click_element("the video titled <song> in the search results")
+    NEVER use minimize_window during a play or search task.
 
 COMPOUND STEPS — a single user request may need several actions in sequence
 (e.g. clearing text = focus → select_all → delete_selection). Do ONE action per

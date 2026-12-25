@@ -672,3 +672,267 @@ def test_focus_app_action_no_name_returns_error():
     result = actions.execute("focus_app", {})
     assert "FAILED" in result
     assert "requires" in result.lower() or "not found" in result.lower()
+
+
+# --------------------------------------------------------------------------- #
+#  Regression tests — deterministic search/play pre-router (Bug 1 & 2)       #
+# --------------------------------------------------------------------------- #
+
+
+def test_search_youtube_routes_to_direct_url(monkeypatch):
+    """'search youtube for lofi' opens the YT search URL, no LLM involved."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return f"Opened {params.get('url', '')}"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    result = agent.run_task("search youtube for lofi")
+    assert result.startswith("Done:")
+    assert executed == [
+        ("open_url", {"url": "https://www.youtube.com/results?search_query=lofi", "browser": "brave"})
+    ]
+    assert agent.brain.planned == []
+
+
+def test_search_compound_switch_and_search(monkeypatch):
+    """'switch to brave and search youtube' opens YouTube directly, not a search bar."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return "ok"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    agent.run_task("switch to brave and search youtube")
+    url_calls = [e for e in executed if e[0] == "open_url"]
+    assert url_calls == [("open_url", {"url": "https://www.youtube.com", "browser": "brave"})]
+
+
+def test_play_opens_youtube_search_not_minimize(monkeypatch):
+    """'play vailiyaan de sardaar' opens YT search results and never minimizes."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return "ok"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    result = agent.run_task("play vailiyaan de sardaar")
+    assert result.startswith("Done:")
+    assert [e for e in executed if e[0] == "minimize_window"] == []
+    url_calls = [e for e in executed if e[0] == "open_url"]
+    assert url_calls == [
+        (
+            "open_url",
+            {"url": "https://www.youtube.com/results?search_query=vailiyaan+de+sardaar", "browser": "brave"},
+        )
+    ]
+    assert agent.brain.planned
+    assert "vailiyaan de sardaar" in agent.brain.planned[0]
+
+
+def test_planner_prompt_contains_search_play_guardrails():
+    """Planner prompt has search/play mappings and the minimize guardrail."""
+    from vision.ai_brain import PLANNER_SYSTEM_PROMPT
+
+    lower = PLANNER_SYSTEM_PROMPT.lower()
+    assert "search youtube" in lower
+    assert "play <song>" in lower
+    assert "never use minimize_window" in lower
+    assert "youtube.com/results?search_query=" in PLANNER_SYSTEM_PROMPT
+
+
+def test_compound_switch_then_search_focus_ordering(monkeypatch):
+    """'switch to brave and search youtube' focuses brave before opening URL."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return "ok"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    result = agent.run_task("switch to brave and search youtube")
+    assert result.startswith("Done:")
+    # focus_app must come before open_url; no "done" action because both
+    # clauses are handled deterministically without entering the LLM loop.
+    actions = [e[0] for e in executed]
+    assert actions == ["focus_app", "open_url"]
+    assert executed[0] == ("focus_app", {"name": "brave"})
+    assert executed[1] == (
+        "open_url",
+        {"url": "https://www.youtube.com", "browser": "brave"},
+    )
+
+
+def test_play_with_and_in_title_not_split(monkeypatch):
+    """'play rock and roll' stays as one play intent, not split on 'and'."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return "ok"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    result = agent.run_task("play rock and roll")
+    assert result.startswith("Done:")
+    url_calls = [e for e in executed if e[0] == "open_url"]
+    assert len(url_calls) == 1
+    assert "rock+and+roll" in url_calls[0][1]["url"]
+
+
+def test_play_and_search_compound_splits_correctly(monkeypatch):
+    """'play vailiyaan de sardaar and search youtube' splits into two intents."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return "ok"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    result = agent.run_task("play vailiyaan de sardaar and search youtube")
+    assert "Done:" in result
+    url_calls = [e for e in executed if e[0] == "open_url"]
+    assert len(url_calls) == 2
+    urls = [c[1]["url"] for c in url_calls]
+    assert any("vailiyaan+de+sardaar" in u for u in urls)
+    assert any("youtube.com" in u and "search_query" not in u for u in urls)
+
+
+def test_search_for_on_syntax(monkeypatch):
+    """'search for lofi on youtube' routes to the correct YT search URL."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return f"Opened {params.get('url', '')}"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    result = agent.run_task("search for lofi on youtube")
+    assert result.startswith("Done:")
+    assert executed == [
+        (
+            "open_url",
+            {"url": "https://www.youtube.com/results?search_query=lofi", "browser": "brave"},
+        )
+    ]
+
+
+def test_focus_unknown_app_falls_through_to_planner(monkeypatch):
+    """'focus on my email' is not a known app alias, so it goes to the LLM."""
+    from vision.agent import VisionAgent
+
+    monkeypatch.setattr(VisionAgent, "_vision_ready", lambda self: True)
+    monkeypatch.setattr(VisionAgent, "_minimize_terminal", lambda self: None)
+    monkeypatch.setattr("vision.agent.time.sleep", lambda s: None)
+    agent = make_agent()
+    executed = []
+
+    def fake_execute(action, params):
+        executed.append((action, params))
+        if action == "done":
+            return f"DONE:{params.get('message', 'ok')}"
+        return "ok"
+
+    monkeypatch.setattr(agent.executor, "execute", fake_execute)
+
+    agent.run_task("focus on my email")
+    # Should NOT have called focus_app deterministically
+    focus_calls = [e for e in executed if e[0] == "focus_app"]
+    assert focus_calls == []
+    # Should have gone through the planner
+    assert agent.brain.planned
+
+
+def test_split_command_clauses_edge_cases():
+    """_split_command_clauses handles various compound structures correctly."""
+    from vision.agent import _split_command_clauses
+
+    # Simple compound with action verb after connector
+    assert _split_command_clauses("switch to brave and search youtube") == [
+        "switch to brave",
+        "search youtube",
+    ]
+
+    # Title containing "and" without an action verb following
+    assert _split_command_clauses("play rock and roll") == [
+        "play rock and roll",
+    ]
+
+    # "then" connector with action verb
+    assert _split_command_clauses("open youtube then search for cats") == [
+        "open youtube",
+        "search for cats",
+    ]
+
+    # No connector at all
+    assert _split_command_clauses("search youtube for lofi") == [
+        "search youtube for lofi",
+    ]
+
+    # Multiple connectors
+    clauses = _split_command_clauses("switch to brave and search youtube and then play lofi")
+    assert len(clauses) == 3
+    assert clauses[0] == "switch to brave"
+    assert clauses[1] == "search youtube"
+    assert clauses[2] == "play lofi"

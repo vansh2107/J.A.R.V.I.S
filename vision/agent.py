@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from typing import Optional
+from urllib.parse import quote_plus
 
 from vision.actions import ActionExecutor
 from vision.ai_brain import AIBrain
@@ -39,6 +40,106 @@ _STATE_COLORS = {
     "error":     "#ff4444",
     "listening": "#00aaff",
 }
+
+# ── Deterministic site-search / play routing ──────────────────────────────
+_SITE_SEARCH_URLS = {
+    "youtube": "https://www.youtube.com/results?search_query={}",
+    "google": "https://www.google.com/search?q={}",
+    "spotify": "https://open.spotify.com/search/{}",
+    "github": "https://github.com/search?q={}",
+    "reddit": "https://www.reddit.com/search/?q={}",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search={}",
+    "amazon": "https://www.amazon.com/s?k={}",
+    "netflix": "https://www.netflix.com/search?q={}",
+}
+_SITE_HOME_URLS = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "spotify": "https://open.spotify.com",
+    "github": "https://github.com",
+    "reddit": "https://www.reddit.com",
+    "wikipedia": "https://en.wikipedia.org",
+    "amazon": "https://www.amazon.com",
+    "netflix": "https://www.netflix.com",
+}
+_SEARCH_RE = re.compile(
+    r"^(?:search|look\s+up|find)\s+(?:on\s+|in\s+)?"
+    r"(youtube|google|spotify|github|reddit|wikipedia|amazon|netflix)"
+    r"(?:\s+for\s+(.+))?$",
+    re.IGNORECASE,
+)
+_SEARCH_SITE = r"(youtube|google|spotify|github|reddit|wikipedia|amazon|netflix)"
+_SEARCH_FOR_ON_RE = re.compile(
+    rf"^search\s+for\s+(.+?)\s+(?:on|in)\s+{_SEARCH_SITE}\s*$", re.IGNORECASE
+)
+_LOOKUP_ON_RE = re.compile(
+    rf"^(?:look\s+up|find)\s+(.+?)\s+(?:on|in)\s+{_SEARCH_SITE}\s*$", re.IGNORECASE
+)
+_BROWSER_QUALIFIER_RE = re.compile(
+    r"\s+(?:in|on|with|using)\s+(?:the\s+)?(brave|chrome|edge|firefox|opera)"
+    r"(?:\s+browser)?\s*$",
+    re.IGNORECASE,
+)
+_SWITCH_RE = re.compile(
+    r"^(?:switch(?:\s+back)?\s+to|focus(?:\s+on)?|activate|go\s+to|bring\s+up)\s+"
+    r"(?:the\s+)?(.+?)(?:\s+window)?$",
+    re.IGNORECASE,
+)
+_BRING_TO_FRONT_RE = re.compile(
+    r"^bring\s+(?:the\s+)?(.+?)\s+to\s+(?:the\s+)?front$", re.IGNORECASE
+)
+_PLAY_RE = re.compile(r"^play\s+(.+)$", re.IGNORECASE)
+_PLAY_QUALIFIER_RE = re.compile(
+    r"\s+(?:on|in|via|using|from)\s+"
+    r"(?:youtube|spotify|brave|chrome|edge|firefox|the\s+browser).*$",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"\s+(?:and\s+then|and\s+also|and|then|also|plus|after\s+that)\s+",
+    re.IGNORECASE,
+)
+# A connector only starts a new clause when what follows begins with an
+# action verb — so titles/queries like "rock and roll" or "cats and dogs"
+# stay intact instead of being split mid-phrase.
+_CLAUSE_STARTER_RE = re.compile(
+    r"^(?:play|search|look\s+up|find|switch|focus|go\s+to|open|launch|"
+    r"activate|bring|minimi[sz]e|maximi[sz]e)\b",
+    re.IGNORECASE,
+)
+_ANAPHORIC_PLAY_TARGETS = ("it", "that", "this", "music", "song")
+# Only these known apps/browsers are handled deterministically by focus/switch
+# clauses; anything else ("focus on my email") falls through to the planner.
+_FOCUS_APP_ALIASES = frozenset({
+    "brave", "brave browser", "chrome", "google chrome", "edge",
+    "microsoft edge", "firefox", "mozilla firefox", "opera",
+    "notepad", "spotify", "vscode", "vs code", "visual studio code",
+    "cmd", "command prompt", "terminal", "powershell", "explorer",
+    "file explorer", "calculator", "settings",
+})
+
+
+def _split_command_clauses(text: str) -> list[str]:
+    """Split connector-compound commands without breaking mid-phrase titles."""
+    clauses: list[str] = []
+    pos = 0
+    for match in _CLAUSE_SPLIT_RE.finditer(text):
+        rest = text[match.end():].lstrip()
+        if not _CLAUSE_STARTER_RE.match(rest):
+            continue
+        clause = text[pos:match.start()].strip()
+        if clause:
+            clauses.append(clause)
+        pos = match.end()
+    tail = text[pos:].strip()
+    if tail:
+        clauses.append(tail)
+    return clauses or [text]
+
+
+def _clean_play_query(song: str) -> str:
+    """Strip trailing platform/browser qualifiers from a play query."""
+    cleaned = _PLAY_QUALIFIER_RE.sub("", song).strip(" .,!?")
+    return cleaned or song.strip()
 
 
 def _jarvis_speak(text: str, blocking: bool = True):
@@ -217,6 +318,143 @@ class VisionAgent:
     #  Core task runner                                                    #
     # ------------------------------------------------------------------ #
 
+    def _open_url_intent(
+        self, task: str, url: str, browser: str, msg: str
+    ) -> tuple[bool, Optional[str]]:
+        """Execute a deterministic URL navigation and report the outcome."""
+        self.log(f"Deterministic URL route: {task!r} → open_url({url}, browser={browser})")
+        self._hud_activate(task)
+        result = self.executor.execute("open_url", {"url": url, "browser": browser})
+        if result.startswith("FAILED:"):
+            self._hud_status("Failed", "error")
+            return True, result
+        self._speak(msg)
+        self._hud_done(msg)
+        self._session_history.append(f"[TASK: {task}] → {msg}")
+        return True, f"Done: {msg}"
+
+    def _route_single_intent(self, task: str) -> tuple[bool, Optional[str]]:
+        """Handle one search/play/focus intent. Returns (matched, result)."""
+        text = task.strip()
+        browser = "brave"
+        bm = _BROWSER_QUALIFIER_RE.search(text)
+        core = text
+        if bm:
+            browser = bm.group(1).lower()
+            core = _BROWSER_QUALIFIER_RE.sub("", text).strip()
+
+        sm = (
+            _SEARCH_RE.match(core)
+            or _SEARCH_FOR_ON_RE.match(core)
+            or _LOOKUP_ON_RE.match(core)
+        )
+        if sm:
+            if sm.re is _SEARCH_RE:
+                site = sm.group(1).lower()
+                query = (sm.group(2) or "").strip()
+            else:
+                site = sm.group(2).lower()
+                query = sm.group(1).strip()
+            url = (
+                _SITE_SEARCH_URLS[site].format(quote_plus(query))
+                if query else _SITE_HOME_URLS[site]
+            )
+            msg = f"Opened {site} search for '{query}'" if query else f"Opened {site}"
+            return self._open_url_intent(task, url, browser, msg)
+
+        fm = _BRING_TO_FRONT_RE.match(core) or _SWITCH_RE.match(core)
+        if fm:
+            target = re.sub(
+                r"\s+(?:browser|window|app|application)$", "", fm.group(1).strip(),
+                flags=re.IGNORECASE,
+            ).strip()
+            if not target:
+                return False, None
+            norm_target = re.sub(r"\s+", " ", target.lower()).strip()
+            if re.match(r"^go\s+to\s+", core, re.IGNORECASE) and norm_target in _SITE_HOME_URLS:
+                site = norm_target
+                return self._open_url_intent(
+                    task, _SITE_HOME_URLS[site], browser, f"Opened {site}"
+                )
+            if norm_target not in _FOCUS_APP_ALIASES:
+                # Not a known app/browser — leave it to the LLM planner so
+                # phrases like "focus on my email" are not hijacked.
+                return False, None
+            self.log(f"Deterministic focus route: {core!r} → focus_app({target!r})")
+            self._hud_activate(task)
+            result = self.executor.execute("focus_app", {"name": target})
+            if result.startswith("FAILED:"):
+                self._hud_status("Failed", "error")
+                return True, result
+            msg = f"Focused {target}"
+            self._speak(msg)
+            self._hud_done(msg)
+            self._session_history.append(f"[TASK: {task}] → {msg}")
+            return True, f"Done: {msg}"
+
+        pm = _PLAY_RE.match(core)
+        if pm:
+            song = _clean_play_query(pm.group(1))
+            if song.lower() in _ANAPHORIC_PLAY_TARGETS:
+                return False, None  # anaphoric — let the LLM inspect the screen
+            url = _SITE_SEARCH_URLS["youtube"].format(quote_plus(song))
+            self.log(f"Deterministic play route: {core!r} → open_url({url}, browser={browser})")
+            result = self.executor.execute("open_url", {"url": url, "browser": browser})
+            if result.startswith("FAILED:"):
+                return True, result
+            return True, None  # matched; URL opened; run_task continues with refined task
+
+        return False, None
+
+    @staticmethod
+    def _refine_play_task(task: str) -> str:
+        """Turn 'play <song>' into a concrete click task after opening results."""
+        pm = _PLAY_RE.match(task.strip())
+        if not pm:
+            return task
+        song = _clean_play_query(pm.group(1))
+        # Deliberately avoids clause connectors ("and"/"then") so the refined
+        # task is never re-split by _try_route_builtin_intent on compound runs.
+        return (
+            f"Click the video titled '{song}' in the YouTube search results "
+            f"to start playing it. Do NOT minimize any window."
+        )
+
+    def _try_route_builtin_intent(self, task: str) -> Optional[str]:
+        """
+        Deterministic pre-router for simple site-search and play intents.
+
+        Handles single intents and connector-compound commands such as
+        "switch to brave and search youtube" without invoking the LLM planner,
+        so the agent never tries to click an on-page search bar or mistakes a
+        play request for a minimise request.
+
+        Returns a result string when fully handled, or None to fall through to
+        the normal LLM planning loop.
+        """
+        text = task.strip()
+        if not text:
+            return None
+
+        clauses = _split_command_clauses(text)
+        if len(clauses) > 1:
+            outputs = []
+            for clause in clauses:
+                c_matched, c_result = self._route_single_intent(clause)
+                if c_matched and c_result is not None:
+                    outputs.append(c_result)
+                elif c_matched:
+                    outputs.append(self.run_task(self._refine_play_task(clause)))
+                else:
+                    outputs.append(self.run_task(clause))
+            return " | ".join(outputs)
+
+        matched, result = self._route_single_intent(text)
+        if matched:
+            return result
+
+        return None
+
     def run_task(self, task: str) -> str:
         """
         Execute a task using the live screen monitor.
@@ -237,6 +475,20 @@ class VisionAgent:
             self._hud_status("Vision unavailable", "error")
             self._session_history.append(f"[TASK: {task}] → VISION_UNAVAILABLE")
             return f"Vision unavailable: {msg}"
+
+        # Deterministic pre-routing for search/play intents (avoids the LLM
+        # trying to click on-page search bars or minimising the wrong window).
+        builtin_result = self._try_route_builtin_intent(task)
+        if builtin_result is not None:
+            return builtin_result
+
+        # A play intent opened the YouTube search URL; point the planner at
+        # the matching video in the results instead of re-planning "play X".
+        play_match = _PLAY_RE.match(task.strip())
+        if play_match:
+            song = _clean_play_query(play_match.group(1))
+            if song.lower() not in _ANAPHORIC_PLAY_TARGETS:
+                task = self._refine_play_task(task)
 
         self._speak("On it.")
         self._hud_activate(task)

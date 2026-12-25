@@ -89,7 +89,9 @@ Win-key search sequence. URL-mapped apps (`youtube`, `chatgpt`, `gemini`,
 `app` param routes to
 `execution.system_actions.SystemActions.manage_windows("minimize", target)`
 and matches by window title or process name. Without a name it falls back
-to the active-window keyboard path (`Win+Down ×2`).
+to the active-window keyboard path (`Win+Down ×2`). The planner prompt
+restricts `minimize_window` to explicit "minimize"/"minimise"/"hide"
+requests — never as a step in a search, play, open or navigation task.
 
 **Grounded clicking:** `click_element` is a locate-then-click marker, not
 a direct action. The executor returns `FIND_AND_CLICK:<description>` and
@@ -99,6 +101,44 @@ the agent routes it to `_two_pass_click()` (grid screenshot → fine locate
 **Recovery:** after two consecutive element-not-found results the agent
 injects a `[SYSTEM]` strategy-change hint into the planner's
 `task_actions`, so the next step tries a different approach.
+
+**Deterministic search / play pre-routing:** `run_task()` runs
+`_try_route_builtin_intent()` before the LLM planning loop, so simple
+site-search and play intents never depend on the planner locating an
+on-page search bar:
+
+- `search <site> [for <query>]` / `search for <query> on <site>` /
+  `look up <query> on <site>` / `find <query> on <site>`
+  (`youtube`, `google`, `spotify`, `github`, `reddit`, `wikipedia`,
+  `amazon`, `netflix`) → `open_url` with the site's search-results URL
+  (`_SITE_SEARCH_URLS`), or its home URL when no query is given. A
+  trailing `in/on/with/using <browser>` qualifier selects the browser
+  (default `brave`). The result is returned directly without consulting
+  the planner.
+- `play <song|video title>` → opens
+  `https://www.youtube.com/results?search_query=<song>` via `open_url`,
+  then replaces the task with `_refine_play_task()` ("Click the video
+  titled '<song>' in the YouTube search results ... Do NOT minimize any
+  window.") so the planner only picks the matching result. Anaphoric
+  targets (`it`, `that`, `this`, `music`, `song`) are left to the
+  screen-aware planner.
+- `switch to <app>` / `focus <app>` / `go to <app>` /
+  `bring <app> to front` → `focus_app(name="<app>")` via the executor,
+  but only when `<app>` matches a known alias in `_FOCUS_APP_ALIASES`
+  (browsers, common desktop apps). Unknown targets like "my email" fall
+  through to the LLM planner. `go to <site>` where `<site>` is in the
+  URL table opens the site's home URL instead of focusing.
+- **Clause splitting** (`_split_command_clauses`): compound commands
+  joined by `and`, `then`, `also`, `plus`, or `after that` are split
+  into individual clauses **only when the text after the connector
+  begins with an action verb** (`play`, `search`, `switch`, `focus`,
+  `open`, etc.). This prevents song titles like "rock and roll" or
+  queries like "cats and dogs" from being broken mid-phrase. Clauses
+  are executed sequentially in order, so
+  `switch to brave and search youtube` deterministically focuses Brave
+  first, then opens the YouTube URL — no LLM planner involved. Each
+  clause is routed through `_route_single_intent`; unmatched clauses
+  fall through to the normal planner loop.
 
 **Unicode typing:** ASCII uses `pyautogui.typewrite()`; text that raises
 `UnicodeEncodeError` falls back to `pyperclip.copy()` + `Ctrl+V` paste.
